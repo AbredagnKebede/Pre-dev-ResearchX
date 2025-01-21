@@ -855,6 +855,53 @@ export class ResearchService {
     };
   }
 
+  /**
+   * Get presigned download URL for an export
+   * 
+   * Validates user access and generates a presigned URL for downloading
+   * the export file from S3.
+   * 
+   * @param researchProjectId - The research project ID
+   * @param exportId - The export ID (attachment ID)
+   * @param userId - The user ID requesting the download
+   * @returns Presigned download URL with expiration
+   * @throws NotFoundException if export not found
+   * @throws ForbiddenException if user doesn't have access
+   */
+  async getExportDownloadUrl(
+    researchProjectId: string,
+    exportId: string,
+    userId: string,
+  ) {
+    // Check user has access to project
+    await this.checkProjectAccess(researchProjectId, userId);
+
+    // Find export attachment
+    const attachment = await this.prisma.attachment.findFirst({
+      where: {
+        id: exportId,
+        researchProjectId,
+        kind: 'export',
+      },
+    });
+
+    if (!attachment) {
+      throw new NotFoundException('Export not found');
+    }
+
+    // Generate presigned URL (15 minutes expiry)
+    const expiresIn = 900; // 15 minutes
+    const downloadUrl = await this.s3Service.getPresignedUrl(
+      attachment.s3Key,
+      expiresIn,
+    );
+
+    return {
+      download_url: downloadUrl,
+      expires_in: expiresIn,
+    };
+  }
+
   private getCurrentStage(status: string, tasks: Array<{ status: string }>): string {
     if (status === 'submitted') return 'Queued';
     if (status === 'processing') {
