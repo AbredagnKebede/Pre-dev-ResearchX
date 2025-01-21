@@ -2,9 +2,11 @@ import { Injectable, Logger, NotFoundException, BadRequestException, ConflictExc
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { ResearchQueue } from '../../common/queues/research.queue';
 import { EmbeddingsQueue } from '../../common/queues/embeddings.queue';
+import { ExportsQueue } from '../../common/queues/exports.queue';
 import { S3Service } from '../../common/s3/s3.service';
 import { SubmitResearchDto } from './dto/submit-research.dto';
 import { RefineResearchDto } from './dto/refine-research.dto';
+import { ExportResearchDto } from './dto/export-research.dto';
 import { RefinementService } from './services/refinement.service';
 import { VectorCleanupService } from './services/vector-cleanup.service';
 import { PrismaClientKnownRequestError } from '@prisma/client/runtime/library';
@@ -18,6 +20,7 @@ export class ResearchService {
     private prisma: PrismaService,
     private researchQueue: ResearchQueue,
     private embeddingsQueue: EmbeddingsQueue,
+    private exportsQueue: ExportsQueue,
     private refinementService: RefinementService,
     private vectorCleanupService: VectorCleanupService,
     private s3Service: S3Service,
@@ -756,6 +759,99 @@ export class ResearchService {
         total_count: totalCount,
         total_pages: totalPages,
       },
+    };
+  }
+
+  /**
+   * Request export generation for a research project
+   * 
+   * Validates user access (viewer+ role), resolves version (latest or specific),
+   * and queues export generation job.
+   * 
+   * @param researchProjectId - The research project ID
+   * @param userId - The user ID requesting the export
+   * @param dto - Export request DTO with format and optional version number
+   * @returns Export job information with estimated completion time
+   * @throws NotFoundException if project or version not found
+   * @throws ForbiddenException if user doesn't have access
+   * @throws BadRequestException if version is not ready or format is invalid
+   */
+  async requestExport(
+    researchProjectId: string,
+    userId: string,
+    dto: ExportResearchDto,
+  ) {
+    // Check user has access to project (viewer+ role required)
+    await this.checkProjectAccess(researchProjectId, userId);
+
+    // Resolve version - latest if not specified, or specific version
+    let reportVersion;
+    if (dto.version_number) {
+      reportVersion = await this.prisma.reportVersion.findUnique({
+        where: {
+          researchProjectId_versionNumber: {
+            researchProjectId,
+            versionNumber: dto.version_number,
+          },
+        },
+      });
+
+      if (!reportVersion) {
+        throw new NotFoundException(
+          `Report version ${dto.version_number} not found for this research project`,
+        );
+      }
+    } else {
+      // Get latest version
+      reportVersion = await this.prisma.reportVersion.findFirst({
+        where: {
+          researchProjectId,
+        },
+        orderBy: {
+          versionNumber: 'desc',
+        },
+      });
+
+      if (!reportVersion) {
+        throw new NotFoundException(
+          'No report versions found for this research project',
+        );
+      }
+    }
+
+    // Validate version is ready for export
+    if (reportVersion.status !== 'ready') {
+      throw new BadRequestException(
+        `Report version ${reportVersion.versionNumber} is not ready for export. Status: ${reportVersion.status}`,
+      );
+    }
+
+    // Generate export job ID
+    const exportId = uuidv4();
+
+    // Enqueue export generation job
+    await this.exportsQueue.exportsQueue.add(
+      'generate-export',
+      {
+        research_project_id: researchProjectId,
+        report_version_id: reportVersion.id,
+        format: dto.format,
+        requested_by: userId,
+        export_id: exportId,
+      },
+      {
+        jobId: `export-${researchProjectId}-v${reportVersion.versionNumber}-${dto.format}-${exportId}`,
+      },
+    );
+
+    // Estimate completion time (30-60 seconds for small reports, 2-5 minutes for large)
+    // This is a rough estimate - actual time depends on report size and format
+    const estimatedCompletionSeconds = 60;
+
+    return {
+      export_id: exportId,
+      status: 'queued' as const,
+      estimated_completion_seconds: estimatedCompletionSeconds,
     };
   }
 
