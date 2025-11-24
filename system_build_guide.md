@@ -250,7 +250,7 @@ ResearchX employs a **hierarchical multi-agent AI orchestration system**:
 **Output:**
 - Structured task list with agent assignments
 - Task dependencies graph
-- Estimated completion time per task
+- Estimated completion time per task, and other required details for the task and the system to work correctly.
 
 **Implementation Details:**
 - **Model:** GPT-4 Turbo or Claude 3 Opus (with function calling)
@@ -405,7 +405,7 @@ ResearchX employs a **hierarchical multi-agent AI orchestration system**:
 #### 3.3.1 Template Engine
 
 **Components:**
-- Pre-defined MRP sections
+- Pre-defined MRP sections: whenever the project manager AI decomposes the idea into subtasks it should also create the pre-defined MRP sections with the correct content and structure.
 - Dynamic content insertion
 - Chart/graph generation
 - Citation management
@@ -421,7 +421,9 @@ ResearchX employs a **hierarchical multi-agent AI orchestration system**:
 8. Marketing Strategy
 9. Risk Assessment
 10. Action Plan
-11. Bibliography
+11. Bibliography ... and other sections as needed.
+
+Sections on MRP should be defined based on the research, how the project manager AI decomposes the idea into subtasks, and the deliverables of each of the subtasks.
 
 #### 3.3.2 PDF Generator
 
