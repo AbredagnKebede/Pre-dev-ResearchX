@@ -1,139 +1,196 @@
-*This file provides a detailed implementation roadmap on how to build ResearchX system starting from the idea through the prompt development*
+*This document is a concise implementation roadmap for building the ResearchX system, from initial concept to production deployment.*
 
-### 1. The start of this system is ideally proposed inside the @Idea.md, which contains the high level explanation of the system from the stackholders perspective.
-- It has not techniacal detail, just raw idea.
+### 1. Capture the idea in `Idea.md`
+- High-level vision from stakeholders; no technical details.
 
-Status:
-- [ ] To-Do
-- [ ] Inprogress
-- [ ] Done
-
-### 2. Based on the raw idea proposed, with small technical knowladge two important files created; @ResearchX_PRD.md and @ResearchX_PDR.md which both have explained the system technically in high level and little bit low level on some layers, so to understand the system from the requirnments and software architect's perspective.
+Output:
+- `Idea.md`
 
 Status:
 - [ ] To-Do
-- [ ] Inprogress
+- [ ] In Progress
 - [ ] Done
 
-### 3. Using the above two technical files as input a file @system_build_guide.md created, which serves as the perfect guide through the development of the system and as the system architecture.
-- It contains clear system, layers, how different layers interact and the tech stack of each.
+### 2. Create `ResearchX_PRD.md` and `ResearchX_PDR.md` from the idea
+- Translate the idea into requirements (PRD) and a high-level design/architecture (PDR).
+
+Input:
+- `Idea.md`
+
+Output:
+- `ResearchX_PRD.md`
+- `ResearchX_PDR.md`
 
 Status:
 - [ ] To-Do
-- [ ] Inprogress
+- [ ] In Progress
 - [ ] Done
 
-### 4. I created a folder @Layers_Guide which contains a detail on each layer of the system, which helps to understand each layer of the ReseachX clearly and in detail.
-
-Status:
-- [ ] To-Do
-- [ ] Inprogress
-- [ ] Done
-
-### 5. Verify @system_build_guide.md for clarity, contradiction and any thing that blocks from moving to the next step of the system.
-
-Status:
-- [ ] To-Do
-- [ ] Inprogress
-- [ ] Done
-
-### 6. Based on the @system_build_guide.md identify what are the compenents of the system inside @components_of_researchx.md, which integrated to build the whole system, but can be developed and tested independently.
-
-Status:
-- [ ] To-Do
-- [ ] Inprogress
-- [ ] Done
-
-### 7. For each of the ReseachX identified above create the most optimum and efficient prompts, which will be directly given to an LLM, so based on that any LLM can build the independent component conrectly and integration ready.
+### 3. Produce `system_build_guide.md` as the development blueprint
+- Define layers, responsibilities, technology choices, and how layers interact.
 
 Inputs:
-- @system_build_guide.md
-- @components_of_researchx.md
+- `ResearchX_PRD.md`
+- `ResearchX_PDR.md`
+
+Output:
+- `system_build_guide.md`
+
+Status:
+- [ ] To-Do
+- [ ] In Progress
+- [ ] Done
+
+### 4. Create `Layers_Guide/` with a guide for each system layer
+- Document each layer's purpose, boundaries, interfaces, and tech stack.
+
+Input:
+- `system_build_guide.md`
+
+Output:
+- `Layers_Guide/*_Guide.md` files
+
+Status:
+- [ ] To-Do
+- [ ] In Progress
+- [ ] Done
+
+### 5. Review `system_build_guide.md` for clarity, consistency, and blockers
+- Resolve contradictions and ensure nothing blocks the next steps.
+
+Input:
+- `system_build_guide.md`
+
+Output:
+- Review notes and decisions
+
+Status:
+- [ ] To-Do
+- [ ] In Progress
+- [ ] Done
+
+### 6. Define the system components in `components_of_researchx.md`
+- List integration-ready components that can be developed and tested independently.
+- For each component, clarify purpose, APIs/contracts, inputs/outputs, and dependencies.
+
+Inputs:
+- `system_build_guide.md`
+- `Layers_Guide/`
+
+Output:
+- `components_of_researchx.md`
+
+Status:
+- [ ] To-Do
+- [ ] In Progress
+- [ ] Done
+
+### 7. Write builder prompts for each component in `Component_Builder_Prompts/`
+- Author precise, integration-ready prompts so any LLM can implement the component correctly.
+
+Inputs:
+- `system_build_guide.md`
+- `components_of_researchx`
 
 Output: 
-- detailed builder prompt for each of the components proposed inside @components_of_researchx.md.
-- each of the component's builder prompt should contain the development priority, like 1 for the component that should be developed first and so on.
+- A detailed builder prompt per component with a development priority (1 = build first, etc.)
+
+Each builder prompt should include:
+- Objective and scope
+- Tech stack and tools to be used
+- Interfaces and data contracts (inputs/outputs, schemas, error cases)
+- Dependencies and required ordering
+- Non-functional requirements (performance, reliability, security)
+- Acceptance criteria (tests, done definition)
+- Priority
 
 Status:
 - [ ] To-Do
-- [ ] Inprogress
+- [ ] In Progress
 - [ ] Done
 
-### 8. Verfiy each of the builder prompts set inside the @Component_Builder_Prompts for clarity, if the prompt is capable of generating integration ready, non contradictory to the interface and other components of the system, can fit to the system seemlessly, and if the prompt is capable of generating the component correctly and efficiently.
+### 8. Verify and validate all builder prompts
+- Check for clarity, completeness, consistency with interfaces, and integration readiness.
 
 Input:
-- Each of the components inside @Component_Builder_Prompts 
+- `Component_Builder_Prompts/` contents 
 
 Output:
-- Verification and Validation results for each of the builder prompts and decision on the next step.
+- Verification results and go/no-go decisions per component
 
 Status:
 - [ ] To-Do
-- [ ] Inprogress
+- [ ] In Progress
 - [ ] Done
 
-### 9. Develop each of the components proposed inside @components_of_researchx.md, using the builder prompts set inside the @Component_Builder_Prompts. Each of the components should be developed inorder of their dependencies and priority.
+### 9. Implement components in dependency and priority order
+- Use the builder prompts to develop each component.
 
 Inputs:
-- Each of the components inside @components_of_researchx.md
-- Each of the builder prompts set inside the @Component_Builder_Prompts
+- `components_of_researchx.md`
+- `Component_Builder_Prompts/`
 
 Output:
-- Development result for each of the components
+- Implemented components with unit tests and usage notes
 
 Status:
 - [ ] To-Do
-- [ ] Inprogress
+- [ ] In Progress
 - [ ] Done
 
-### 10. After developing each of the components, verify each of the component for correctness in implementation(if developed as proposed), the integration with the system and other components.
+### 10. Verify each implementation and its integration readiness
+- Validate correctness against the prompt, interface contracts, and error handling expectations.
 
 Inputs:
-- Each of the components developed
+- Implemented components
 
 Output:
-- Verify the component and then move to the next component and repeat this step until all the components are verified.
+- Verification results; issues resolved before proceeding
 
 Status:
 - [ ] To-Do
-- [ ] Inprogress
+- [ ] In Progress
 - [ ] Done
 
-### 11. Integrate each of the component to the interface component and test each of the integration on every step. The integeration should happend inorder the is professinal and best practice.
+### 11. Integrate components through defined interfaces and the client layer
+- Compose services and connect to the interface/client layer following best practices.
+- Test integration continuously at each step.
 
 Input:
-- Each component of the system
+- Verified components
 
 Output:
-- Integrated components and at last the whole integrated system
+- Incrementally integrated system
 
 Status:
 - [ ] To-Do
-- [ ] Inprogress
+- [ ] In Progress
 - [ ] Done
 
-### 12. Testing the whole system for correctness, integration and performance.
+### 12. Test the whole system for correctness, integration, and performance
+- Run end-to-end, load/performance, and reliability tests; fix issues found.
 
 Input:
-- the whole integrated system
+- Fully integrated system
 
 Output:
-- Testing results for the whole system
+- System-wide test results and performance reports
 
 Status:
 - [ ] To-Do
-- [ ] Inprogress
+- [ ] In Progress
 - [ ] Done
 
-### 13. Deploy the whole system to the production environment.
+### 13. Deploy to production
+- Perform production-grade deployment (configuration, migrations, monitoring, rollback plan).
 
 Input:
-- the whole integrated system
+- Fully tested system
 
 Output:
-- Deployment results for the whole system
+- Deployment results and operational handoff
 
 Status:
 - [ ] To-Do
-- [ ] Inprogress
+- [ ] In Progress
 - [ ] Done
