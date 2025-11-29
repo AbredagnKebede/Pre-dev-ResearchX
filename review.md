@@ -1,3 +1,5 @@
+**Review and Feature Improvments:** This mark down file contain the feedbacks and what to improve in the feature, based on the current state of the ResearchX.
+
 - What API keys do I need and with the specific version.
 - What skills do I need to implement this system? even I use AI I need the basics, so please what should I know?
 - The main doc should be minmum and focused not too large
