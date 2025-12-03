@@ -22,3 +22,6 @@ e.g, if we have a frontend component, then that component should be able to be d
 - each component should mentions it layer in the whole system architecture so the bug fix is easier
 - user can add their api key and use directly with that model they own, so they do not need to pay for our models
 - provide researchx-api-key to the user so they can track their own usage(like )
+- create a research publication mechanism so the user can publish their research to the public or to the private(like a journal or a magazine)
+- connect inversor and idea owners to each other so the inversor can invest in the idea and the idea owner can get the funding they need to develop their idea.
+- way to give ownership to the idea to the idea owner using ways like blockchain or other technologies.
