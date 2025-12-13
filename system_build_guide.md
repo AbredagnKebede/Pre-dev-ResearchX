@@ -1737,16 +1737,31 @@ All jobs MUST be **idempotent**. Use `job_id` as idempotency key and store proce
 ```
 
 **Queue: `retention:cleanup`**
+
+*Supports two modes: per-user (immediate) or batch (scheduled).*
+
 ```json
+// Mode 1: Per-user deletion (triggered by DELETE /users/me)
 {
   "job_id": "uuid",
-  "dry_run": false,
+  "mode": "user",
+  "user_id": "uuid",
+  "hard_delete": false
+}
+
+// Mode 2: Batch cleanup (daily cron, one job per tier)
+{
+  "job_id": "uuid",
+  "mode": "batch",
   "tier": "free",
-  "batch_size": 100
+  "batch_size": 100,
+  "dry_run": false
 }
 ```
 
-*Retention cleanup is scheduled daily via cron. Queries `research_projects` by `created_at` and user tier, soft-deletes expired projects, then hard-deletes after 30-day grace period.*
+**Processing logic:**
+- `mode: "user"`: Process single user's data. If `hard_delete: false`, soft-delete and anonymize PII. If `hard_delete: true` (30 days later), permanently delete all data including S3 artifacts.
+- `mode: "batch"`: Query expired `research_projects` by tier and `created_at`, process in batches.
 
 #### 7.3.3 MRP Download Response
 
