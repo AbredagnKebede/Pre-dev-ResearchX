@@ -74,6 +74,7 @@ stateDiagram-v2
   processing --> completed
   processing --> failed
   completed --> refining
+  refining --> completed
   refining --> processing
   refining --> failed
 ```
@@ -170,8 +171,8 @@ ResearchX employs a **hierarchical multi-agent AI orchestration system**:
 ┌─────────────────────────────────────────────────────────────────┐
 │                      API GATEWAY LAYER                          │
 │  ┌──────────────────────────────────────────────────────────┐   │
-│  │  API Gateway (AWS API Gateway)                           │   │
-│  │  - Authentication │ Rate Limiting │ Logging              │   │
+│  │  API Gateway (AWS API Gateway) *                         │   │
+│  │  - TLS Termination │ WAF │ Logging                       │   │
 │  └──────────────────────────────────────────────────────────┘   │
 └─────────────────────────────────────────────────────────────────┘
                               ↓
@@ -231,10 +232,10 @@ ResearchX employs a **hierarchical multi-agent AI orchestration system**:
 │  │   (RDS)     │  │(ElastiCache)│  │ (Vector DB) │              │
 │  └─────────────┘  └─────────────┘  └─────────────┘              │
 │                                                                 │
-│  ┌─────────────┐  ┌──────────────┐  ┌─────────────┐             │
-│  │   AWS S3    │  │ OpenSearch*  │  │  MongoDB    │             │
-│  │ (Documents) │  │   (Logs)     │  │  (Analytics)│             │
-│  └─────────────┘  └──────────────┘  └─────────────┘             │
+│  ┌─────────────┐  ┌──────────────┐                              │
+│  │   AWS S3    │  │ OpenSearch*  │                              │
+│  │ (Documents) │  │   (Logs)     │                              │
+│  └─────────────┘  └──────────────┘                              │
 └─────────────────────────────────────────────────────────────────┘
                               ↓
 ┌─────────────────────────────────────────────────────────────────┐
@@ -250,6 +251,8 @@ ResearchX employs a **hierarchical multi-agent AI orchestration system**:
 ```
 
 *OpenSearch is **optional** for MVP. Prefer CloudWatch Logs + PostgreSQL unless you need advanced full-text search or log querying.
+
+*AWS API Gateway is **optional** for MVP. NestJS handles rate limiting and authentication directly. API Gateway is an infrastructure layer for TLS termination and WAF protection—not required for local development or initial deployment.
 
 ### 2.2 Logical Layer Design
 
@@ -284,12 +287,12 @@ ResearchX employs a **hierarchical multi-agent AI orchestration system**:
 - **Integration AI:** Synthesis and coherence enforcement
 
 #### 2.2.5 Data & Storage Layer
-- **PostgreSQL:** Primary relational database (user data, projects, metadata)
-- **MongoDB:** Document storage (reports, version history)
+- **PostgreSQL:** Primary relational database (user data, projects, metadata, analytics)
 - **Redis:** Caching and queue management
 - **Pinecone:** Vector database for RAG embeddings
 - **OpenSearch (Optional):** Full-text search / log indexing (use only if needed; MVP can run with CloudWatch Logs + PostgreSQL)
 - **AWS S3:** File storage (PDFs, attachments)
+- **MongoDB:** Phase 2+ only (not used in MVP)
 
 #### 2.2.6 Message Queue & Workers
 - **Queue System (Canonical):** BullMQ (Node.js) backed by Redis
@@ -470,6 +473,12 @@ ResearchX employs a **hierarchical multi-agent AI orchestration system**:
 - **Basic:** 5 researches/month, 6-month retention
 - **Premium:** Unlimited, 2-year retention, collaboration, monitoring
 - **Enterprise:** Custom limits, white-label, API access, SSO
+
+**Chat Limits (per project):**
+- **Free:** 50 messages/project
+- **Basic:** 500 messages/project
+- **Premium:** 5,000 messages/project
+- **Enterprise:** Unlimited
 
 **Integration:** Stripe for payment processing
 
@@ -679,7 +688,7 @@ Legend:
 #### Collaboration
 - **FR-030 Team invites + roles** (Phase: MVP)
   - UI: Team management modal
-  - API: `POST /research/{id}/invite`, `GET /research/{id}/members`, `PUT /research/{id}/members/{userId}/role`, `DELETE /research/{id}/members/{userId}`
+  - API: `POST /research/{id}/invite`, `POST /research/invites/accept`, `POST /research/{id}/invites/{inviteId}/revoke`, `POST /research/{id}/invites/{inviteId}/resend`, `GET /research/{id}/members`, `PUT /research/{id}/members/{userId}/role`, `DELETE /research/{id}/members/{userId}`
   - DB: `team_members`, `project_invites`
   - Jobs: `notifications:email`
 
@@ -704,7 +713,7 @@ Legend:
 #### Monitoring & Alerts
 - **FR-050 Enable monitoring + configure sources** (Phase: MVP)
   - UI: Monitoring settings
-  - API: `POST /research/{id}/monitoring/enable`, `PUT /research/{id}/monitoring/preferences`, `DELETE /research/{id}/monitoring/disable`, `GET /research/{id}/monitoring/alerts`
+  - API: `POST /research/{id}/monitoring/enable`, `PUT /research/{id}/monitoring/preferences`, `DELETE /research/{id}/monitoring/disable`, `GET /research/{id}/monitoring/alerts`, `PUT /research/{id}/monitoring/alerts/{alertId}/read`
   - DB: `monitoring_configs`, `monitoring_alerts`
   - Jobs: `monitoring:scrape`, `notifications:email`, `digests:weekly`
 
@@ -1063,6 +1072,9 @@ For each task in parallel:
      ↓
 Integration AI synthesizes
      ↓
+[Calculate benchmark scores inline → PostgreSQL: benchmark_scores]
+(Benchmark calculation is synchronous within synthesis step, not a separate queue)
+     ↓
 [Push to Redis Queue: pdf:generation]
      ↓
 PDF Worker generates document
@@ -1071,8 +1083,6 @@ PDF Worker generates document
      ↓
 [Create `attachments` row for master PDF + `report_versions` row (status=ready)]
 [Update research_projects: status=completed]
-     ↓
-[Calculate benchmark scores → PostgreSQL: benchmark_scores]
      ↓
 [Generate embeddings → Pinecone]
      ↓
@@ -1197,6 +1207,27 @@ User asks question
 | Prompt Management | **LangChain** | Agent orchestration, prompt templates, chains |
 | Token Tracking | **Helicone** | LLM observability, cost tracking |
 
+**Provider-Agnostic LLM Adapter Interface:**
+```typescript
+interface LLMProvider {
+  chat(params: {
+    messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
+    model?: string;
+    temperature?: number;
+    max_tokens?: number;
+    response_format?: { type: 'json_object' } | { type: 'text' };
+  }): Promise<{ content: string; usage: { prompt_tokens: number; completion_tokens: number } }>;
+  
+  embed(params: {
+    input: string | string[];
+    model?: string;
+  }): Promise<{ embeddings: number[][]; usage: { total_tokens: number } }>;
+}
+
+// Implementations: OpenAIProvider, AnthropicProvider
+// Fallback logic: try OpenAI first, on 5xx/timeout retry with Anthropic
+```
+
 #### 6.1.4 Infrastructure
 
 | Component | Technology | Justification |
@@ -1275,7 +1306,19 @@ PUT    /api/v1/auth/password
 POST   /api/v1/auth/forgot-password
 POST   /api/v1/auth/reset-password
 POST   /api/v1/auth/verify-email
+POST   /api/v1/auth/resend-verification
+DELETE /api/v1/users/me
 ```
+
+**Resend Verification:**
+- Rate limited: 1 request per 60 seconds per email
+- Returns 200 even if email not found (prevents enumeration)
+
+**Account Deletion (`DELETE /users/me`):**
+- Soft-delete: sets `users.status = 'deleted'`, anonymizes PII
+- 30-day grace period for recovery (user can contact support)
+- After 30 days: hard-delete all user data, research projects, S3 artifacts
+- Triggers `retention:cleanup` job for immediate processing
 
 **Request/Response Examples:**
 
@@ -1346,6 +1389,59 @@ DELETE /api/v1/research/{id}
   "pending_sections": ["Financial Modeling", "Go-to-Market"]
 }
 ```
+
+**Refine Request (`POST /research/{id}/refine`):**
+```json
+{
+  "sections": ["Market Analysis", "Financial Projections"],
+  "instructions": "Add more detail on competitor pricing and include Series A funding benchmarks",
+  "base_version_number": 1
+}
+```
+
+**Rollback Request (`POST /research/{id}/rollback`):**
+```json
+{
+  "target_version_number": 2
+}
+```
+
+**Export Request (`POST /research/{id}/export`):**
+```json
+{
+  "format": "docx",
+  "version_number": 1,
+  "include_appendices": true
+}
+
+// Response
+{
+  "export_id": "uuid",
+  "status": "queued",
+  "estimated_completion_seconds": 30
+}
+```
+
+**Pagination (all list endpoints):**
+
+Query parameters: `?page=1&limit=20`
+- `page`: 1-indexed, default 1
+- `limit`: default 20, max 100
+
+Response envelope:
+```json
+{
+  "data": [...],
+  "pagination": {
+    "page": 1,
+    "limit": 20,
+    "total_count": 150,
+    "total_pages": 8
+  }
+}
+```
+
+Applies to: `GET /research/list`, `GET /research/{id}/activity`, `GET /research/{id}/comments`, `GET /research/{id}/chat/history`, `GET /billing/invoices`, `GET /notifications`
 
 #### 7.1.3 Collaboration Endpoints
 
@@ -1427,6 +1523,13 @@ GET    /api/v1/billing/subscription
 POST   /api/v1/billing/webhooks/stripe
 ```
 
+**Stripe Webhook Security:**
+- Verify `stripe-signature` header using `STRIPE_WEBHOOK_SECRET` env var
+- Return 400 if signature is invalid or missing
+- Store raw request body for signature verification (do not parse JSON first)
+- Idempotency: check `stripe_events.stripe_event_id` before processing; skip if already processed
+- Supported events: `checkout.session.completed`, `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.payment_failed`
+
 #### 7.1.8 Files & Uploads Endpoints (MVP)
 
 ```
@@ -1450,6 +1553,14 @@ WS /ws/research/{id}/progress        # Real-time progress updates
 WS /ws/research/{id}/collaboration   # Live collaboration events
 WS /ws/notifications                 # User notifications
 ```
+
+**WebSocket Authentication (MVP):**
+- Client MUST pass JWT as query parameter: `/ws/research/{id}/progress?token=<jwt>`
+- Server validates JWT and checks user has `viewer` or higher role on project
+- Invalid/expired token: close connection with code `4001` (Unauthorized)
+- Unauthorized project access: close connection with code `4003` (Forbidden)
+- On token expiry during session: client must reconnect with fresh token
+- Room naming: `research:{project_id}` for scoped broadcasts
 
 **WebSocket Message Format:**
 ```json
@@ -1532,6 +1643,25 @@ WS /ws/notifications                 # User notifications
 
 All jobs MUST be **idempotent**. Use `job_id` as idempotency key and store processing outcomes in DB (e.g., update `research_projects.status`, `research_tasks.status`).
 
+**Default BullMQ Job Options (all queues):**
+```typescript
+{
+  attempts: 3,
+  backoff: {
+    type: "exponential",
+    delay: 5000  // 5s, 10s, 20s
+  },
+  removeOnComplete: { count: 1000 },
+  removeOnFail: { count: 500 }  // Keep for DLQ review
+}
+```
+
+**Queue-specific overrides:**
+- `research:submissions`: `attempts: 2` (expensive LLM calls)
+- `notifications:email`: `attempts: 5, delay: 2000`
+- `pdf:generation`: `attempts: 3, delay: 10000`
+- `retention:cleanup`: `attempts: 1` (idempotent, will retry next day)
+
 ```json
 {
   "job_id": "uuid",
@@ -1592,6 +1722,31 @@ All jobs MUST be **idempotent**. Use `job_id` as idempotency key and store proce
   }
 }
 ```
+
+**Queue: `monitoring:scrape`**
+```json
+{
+  "job_id": "uuid",
+  "research_project_id": "uuid",
+  "monitoring_config_id": "uuid",
+  "sources": [
+    { "type": "competitor_website", "url": "https://competitor.com" },
+    { "type": "news_keyword", "keyword": "industry term" }
+  ]
+}
+```
+
+**Queue: `retention:cleanup`**
+```json
+{
+  "job_id": "uuid",
+  "dry_run": false,
+  "tier": "free",
+  "batch_size": 100
+}
+```
+
+*Retention cleanup is scheduled daily via cron. Queries `research_projects` by `created_at` and user tier, soft-deletes expired projects, then hard-deletes after 30-day grace period.*
 
 #### 7.3.3 MRP Download Response
 
@@ -1672,6 +1827,33 @@ All jobs MUST be **idempotent**. Use `job_id` as idempotency key and store proce
 - Endpoint: `https://api.twilio.com/2010-04-01`
 - Authentication: Account SID + Auth Token
 
+### 7.5 Error Response Format
+
+All API errors return consistent JSON:
+
+```json
+{
+  "error": {
+    "code": "VALIDATION_ERROR",
+    "message": "Human-readable description",
+    "details": {
+      "field": "email",
+      "reason": "Invalid email format"
+    }
+  }
+}
+```
+
+**Standard Error Codes:**
+- `VALIDATION_ERROR` (400) - Invalid request body or parameters
+- `UNAUTHORIZED` (401) - Missing or invalid authentication
+- `FORBIDDEN` (403) - Authenticated but lacks permission
+- `NOT_FOUND` (404) - Resource does not exist
+- `CONFLICT` (409) - Duplicate resource (e.g., email already registered)
+- `RATE_LIMITED` (429) - Too many requests
+- `INTERNAL_ERROR` (500) - Unexpected server error
+- `SERVICE_UNAVAILABLE` (503) - Temporary outage (e.g., LLM provider down)
+
 ---
 
 ## 8. Data & Storage Design
@@ -1686,19 +1868,22 @@ CREATE TABLE users (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   email VARCHAR(255) UNIQUE NOT NULL,
   password_hash VARCHAR(255),
-  oauth_provider VARCHAR(50),
-  oauth_id VARCHAR(255),
   first_name VARCHAR(100),
   last_name VARCHAR(100),
   created_at TIMESTAMP DEFAULT NOW(),
   updated_at TIMESTAMP DEFAULT NOW(),
   last_login TIMESTAMP,
   email_verified BOOLEAN DEFAULT FALSE,
-  status VARCHAR(20) DEFAULT 'active' -- active, suspended, deleted
+  status VARCHAR(20) DEFAULT 'active'
+  -- Status transitions:
+  -- 'active' → 'suspended' (admin only, blocks login)
+  -- 'suspended' → 'active' (admin only)
+  -- 'active' → 'deleted' (user via DELETE /users/me, or admin)
+  -- 'deleted' is terminal (hard-delete after 30 days)
 );
 
 CREATE INDEX idx_users_email ON users(email);
-CREATE INDEX idx_users_oauth ON users(oauth_provider, oauth_id);
+-- OAuth info is stored in oauth_accounts table (see below)
 ```
 
 **Auth Tokens (MVP)**
@@ -1743,7 +1928,7 @@ CREATE UNIQUE INDEX ux_password_reset_token_hash ON password_reset_tokens(token_
 
 **OAuth Accounts (MVP)**
 ```sql
--- Canonical OAuth storage. Keep `users.oauth_provider/oauth_id` only for legacy/back-compat.
+-- Canonical OAuth storage. Users can have multiple OAuth accounts linked.
 CREATE TABLE oauth_accounts (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID REFERENCES users(id) ON DELETE CASCADE,
@@ -1795,10 +1980,8 @@ CREATE TABLE research_projects (
   parent_version_id UUID REFERENCES research_projects(id),
   created_at TIMESTAMP DEFAULT NOW(),
   updated_at TIMESTAMP DEFAULT NOW(),
-  completed_at TIMESTAMP,
-  mrp_url TEXT, -- legacy (use `report_versions` + `attachments` in MVP)
-  mrp_size_bytes BIGINT,
-  mrp_page_count INTEGER
+  completed_at TIMESTAMP
+  -- Report artifacts are stored in `report_versions` + `attachments` tables
 );
 
 CREATE INDEX idx_research_owner ON research_projects(owner_id);
@@ -1885,15 +2068,16 @@ CREATE INDEX idx_benchmark_project ON benchmark_scores(research_project_id);
 
 **Team_Members Table** (Collaboration)
 ```sql
+-- team_members rows are created ONLY after invite is accepted.
+-- Pending state lives in project_invites table.
 CREATE TABLE team_members (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   research_project_id UUID REFERENCES research_projects(id) ON DELETE CASCADE,
   user_id UUID REFERENCES users(id) ON DELETE CASCADE,
   role VARCHAR(50) NOT NULL, -- owner, editor, viewer, commenter
   invited_by UUID REFERENCES users(id),
-  invited_at TIMESTAMP DEFAULT NOW(),
-  accepted_at TIMESTAMP,
-  status VARCHAR(20) DEFAULT 'pending', -- pending, active, removed
+  joined_at TIMESTAMP DEFAULT NOW(),
+  status VARCHAR(20) DEFAULT 'active', -- active, removed
   UNIQUE(research_project_id, user_id)
 );
 
@@ -2074,6 +2258,7 @@ monitoring:scrape         # Web scraping tasks
 embeddings:generate       # Chunk + embed (Pinecone) for RAG
 notifications:email       # Email notifications
 digests:weekly            # Weekly monitoring digests
+retention:cleanup         # Daily retention enforcement (delete expired projects)
 ```
 
 #### 8.1.3 Pinecone (Vector Database)
@@ -2096,6 +2281,14 @@ Metadata:
 
 **Purpose:** RAG for AI chat assistant
 
+**Vector Cleanup on New Version:**
+When a new report version is created:
+1. Delete Pinecone vectors where `report_version_id = previous_version_id`
+2. Delete corresponding `mrp_chunks` rows from PostgreSQL
+3. Generate fresh embeddings for new version via `embeddings:generate` queue
+
+This prevents stale context in RAG queries.
+
 #### 8.1.4 AWS S3 (File Storage)
 
 **Bucket Structure:**
@@ -2116,14 +2309,16 @@ researchx-prod-documents/
     └── asana_export.json
 ```
 
-#### 8.1.5 MongoDB (Analytics & Logs)
+#### 8.1.5 Analytics & Logs (MVP)
 
-**Collections:**
-- `api_logs`: API request/response logs
-- `ai_usage_metrics`: LLM token usage and costs
-- `user_analytics`: User behavior tracking
-- `research_analytics`: Research generation metrics
-- `benchmark_database`: Anonymous benchmark data
+**MVP Approach:** Use PostgreSQL + CloudWatch Logs instead of MongoDB.
+
+- **API Logs:** CloudWatch Logs (structured JSON), retained 90 days
+- **AI Usage Metrics:** PostgreSQL table `ai_usage_logs` (user_id, model, tokens, cost, created_at)
+- **User Analytics:** PostgreSQL table or third-party analytics (e.g., Mixpanel, PostHog)
+- **Research Analytics:** Derive from `research_projects`, `research_tasks` tables
+
+*MongoDB can be added in Phase 2+ if advanced document analytics or time-series queries are needed.*
 
 ### 8.2 Data Flow Diagrams
 
@@ -2256,6 +2451,9 @@ To reduce duplication and contradictions, **canonical system flows are defined i
 
 **CORS (MVP):**
 - Allow only configured origins (no `*`), allow credentials for refresh cookie endpoints.
+
+**Tier Change Handling:**
+On subscription upgrade/downgrade (via Stripe webhook), revoke all refresh tokens in the user's family to force re-authentication and issue a fresh JWT with updated `tier` claim.
 
 ### 9.2 Data Protection
 
