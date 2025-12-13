@@ -1,15 +1,86 @@
 # ResearchX: Comprehensive System Build Guide
 
-**Version:** 1.0  
-**Document Type:** Unified System Architecture & Implementation Guide  
-**Purpose:** Primary reference for AI-assisted development of the ResearchX platform  
-**Last Updated:** 2024  
-**Status:** Production Ready
+**Version:** 1.1  
+**Document Type:** Unified System Architecture & Implementation Spec  
+**Purpose:** Primary reference for AI-assisted (Cursor/vibe) development of the ResearchX platform  
+**Last Updated:** 2025  
+**Status:** Build Guide (implementation-ready)
 
 ---
 
+## 0. Core Build Spec (Read this first)
+
+This section is the **canonical source of truth** for implementation. If anything below conflicts with this section, **this section wins**.
+
+### 0.1 Scope (MVP vs Later)
+
+| Area | MVP (Build Now) | Later (Phase 2+) |
+|------|------------------|-----------------|
+| Research generation | Multi-agent orchestration, task queue, synthesis, report export | Human expert marketplace workflows, deeper OSINT automation |
+| Collaboration | RBAC + invites + comments + activity feed | Real-time co-editing of report content (beyond comments) |
+| Monitoring | Configurable monitors + scheduled jobs + alerts + digests | Advanced sources, custom scrapers per customer, anomaly detection |
+| Billing | Stripe subscriptions + tier enforcement + usage limits | SSO/SAML, enterprise invoicing, complex entitlements |
+| Clients | Web app (single SPA) | Mobile apps |
+
+### 0.2 Opinionated Technology Choices (Canonical Defaults)
+
+| Component | Canonical choice |
+|----------|------------------|
+| Frontend | React 18 + TypeScript, Vite, Tailwind, shadcn/ui, React Router v6, TanStack Query, Zustand |
+| Backend API | Node.js 20 LTS + NestJS (single API service for MVP) |
+| Database | PostgreSQL 15 + Prisma |
+| Cache/Queue | Redis + BullMQ |
+| Realtime | Socket.io (rooms per `research_project_id`) |
+| Object storage | AWS S3 (reports + attachments) |
+| Vector DB | Pinecone |
+| LLM providers | OpenAI (primary) + Anthropic (fallback) behind a provider-agnostic adapter |
+| Embeddings | OpenAI `text-embedding-3-small` (1536 dims) |
+| PDF | Puppeteer (HTML → PDF) |
+| Payments | Stripe |
+| Email | SendGrid (fallback: SES) |
+
+### 0.3 Canonical Contracts (Names, Enums, Conventions)
+
+- **API base prefix**: `/api/v1`
+- **WebSocket base**: `/ws`
+- **IDs**: UUIDs for DB entities; external-facing IDs can be UUIDs (no dual-id scheme in MVP)
+
+**RBAC roles (project-level):** `owner`, `editor`, `viewer`, `commenter`
+
+**`research_projects.status` (MVP):**
+- `submitted` (stored, not yet queued)
+- `queued` (job enqueued)
+- `processing` (agents running)
+- `refining` (delta run for specific sections)
+- `completed`
+- `failed`
+
+**`research_tasks.status` (MVP):** `pending`, `processing`, `completed`, `failed`
+
+**Subscription tiers (MVP):** `free`, `basic`, `premium`, `enterprise`
+### 0.4 Non-Functional Requirements (Targets)
+
+- **API latency**: p95 < 500ms for non-LLM endpoints
+- **Report generation time**: < 5 minutes for typical projects
+- **Security**: TLS everywhere, httpOnly cookies for refresh token, audit logging for permission/billing/admin changes
+- **Retention**: enforce by tier (Free 7d, Basic 6mo, Premium 2y, Enterprise configurable)
+
+### 0.5 Canonical Status Machine (`research_projects.status`)
+
+```mermaid
+stateDiagram-v2
+  submitted --> queued
+  queued --> processing
+  processing --> completed
+  processing --> failed
+  completed --> refining
+  refining --> processing
+  refining --> failed
+```
+
 ## Table of Contents
 
+0. [Core Build Spec (Read this first)](#0-core-build-spec-read-this-first)
 1. [Executive Summary & System Overview](#1-executive-summary--system-overview)
 2. [System Architecture](#2-system-architecture)
 3. [Core Components & Modules](#3-core-components--modules)
@@ -99,7 +170,7 @@ ResearchX employs a **hierarchical multi-agent AI orchestration system**:
 ┌─────────────────────────────────────────────────────────────────┐
 │                      API GATEWAY LAYER                          │
 │  ┌──────────────────────────────────────────────────────────┐   │
-│  │  API Gateway (Kong/AWS API Gateway)                      │   │
+│  │  API Gateway (AWS API Gateway)                           │   │
 │  │  - Authentication │ Rate Limiting │ Logging              │   │
 │  └──────────────────────────────────────────────────────────┘   │
 └─────────────────────────────────────────────────────────────────┘
@@ -161,7 +232,7 @@ ResearchX employs a **hierarchical multi-agent AI orchestration system**:
 │  └─────────────┘  └─────────────┘  └─────────────┘              │
 │                                                                 │
 │  ┌─────────────┐  ┌──────────────┐  ┌─────────────┐             │
-│  │   AWS S3    │  │ Elasticsearch│  │  MongoDB    │             │
+│  │   AWS S3    │  │ OpenSearch*  │  │  MongoDB    │             │
 │  │ (Documents) │  │   (Logs)     │  │  (Analytics)│             │
 │  └─────────────┘  └──────────────┘  └─────────────┘             │
 └─────────────────────────────────────────────────────────────────┘
@@ -169,7 +240,7 @@ ResearchX employs a **hierarchical multi-agent AI orchestration system**:
 ┌─────────────────────────────────────────────────────────────────┐
 │                    MESSAGE QUEUE & WORKERS                      │
 │  ┌──────────────────────────────────────────────────────────┐   │
-│  │              RabbitMQ / AWS SQS                          │   │
+│  │              Redis + BullMQ (Jobs)                       │   │
 │  └──────────────────────────────────────────────────────────┘   │
 │  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐              │
 │  │  Research   │  │     PDF     │  │  Monitoring │              │
@@ -177,6 +248,8 @@ ResearchX employs a **hierarchical multi-agent AI orchestration system**:
 │  └─────────────┘  └─────────────┘  └─────────────┘              │
 └─────────────────────────────────────────────────────────────────┘
 ```
+
+*OpenSearch is **optional** for MVP. Prefer CloudWatch Logs + PostgreSQL unless you need advanced full-text search or log querying.
 
 ### 2.2 Logical Layer Design
 
@@ -215,11 +288,11 @@ ResearchX employs a **hierarchical multi-agent AI orchestration system**:
 - **MongoDB:** Document storage (reports, version history)
 - **Redis:** Caching and queue management
 - **Pinecone:** Vector database for RAG embeddings
-- **Elasticsearch:** Full-text search and log aggregation
+- **OpenSearch (Optional):** Full-text search / log indexing (use only if needed; MVP can run with CloudWatch Logs + PostgreSQL)
 - **AWS S3:** File storage (PDFs, attachments)
 
 #### 2.2.6 Message Queue & Workers
-- **Queue System:** BullMQ (Node.js) or Celery (Python)
+- **Queue System (Canonical):** BullMQ (Node.js) backed by Redis
 - **Worker Types:**
   - Research Workers: Execute AI agent tasks
   - PDF Workers: Generate and format documents
@@ -493,7 +566,7 @@ Sections on MRP should be defined based on the research, how the project manager
 - Detect pricing changes
 - Collect market signals
 
-**Technology:** Scrapy or BeautifulSoup with rate limiting
+**Technology (Canonical):** Node.js-based scraping with **Playwright** (dynamic sites) and **Cheerio** (static HTML) + rate limiting
 
 #### 3.5.2 Regulatory Tracker
 
@@ -508,7 +581,7 @@ Sections on MRP should be defined based on the research, how the project manager
 **Features:**
 - Threshold-based triggers
 - User preference filtering
-- Multi-channel delivery (email, SMS, in-app)
+- Multi-channel delivery (email, in-app) — SMS is Phase 2+
 - Severity levels (low, medium, high, critical)
 
 **Storage:** `monitoring_alerts` table
@@ -516,6 +589,151 @@ Sections on MRP should be defined based on the research, how the project manager
 ---
 
 ## 4. Feature Specifications
+
+### 4.0 Feature Inventory (Build Checklist)
+
+This is the **canonical feature list**. Every feature MUST map to: **UI surface(s)**, **API route(s)**, **DB table(s)**, and (if async) **job(s)/queue(s)**.
+
+Legend:
+- **UI**: Web app pages/components
+- **API**: `/api/v1/...`
+- **DB**: PostgreSQL tables
+- **Jobs**: BullMQ queues/jobs
+- **Phase**: MVP or Later
+
+#### Auth & Identity
+- **FR-001 Register/Login/Logout/Refresh** (Phase: MVP)
+  - UI: Auth pages
+  - API: `POST /auth/register`, `POST /auth/login`, `POST /auth/logout`, `POST /auth/refresh`, `GET /auth/me`
+  - DB: `users`, `refresh_tokens` (MVP add), `activity_log` (audit-style events)
+  - Jobs: `notifications:email` (welcome/verification; optional)
+
+- **FR-002 Email verification + password reset** (Phase: MVP)
+  - UI: Verify email, forgot/reset password
+  - API: `POST /auth/forgot-password`, `POST /auth/reset-password`, `POST /auth/verify-email`
+  - DB: `email_verification_tokens`, `password_reset_tokens`
+  - Jobs: `notifications:email`
+
+- **FR-003 OAuth (Google/GitHub)** (Phase: MVP)
+  - UI: “Continue with …”
+  - API: `POST /auth/oauth/{provider}`
+  - DB: `oauth_accounts`
+
+- **FR-004 MFA (TOTP)** (Phase: Later)
+  - UI: Security settings
+  - API: `POST /auth/mfa/enable`, `POST /auth/mfa/verify`, `POST /auth/mfa/disable`
+  - DB: `mfa_factors`, `mfa_recovery_codes`
+
+#### Projects & Research Orchestration
+- **FR-010 Submit research project** (Phase: MVP)
+  - UI: Idea intake form
+  - API: `POST /research/submit`
+  - DB: `research_projects`, `attachments`
+  - Jobs: `research:submissions`
+
+- **FR-011 Orchestrate tasks (Project Manager AI)** (Phase: MVP)
+  - UI: Progress view
+  - API: internal worker orchestration (no direct public route required)
+  - DB: `research_tasks`
+  - Jobs: `research:submissions` (fan-out to per-task jobs)
+
+- **FR-012 Execute expert agent tasks (parallel)** (Phase: MVP)
+  - UI: Progress updates per section
+  - API: internal
+  - DB: `research_tasks` (result JSON + markdown)
+  - Jobs: `research:tasks`
+
+- **FR-013 Integration/Synthesis + final assembly** (Phase: MVP)
+  - UI: “Generating report…”
+  - API: internal
+  - DB: `report_versions` (MVP add)
+  - Jobs: `research:synthesis`, `pdf:generation`
+
+- **FR-014 Project listing + detail + status** (Phase: MVP)
+  - UI: Dashboard list, project detail page
+  - API: `GET /research/list`, `GET /research/{id}`, `GET /research/{id}/status`
+  - DB: `research_projects`, `benchmark_scores`
+
+- **FR-015 Portfolio + comparison** (Phase: Later)
+  - UI: Portfolio dashboard, compare screen
+  - API: `GET /portfolio`, `POST /portfolio/compare`, `GET /portfolio/analytics`
+  - DB: `research_projects` (status/tags), `project_tags` (optional)
+
+#### Reports & Versioning
+- **FR-020 Download/export report (PDF/Docx/MD)** (Phase: MVP)
+  - UI: Report viewer + download/export buttons
+  - API: `GET /research/{id}/download`, `POST /research/{id}/export`
+  - DB: `report_versions`, `attachments`
+  - Jobs: `pdf:generation`, `exports:generation`
+
+- **FR-021 Version history + rollback** (Phase: MVP)
+  - UI: Versions tab + diff/rollback actions
+  - API: `GET /research/{id}/versions`, `POST /research/{id}/rollback`
+  - DB: `report_versions`, `research_projects` (parent_version_id)
+
+- **FR-022 White-label templates** (Phase: Later)
+  - UI: Branding settings
+  - API: `GET /branding`, `PUT /branding`
+  - DB: `branding_settings`, `report_templates`
+
+#### Collaboration
+- **FR-030 Team invites + roles** (Phase: MVP)
+  - UI: Team management modal
+  - API: `POST /research/{id}/invite`, `GET /research/{id}/members`, `PUT /research/{id}/members/{userId}/role`, `DELETE /research/{id}/members/{userId}`
+  - DB: `team_members`, `project_invites`
+  - Jobs: `notifications:email`
+
+- **FR-031 Comments + threads + resolve** (Phase: MVP)
+  - UI: Comment panel per section
+  - API: `POST /research/{id}/comments`, `GET /research/{id}/comments`, `PUT /research/{id}/comments/{commentId}`, `DELETE /research/{id}/comments/{commentId}`
+  - DB: `comments`
+  - Jobs: none (realtime via WS)
+
+- **FR-032 Activity feed** (Phase: MVP)
+  - UI: Activity timeline
+  - API: `GET /research/{id}/activity`
+  - DB: `activity_log`
+
+#### Chat (RAG)
+- **FR-040 Chat Q&A grounded in report** (Phase: MVP)
+  - UI: Chat assistant panel
+  - API: `POST /research/{id}/chat`, `GET /research/{id}/chat/history`, `DELETE /research/{id}/chat/history`
+  - DB: `chat_messages`, `mrp_chunks` (metadata; vectors in Pinecone)
+  - Jobs: `embeddings:generate` (async allowed)
+
+#### Monitoring & Alerts
+- **FR-050 Enable monitoring + configure sources** (Phase: MVP)
+  - UI: Monitoring settings
+  - API: `POST /research/{id}/monitoring/enable`, `PUT /research/{id}/monitoring/preferences`, `DELETE /research/{id}/monitoring/disable`, `GET /research/{id}/monitoring/alerts`
+  - DB: `monitoring_configs`, `monitoring_alerts`
+  - Jobs: `monitoring:scrape`, `notifications:email`, `digests:weekly`
+
+#### Billing & Entitlements
+- **FR-060 Stripe subscription management** (Phase: MVP)
+  - UI: Billing page
+  - API: `POST /billing/subscribe`, `PUT /billing/update`, `POST /billing/cancel`, `GET /billing/subscription`, `GET /billing/invoices`
+  - DB: `subscriptions`, `stripe_events`
+
+- **FR-062 Stripe webhooks + idempotency** (Phase: MVP)
+  - UI: n/a
+  - API: `POST /billing/webhooks/stripe`
+  - DB: `stripe_events`
+
+- **FR-061 Tier enforcement (limits + retention)** (Phase: MVP)
+  - UI: Limit banners, upgrade prompts
+  - API: enforced via middleware on protected routes
+  - DB: `subscriptions`, `usage_counters` (optional)
+
+#### Admin & Ops
+- **FR-070 Health/ready + metrics** (Phase: MVP)
+  - UI: Admin/ops only
+  - API: `GET /health`, `GET /ready`, `GET /metrics`
+  - DB: n/a
+
+- **FR-071 Admin job replay + dead-letter review** (Phase: Later)
+  - UI: Admin jobs screen
+  - API: `POST /admin/jobs/{id}/retry`, `GET /admin/jobs/failed`
+  - DB: `job_runs` (optional) or BullMQ introspection
 
 ### 4.1 Core Features
 
@@ -561,7 +779,7 @@ interface IdeaSubmission {
 **Technical Specifications:**
 - LLM reasoning: Chain-of-thought prompting
 - Taxonomy database: Pre-defined domain taxonomies
-- Task queue: BullMQ (Node.js) or Celery (Python)
+- Task queue (Canonical): BullMQ (Node.js) backed by Redis
 
 **Output Format:**
 ```json
@@ -599,9 +817,9 @@ interface IdeaSubmission {
 - **Social:** Reddit API, Twitter API, News APIs
 
 **Technical Specifications:**
-- Scraping framework: Scrapy or BeautifulSoup
+- Scraping framework (Canonical): Playwright + Cheerio
 - Rate limiting: Redis-based throttling
-- Data storage: Elasticsearch for searchable index
+- Data storage (Canonical): PostgreSQL (metadata) + S3 (raw artifacts); OpenSearch is optional for search/indexing
 - Quality filters: Relevance scoring, recency weighting
 
 #### 4.1.4 Semantic Summarization
@@ -647,8 +865,8 @@ interface IdeaSubmission {
 **Technical Specifications:**
 - PDF generation: Puppeteer (Headless Chrome)
 - DOCX generation: docx library or similar
-- Template engine: Handlebars or Jinja2
-- Visualization: Chart.js, D3.js, or Recharts
+- Template engine (Canonical): Handlebars
+- Visualization (Canonical): Chart.js (rendered into HTML for Puppeteer)
 - Cloud storage: AWS S3
 
 #### 4.1.7 Collaboration & Versioning
@@ -662,7 +880,7 @@ interface IdeaSubmission {
 - Notification system (email, in-app)
 
 **Technical Specifications:**
-- Real-time sync: WebSocket (Socket.io) or Server-Sent Events
+- Real-time sync (Canonical): Socket.io (WebSocket)
 - Version control: Database versioning with parent_version_id
 - Permission system: RBAC (Role-Based Access Control)
 - Activity logging: Event sourcing pattern
@@ -679,7 +897,7 @@ interface IdeaSubmission {
 - Export chat as supplementary document
 
 **Technical Specifications:**
-- RAG system: Vector database (Pinecone, Weaviate) + embedding models
+- RAG system (Canonical): Pinecone + embedding models
 - Conversational LLM: GPT-4 or Claude with conversation memory
 - Context retrieval: Semantic search over MRP content
 - Chat storage: Database with message threading
@@ -687,7 +905,7 @@ interface IdeaSubmission {
 
 **RAG Implementation Details:**
 - **Chunking Strategy:** Section-based chunks (each section = 1 chunk), 50 token overlap, max 1000 tokens
-- **Embedding Model:** text-embedding-ada-002 (OpenAI), 1536 dimensions
+- **Embedding Model (Canonical):** OpenAI `text-embedding-3-small` (1536 dimensions)
 - **Retrieval:** Top-k: 3-5 most relevant sections, cross-encoder reranking
 - **Generation:** GPT-4 or Claude, temperature: 0.3 (for factual accuracy)
 
@@ -748,7 +966,7 @@ interface IdeaSubmission {
 - Competitor tracking (new entrants, product launches, funding)
 - Regulatory update monitoring
 - Market trend tracking
-- Alert system (email, in-app, SMS)
+- Alert system (email, in-app) — SMS is Phase 2+
 - Weekly digest emails
 - Quarterly automated report refresh
 - Threshold-based alerts
@@ -851,7 +1069,8 @@ PDF Worker generates document
      ↓
 [Upload to S3]
      ↓
-[Update research_projects: status=completed, mrp_url]
+[Create `attachments` row for master PDF + `report_versions` row (status=ready)]
+[Update research_projects: status=completed]
      ↓
 [Calculate benchmark scores → PostgreSQL: benchmark_scores]
      ↓
@@ -859,7 +1078,7 @@ PDF Worker generates document
      ↓
 [Send notification → Redis Queue: notifications:email]
      ↓
-User receives email with download link
+User receives email with download link and also can see on dashboard
 ```
 
 ### 5.2 Collaborative Editing Flow
@@ -991,7 +1210,7 @@ User asks question
 | API Gateway | **AWS API Gateway** | Rate limiting, authentication, logging |
 | Monitoring | **Datadog** | Unified observability, APM, logs |
 | Error Tracking | **Sentry** | Error aggregation, source maps |
-| Logging | **CloudWatch + Elasticsearch** | Centralized logging, full-text search |
+| Logging | **CloudWatch Logs** (optional: OpenSearch export) | Centralized logging, searchable if exported |
 | Secrets | **AWS Secrets Manager** | Automatic rotation, encryption |
 
 #### 6.1.5 DevOps
@@ -1010,59 +1229,7 @@ User asks question
 
 ### 6.2 Development Environment Setup
 
-#### 6.2.1 Local Development Stack
-
-**Requirements:**
-- Docker Compose for local services
-- PostgreSQL, Redis, MongoDB containers
-- Mock external APIs (OpenAI, Stripe) using Mirage/OpenAPI mocks
-- Hot reload for frontend and backend
-- Seed database with test data
-
-**Setup Scripts:**
-```bash
-# Initialize development environment
-npm run dev:setup        # Install deps, start Docker services
-npm run db:migrate       # Run migrations
-npm run db:seed          # Seed test data
-npm run dev              # Start all services
-```
-
-#### 6.2.2 Project Structure
-
-```
-researchx/
-├── frontend/
-│   ├── src/
-│   │   ├── components/      # React components
-│   │   ├── pages/           # Page components
-│   │   ├── hooks/           # Custom React hooks
-│   │   ├── store/           # Zustand stores
-│   │   ├── services/        # API clients
-│   │   ├── utils/           # Utility functions
-│   │   └── types/           # TypeScript types
-│   ├── public/
-│   └── package.json
-├── backend/
-│   ├── src/
-│   │   ├── modules/         # NestJS modules
-│   │   │   ├── auth/
-│   │   │   ├── users/
-│   │   │   ├── research/
-│   │   │   ├── ai/
-│   │   │   └── ...
-│   │   ├── common/          # Shared utilities
-│   │   └── config/          # Configuration
-│   ├── prisma/              # Prisma schema and migrations
-│   └── package.json
-├── workers/
-│   ├── research-worker/     # Research task workers
-│   ├── pdf-worker/          # PDF generation workers
-│   └── monitoring-worker/   # Monitoring workers
-├── docker-compose.yml
-├── terraform/               # Infrastructure as Code
-└── README.md
-```
+See **Section 11.1** for the canonical local dev stack and project structure. (Duplicated here originally; removed to keep the guide smaller and reduce AI confusion.)
 
 ### 6.3 Code Organization Principles
 
@@ -1107,6 +1274,7 @@ GET    /api/v1/auth/me
 PUT    /api/v1/auth/password
 POST   /api/v1/auth/forgot-password
 POST   /api/v1/auth/reset-password
+POST   /api/v1/auth/verify-email
 ```
 
 **Request/Response Examples:**
@@ -1127,9 +1295,12 @@ POST   /api/v1/auth/reset-password
     "email": "user@example.com",
     "tier": "free"
   },
-  "access_token": "jwt_token",
-  "refresh_token": "refresh_token"
+  "access_token": "jwt_token"
 }
+
+// Refresh token delivery (MVP):
+// - Refresh token is set as an httpOnly cookie by the server (not returned in JSON)
+// - Example header: Set-Cookie: refresh_token=...; HttpOnly; Secure; SameSite=Lax; Path=/api/v1/auth/refresh
 ```
 
 #### 7.1.2 Research Management Endpoints
@@ -1139,10 +1310,13 @@ POST   /api/v1/research/submit
 GET    /api/v1/research/{id}
 GET    /api/v1/research/{id}/status
 GET    /api/v1/research/{id}/download
+POST   /api/v1/research/{id}/export
 POST   /api/v1/research/{id}/refine
+GET    /api/v1/research/{id}/versions
+POST   /api/v1/research/{id}/rollback
+GET    /api/v1/research/{id}/activity
 GET    /api/v1/research/list
 DELETE /api/v1/research/{id}
-GET    /api/v1/research/{id}/progress  # SSE stream
 ```
 
 **Research Submission Request:**
@@ -1177,6 +1351,9 @@ GET    /api/v1/research/{id}/progress  # SSE stream
 
 ```
 POST   /api/v1/research/{id}/invite
+POST   /api/v1/research/invites/accept
+POST   /api/v1/research/{id}/invites/{inviteId}/revoke
+POST   /api/v1/research/{id}/invites/{inviteId}/resend
 PUT    /api/v1/research/{id}/members/{userId}/role
 GET    /api/v1/research/{id}/members
 DELETE /api/v1/research/{id}/members/{userId}
@@ -1184,7 +1361,15 @@ POST   /api/v1/research/{id}/comments
 GET    /api/v1/research/{id}/comments
 PUT    /api/v1/research/{id}/comments/{commentId}
 DELETE /api/v1/research/{id}/comments/{commentId}
+GET    /api/v1/research/{id}/activity
 ```
+
+**Invite token rules (MVP):**
+- Invite tokens are **random**, **single-use**, and stored only as **hashes** in `project_invites.token_hash`.
+- Accepting an invite:
+  - Validates token hash + `expires_at` + `status=pending`.
+  - Creates/activates `team_members` row, sets invite `status=accepted`, sets `accepted_at`.
+- Revoke/resend are allowed for `owner` only; `resend` generates a new token (revokes old token).
 
 #### 7.1.4 Portfolio & Comparison Endpoints
 
@@ -1219,8 +1404,16 @@ DELETE /api/v1/research/{id}/chat/history
 ```
 POST   /api/v1/research/{id}/monitoring/enable
 GET    /api/v1/research/{id}/monitoring/alerts
+PUT    /api/v1/research/{id}/monitoring/alerts/{alertId}/read
 PUT    /api/v1/research/{id}/monitoring/preferences
 DELETE /api/v1/research/{id}/monitoring/disable
+```
+
+#### 7.1.6.1 Notifications Endpoints (Optional MVP)
+
+```
+GET    /api/v1/notifications
+PUT    /api/v1/notifications/{notificationId}/read
 ```
 
 #### 7.1.7 Billing Endpoints
@@ -1231,6 +1424,23 @@ PUT    /api/v1/billing/update
 POST   /api/v1/billing/cancel
 GET    /api/v1/billing/invoices
 GET    /api/v1/billing/subscription
+POST   /api/v1/billing/webhooks/stripe
+```
+
+#### 7.1.8 Files & Uploads Endpoints (MVP)
+
+```
+POST   /api/v1/files/presign-upload        # returns S3 presigned URL + attachment_id
+POST   /api/v1/files/complete-upload       # finalize metadata, optional checksum validation
+GET    /api/v1/files/{attachmentId}        # metadata (authz enforced)
+```
+
+#### 7.1.9 Ops Endpoints (MVP)
+
+```
+GET    /api/v1/health
+GET    /api/v1/ready
+GET    /api/v1/metrics
 ```
 
 ### 7.2 WebSocket Endpoints
@@ -1315,6 +1525,71 @@ WS /ws/notifications                 # User notifications
       "accessed_at": "2024-01-15T10:00:00Z"
     }
   ]
+}
+```
+
+#### 7.3.4 Job Payloads (BullMQ) (Internal)
+
+All jobs MUST be **idempotent**. Use `job_id` as idempotency key and store processing outcomes in DB (e.g., update `research_projects.status`, `research_tasks.status`).
+
+```json
+{
+  "job_id": "uuid",
+  "research_project_id": "uuid",
+  "requested_by_user_id": "uuid",
+  "attempt": 1,
+  "trace_id": "uuid"
+}
+```
+
+**Queue: `research:submissions`**
+```json
+{
+  "job_id": "uuid",
+  "research_project_id": "uuid"
+}
+```
+
+**Queue: `research:tasks`**
+```json
+{
+  "job_id": "uuid",
+  "research_project_id": "uuid",
+  "task_row_id": "uuid",
+  "task_id": "ST-001",
+  "assigned_agent": "market_intelligence_ai"
+}
+```
+
+**Queue: `research:synthesis`**
+```json
+{
+  "job_id": "uuid",
+  "research_project_id": "uuid",
+  "report_version_number": 1
+}
+```
+
+**Queue: `pdf:generation`**
+```json
+{
+  "job_id": "uuid",
+  "research_project_id": "uuid",
+  "report_version_id": "uuid"
+}
+```
+
+**Queue: `embeddings:generate`**
+```json
+{
+  "job_id": "uuid",
+  "research_project_id": "uuid",
+  "report_version_id": "uuid",
+  "chunking": {
+    "strategy": "section",
+    "max_tokens": 1000,
+    "overlap_tokens": 50
+  }
 }
 ```
 
@@ -1426,12 +1701,67 @@ CREATE INDEX idx_users_email ON users(email);
 CREATE INDEX idx_users_oauth ON users(oauth_provider, oauth_id);
 ```
 
+**Auth Tokens (MVP)**
+```sql
+-- Refresh tokens are stored server-side to enable rotation + revoke.
+CREATE TABLE refresh_tokens (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID REFERENCES users(id) ON DELETE CASCADE,
+  token_hash VARCHAR(255) NOT NULL,
+  family_id UUID NOT NULL, -- groups rotated tokens
+  revoked_at TIMESTAMP,
+  expires_at TIMESTAMP NOT NULL,
+  created_at TIMESTAMP DEFAULT NOW(),
+  last_used_at TIMESTAMP,
+  user_agent TEXT,
+  ip_address INET
+);
+CREATE INDEX idx_refresh_tokens_user ON refresh_tokens(user_id);
+CREATE INDEX idx_refresh_tokens_family ON refresh_tokens(family_id);
+CREATE UNIQUE INDEX ux_refresh_token_hash ON refresh_tokens(token_hash);
+
+CREATE TABLE email_verification_tokens (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID REFERENCES users(id) ON DELETE CASCADE,
+  token_hash VARCHAR(255) NOT NULL,
+  expires_at TIMESTAMP NOT NULL,
+  created_at TIMESTAMP DEFAULT NOW(),
+  used_at TIMESTAMP
+);
+CREATE UNIQUE INDEX ux_email_verification_token_hash ON email_verification_tokens(token_hash);
+
+CREATE TABLE password_reset_tokens (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID REFERENCES users(id) ON DELETE CASCADE,
+  token_hash VARCHAR(255) NOT NULL,
+  expires_at TIMESTAMP NOT NULL,
+  created_at TIMESTAMP DEFAULT NOW(),
+  used_at TIMESTAMP
+);
+CREATE UNIQUE INDEX ux_password_reset_token_hash ON password_reset_tokens(token_hash);
+```
+
+**OAuth Accounts (MVP)**
+```sql
+-- Canonical OAuth storage. Keep `users.oauth_provider/oauth_id` only for legacy/back-compat.
+CREATE TABLE oauth_accounts (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID REFERENCES users(id) ON DELETE CASCADE,
+  provider VARCHAR(50) NOT NULL, -- google, github
+  provider_account_id VARCHAR(255) NOT NULL,
+  created_at TIMESTAMP DEFAULT NOW(),
+  updated_at TIMESTAMP DEFAULT NOW(),
+  UNIQUE(provider, provider_account_id)
+);
+CREATE INDEX idx_oauth_accounts_user ON oauth_accounts(user_id);
+```
+
 **Subscriptions Table**
 ```sql
 CREATE TABLE subscriptions (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID REFERENCES users(id) ON DELETE CASCADE,
-  tier VARCHAR(50) NOT NULL, -- free, basic, premium, enterprise, agency
+  tier VARCHAR(50) NOT NULL, -- free, basic, premium, enterprise
   status VARCHAR(20) NOT NULL, -- active, cancelled, past_due, trial
   stripe_customer_id VARCHAR(255),
   stripe_subscription_id VARCHAR(255),
@@ -1460,13 +1790,13 @@ CREATE TABLE research_projects (
   budget_range VARCHAR(50),
   timeline_goal VARCHAR(50),
   constraints TEXT[],
-  status VARCHAR(50) NOT NULL, -- submitted, processing, completed, failed, refining
+  status VARCHAR(50) NOT NULL, -- submitted, queued, processing, refining, completed, failed
   version INTEGER DEFAULT 1,
   parent_version_id UUID REFERENCES research_projects(id),
   created_at TIMESTAMP DEFAULT NOW(),
   updated_at TIMESTAMP DEFAULT NOW(),
   completed_at TIMESTAMP,
-  mrp_url TEXT,
+  mrp_url TEXT, -- legacy (use `report_versions` + `attachments` in MVP)
   mrp_size_bytes BIGINT,
   mrp_page_count INTEGER
 );
@@ -1474,6 +1804,44 @@ CREATE TABLE research_projects (
 CREATE INDEX idx_research_owner ON research_projects(owner_id);
 CREATE INDEX idx_research_status ON research_projects(status);
 CREATE INDEX idx_research_created ON research_projects(created_at);
+```
+
+**Attachments (MVP)**
+```sql
+-- Metadata for uploads and generated artifacts (actual bytes in S3).
+CREATE TABLE attachments (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  research_project_id UUID REFERENCES research_projects(id) ON DELETE CASCADE,
+  uploaded_by UUID REFERENCES users(id) ON DELETE SET NULL,
+  kind VARCHAR(50) NOT NULL, -- user_upload, generated_report, export
+  file_name VARCHAR(500) NOT NULL,
+  content_type VARCHAR(200),
+  size_bytes BIGINT,
+  checksum_sha256 VARCHAR(64),
+  s3_key TEXT NOT NULL,
+  created_at TIMESTAMP DEFAULT NOW()
+);
+CREATE INDEX idx_attachments_project ON attachments(research_project_id);
+```
+
+**Report Versions (MVP)**
+```sql
+-- Canonical report version history (PDF and other exports are attachments).
+CREATE TABLE report_versions (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  research_project_id UUID REFERENCES research_projects(id) ON DELETE CASCADE,
+  version_number INTEGER NOT NULL,
+  status VARCHAR(20) NOT NULL, -- generating, ready, failed
+  created_at TIMESTAMP DEFAULT NOW(),
+  created_by UUID REFERENCES users(id) ON DELETE SET NULL,
+  parent_report_version_id UUID REFERENCES report_versions(id),
+  notes TEXT,
+  mrp_pdf_attachment_id UUID REFERENCES attachments(id),
+  page_count INTEGER,
+  file_size_bytes BIGINT,
+  UNIQUE(research_project_id, version_number)
+);
+CREATE INDEX idx_report_versions_project ON report_versions(research_project_id);
 ```
 
 **Research_Tasks Table** (Sub-tasks for orchestration)
@@ -1533,6 +1901,25 @@ CREATE INDEX idx_team_project ON team_members(research_project_id);
 CREATE INDEX idx_team_user ON team_members(user_id);
 ```
 
+**Project_Invites Table** (Collaboration)
+```sql
+CREATE TABLE project_invites (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  research_project_id UUID REFERENCES research_projects(id) ON DELETE CASCADE,
+  email VARCHAR(255) NOT NULL,
+  role VARCHAR(50) NOT NULL, -- owner is not allowed via invite in MVP
+  invited_by UUID REFERENCES users(id) ON DELETE SET NULL,
+  token_hash VARCHAR(255) NOT NULL,
+  status VARCHAR(20) NOT NULL DEFAULT 'pending', -- pending, accepted, revoked, expired
+  expires_at TIMESTAMP NOT NULL,
+  created_at TIMESTAMP DEFAULT NOW(),
+  accepted_at TIMESTAMP
+);
+CREATE INDEX idx_project_invites_project ON project_invites(research_project_id);
+CREATE INDEX idx_project_invites_email ON project_invites(email);
+CREATE UNIQUE INDEX ux_project_invites_token_hash ON project_invites(token_hash);
+```
+
 **Comments Table**
 ```sql
 CREATE TABLE comments (
@@ -1585,6 +1972,37 @@ CREATE INDEX idx_alerts_project ON monitoring_alerts(research_project_id);
 CREATE INDEX idx_alerts_unread ON monitoring_alerts(research_project_id, is_read);
 ```
 
+**Monitoring_Configs Table** (MVP)
+```sql
+CREATE TABLE monitoring_configs (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  research_project_id UUID REFERENCES research_projects(id) ON DELETE CASCADE,
+  enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  -- JSON config includes: competitors list, keywords, jurisdictions, thresholds, schedules.
+  config JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMP DEFAULT NOW(),
+  updated_at TIMESTAMP DEFAULT NOW(),
+  UNIQUE(research_project_id)
+);
+CREATE INDEX idx_monitoring_configs_project ON monitoring_configs(research_project_id);
+```
+
+**Notifications (Optional MVP)**
+```sql
+CREATE TABLE notifications (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID REFERENCES users(id) ON DELETE CASCADE,
+  type VARCHAR(100) NOT NULL, -- invite, report_ready, monitoring_alert, billing, system
+  title VARCHAR(500) NOT NULL,
+  body TEXT,
+  data JSONB NOT NULL DEFAULT '{}'::jsonb,
+  is_read BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMP DEFAULT NOW()
+);
+CREATE INDEX idx_notifications_user ON notifications(user_id);
+CREATE INDEX idx_notifications_unread ON notifications(user_id, is_read);
+```
+
 **Chat_Messages Table** (AI Assistant)
 ```sql
 CREATE TABLE chat_messages (
@@ -1598,6 +2016,39 @@ CREATE TABLE chat_messages (
 );
 
 CREATE INDEX idx_chat_project ON chat_messages(research_project_id);
+```
+
+**MRP_Chunks Table** (MVP)
+```sql
+-- Stores chunk metadata for traceability (vectors live in Pinecone).
+CREATE TABLE mrp_chunks (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  research_project_id UUID REFERENCES research_projects(id) ON DELETE CASCADE,
+  report_version_id UUID REFERENCES report_versions(id) ON DELETE CASCADE,
+  section_name VARCHAR(255) NOT NULL,
+  chunk_index INTEGER NOT NULL,
+  content TEXT NOT NULL,
+  pinecone_vector_id VARCHAR(255) NOT NULL,
+  created_at TIMESTAMP DEFAULT NOW(),
+  UNIQUE(report_version_id, section_name, chunk_index)
+);
+CREATE INDEX idx_mrp_chunks_project ON mrp_chunks(research_project_id);
+```
+
+**Stripe_Events Table** (MVP)
+```sql
+-- Stores webhook events for idempotency and debugging.
+CREATE TABLE stripe_events (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  stripe_event_id VARCHAR(255) NOT NULL,
+  type VARCHAR(255) NOT NULL,
+  payload JSONB NOT NULL,
+  received_at TIMESTAMP DEFAULT NOW(),
+  processed_at TIMESTAMP,
+  processing_error TEXT,
+  UNIQUE(stripe_event_id)
+);
+CREATE INDEX idx_stripe_events_type ON stripe_events(type);
 ```
 
 #### 8.1.2 Redis (Caching & Queue)
@@ -1614,11 +2065,15 @@ subscription:tier:{user_id}         # User tier cache (TTL: 1h)
 **Queue Names:**
 ```
 research:submissions       # New research submissions
+research:tasks             # Per-agent task execution
+research:synthesis         # Integration/synthesis step
 research:refinements       # Refinement requests
 pdf:generation            # PDF generation jobs
+exports:generation        # DOCX/MD/HTML exports
 monitoring:scrape         # Web scraping tasks
+embeddings:generate       # Chunk + embed (Pinecone) for RAG
 notifications:email       # Email notifications
-notifications:sms         # SMS notifications
+digests:weekly            # Weekly monitoring digests
 ```
 
 #### 8.1.3 Pinecone (Vector Database)
@@ -1626,16 +2081,16 @@ notifications:sms         # SMS notifications
 **Index Structure:**
 ```
 Index Name: researchx-mrp-embeddings
-Dimensions: 1536 (OpenAI ada-002)
+Dimensions: 1536 (OpenAI text-embedding-3-small)
 Metric: cosine
 
 Metadata:
 {
   "research_project_id": "uuid",
+  "report_version_id": "uuid",
   "section_name": "string",
-  "version": "integer",
   "chunk_index": "integer",
-  "user_id": "uuid"
+  "pinecone_vector_id": "string"
 }
 ```
 
@@ -1672,68 +2127,11 @@ researchx-prod-documents/
 
 ### 8.2 Data Flow Diagrams
 
-#### 8.2.1 Research Generation Flow
-
-```
-User Submission
-     ↓
-[Save to PostgreSQL: research_projects (status=submitted)]
-     ↓
-[Push to Redis Queue: research:submissions]
-     ↓
-Research Worker picks up job
-     ↓
-[Update status=processing]
-     ↓
-Project Manager AI analyzes & creates tasks
-     ↓
-[Save to PostgreSQL: research_tasks (multiple rows)]
-     ↓
-For each task in parallel:
-  ├─ Expert AI Agent processes
-  ├─ [Update research_tasks: status=completed]
-  └─ [Save result_data + markdown_report]
-     ↓
-Integration AI synthesizes
-     ↓
-[Push to Redis Queue: pdf:generation]
-     ↓
-PDF Worker generates document
-     ↓
-[Upload to S3]
-     ↓
-[Update research_projects: status=completed, mrp_url]
-     ↓
-[Calculate benchmark scores → PostgreSQL: benchmark_scores]
-     ↓
-[Generate embeddings → Pinecone]
-     ↓
-[Send notification → Redis Queue: notifications:email]
-     ↓
-User receives email with download link
-```
-
-#### 8.2.2 Collaborative Editing Flow
-
-```
-User A adds comment
-     ↓
-[POST /api/v1/research/{id}/comments]
-     ↓
-[Save to PostgreSQL: comments]
-     ↓
-[Log to activity_log]
-     ↓
-[Publish to Redis Pub/Sub: collaboration:{research_id}]
-     ↓
-WebSocket server receives event
-     ↓
-Broadcast to all connected team members
-     ↓
-User B's browser receives via WebSocket
-     ↓
-UI updates in real-time
-```
+To reduce duplication and contradictions, **canonical system flows are defined in Section 5**:
+- **Research Generation Flow**: see **5.1**
+- **Collaborative Editing Flow**: see **5.2**
+- **Refinement Flow**: see **5.3**
+- **AI Chat Assistant Flow**: see **5.4**
 
 ### 8.3 Data Management
 
@@ -1810,10 +2208,10 @@ UI updates in real-time
 
 **Multi-Factor Authentication (MFA):**
 - Optional for all tiers, required for Enterprise
-- TOTP (Time-based One-Time Password)
-- SMS verification
-- Email verification codes
-- Hardware security keys (FIDO2/WebAuthn)
+- TOTP (Time-based One-Time Password) (Canonical)
+- Email verification codes (optional)
+- Hardware security keys (FIDO2/WebAuthn) (Phase 2+)
+- SMS verification (Phase 2+)
 
 #### 9.1.2 Authorization (RBAC)
 
@@ -1841,9 +2239,23 @@ UI updates in real-time
 
 **Session Security:**
 - HTTPS-only cookies
-- SameSite cookie attributes
+- SameSite cookie attributes (`Lax` default; `None` + `Secure` only if cross-site is required)
 - Secure flag for production
 - Session timeout (inactive after 30 minutes)
+
+**Canonical Refresh Rotation Rules (MVP):**
+- Refresh tokens are **stored as hashes** in `refresh_tokens` and rotated on every refresh.
+- On refresh:
+  - **Revoke** the presented refresh token (`revoked_at=now()`), issue a new refresh token in same `family_id`.
+  - If a revoked token is presented again, revoke the whole family (sign-out everywhere).
+- Access tokens are **not** stored server-side; revoke by exp + refresh family revocation.
+
+**CSRF stance (SPA + httpOnly refresh cookie):**
+- Use **Authorization: Bearer** for access tokens.
+- Refresh endpoint uses httpOnly cookie + **double-submit CSRF token** (or SameSite if same-site only).
+
+**CORS (MVP):**
+- Allow only configured origins (no `*`), allow credentials for refresh cookie endpoints.
 
 ### 9.2 Data Protection
 
@@ -2110,6 +2522,8 @@ export default function () {
 
 ## 11. Development Workflow & Best Practices
 
+> **Note:** This section is intentionally concise. The goal is to keep the build guide small enough for AI-assisted development without losing critical implementation detail.
+
 ### 11.1 Development Environment Setup
 
 #### 11.1.1 Local Development Stack
@@ -2319,7 +2733,7 @@ researchx/
 - **DEBUG:** Detailed execution flow (dev/staging only)
 
 **Log Aggregation:**
-- **Application Logs:** CloudWatch Logs → Elasticsearch
+- **Application Logs:** CloudWatch Logs (optional export → OpenSearch)
 - **Access Logs:** ALB logs → S3 → Athena queries
 - **Security Logs:** GuardDuty, CloudTrail
 
@@ -2512,14 +2926,14 @@ logger.info('Research submitted', {
 
 1. **ResearchX PDR Document** - `ResearchX_PDR.md`
 2. **ResearchX PRD Document** - `ResearchX-PRD.md`
-3. **OpenAI API Documentation** - https://platform.openai.com/docs
-4. **Anthropic API Documentation** - https://docs.anthropic.com
-5. **NestJS Documentation** - https://docs.nestjs.com
-6. **React Documentation** - https://react.dev
-7. **AWS Well-Architected Framework** - https://aws.amazon.com/architecture/well-architected/
-8. **GDPR Compliance Guide** - https://gdpr.eu
-9. **Prisma Documentation** - https://www.prisma.io/docs
-10. **BullMQ Documentation** - https://docs.bullmq.io
+3. **OpenAI API Documentation** - `https://platform.openai.com/docs`
+4. **Anthropic API Documentation** - `https://docs.anthropic.com`
+5. **NestJS Documentation** - `https://docs.nestjs.com`
+6. **React Documentation** - `https://react.dev`
+7. **AWS Well-Architected Framework** - `https://aws.amazon.com/architecture/well-architected/`
+8. **GDPR Compliance Guide** - `https://gdpr.eu`
+9. **Prisma Documentation** - `https://www.prisma.io/docs`
+10. **BullMQ Documentation** - `https://docs.bullmq.io`
 
 ---
 
