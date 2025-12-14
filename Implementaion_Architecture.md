@@ -9,7 +9,7 @@ Output:
 Status:
 - [ ] To-Do
 - [ ] In Progress
-- [ ] Done
+- [x] Done
 
 ### 2. Create `ResearchX_PRD.md` and `ResearchX_PDR.md` from the idea
 - Translate the idea into requirements (PRD) and a high-level design/architecture (PDR).
@@ -54,7 +54,7 @@ Input Idea.md:
 Status:
 - [ ] To-Do
 - [ ] In Progress
-- [ ] Done
+- [X] Done
 
 ### 3. Produce `system_build_guide.md` as the development blueprint
 - Define layers, responsibilities, technology choices, and how layers interact. After producing this file, verify if the file is clear, concise, and without any contradictions or any thing that blocks from moving to the next step of the system.
@@ -105,7 +105,7 @@ Input PDR:
 Status:
 - [ ] To-Do
 - [ ] In Progress
-- [ ] Done
+- [X] Done
 
 ### 4. Create `Layers_Guide/` with a guide for each system layer
 - Document each layer's purpose, boundaries, interfaces, and tech stack.
@@ -159,7 +159,7 @@ Open Questions and Risks
 Status:
 - [ ] To-Do
 - [ ] In Progress
-- [ ] Done
+- [X] Done
 
 ### 5. Review `system_build_guide.md` for clarity, consistency, and blockers
 - Resolve contradictions and ensure nothing blocks the next steps.
@@ -198,7 +198,7 @@ Input system_build_guide.md:
 Status:
 - [ ] To-Do
 - [ ] In Progress
-- [ ] Done
+- [x] Done
 
 ### 6. Define the system components in `components_of_researchx.md`
 - List integration-ready components that can be developed and tested independently.
