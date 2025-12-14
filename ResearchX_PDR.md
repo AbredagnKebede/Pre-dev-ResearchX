@@ -244,10 +244,10 @@ ResearchX is an intelligent research automation platform that transforms raw bus
 │  │   (RDS)     │  │ (ElastiCache│  │ (Vector DB) │              │
 │  └─────────────┘  └─────────────┘  └─────────────┘              │
 │                                                                 │
-│  ┌─────────────┐  ┌──────────────┐  ┌─────────────┐             │
-│  │   AWS S3    │  │ Elasticsearch│  │  MongoDB    │             │
-│  │ (Documents) │  │   (Logs)     │  │  (Analytics)│             │
-│  └─────────────┘  └──────────────┘  └─────────────┘             │
+  │  ┌─────────────┐  ┌──────────────┐                              │
+  │  │   AWS S3    │  │ OpenSearch*  │                              │
+  │  │ (Documents) │  │   (Logs)     │                              │
+  │  └─────────────┘  └──────────────┘                              │
 └─────────────────────────────────────────────────────────────────┘
                               ↓
 ┌─────────────────────────────────────────────────────────────────┐
@@ -378,7 +378,14 @@ POST   /api/v1/auth/register
 POST   /api/v1/auth/login
 POST   /api/v1/auth/logout
 POST   /api/v1/auth/refresh
-POST   /api/v1/auth/oauth/{provider}
+POST   /api/v1/auth/oauth/{provider}  # Google, GitHub
+GET    /api/v1/auth/me
+PUT    /api/v1/auth/password
+POST   /api/v1/auth/forgot-password
+POST   /api/v1/auth/reset-password
+POST   /api/v1/auth/verify-email
+POST   /api/v1/auth/resend-verification
+DELETE /api/v1/users/me
 ```
 
 **Research Management**
@@ -387,7 +394,11 @@ POST   /api/v1/research/submit
 GET    /api/v1/research/{id}
 GET    /api/v1/research/{id}/status
 GET    /api/v1/research/{id}/download
+POST   /api/v1/research/{id}/export
 POST   /api/v1/research/{id}/refine
+GET    /api/v1/research/{id}/versions
+POST   /api/v1/research/{id}/rollback
+GET    /api/v1/research/{id}/activity
 GET    /api/v1/research/list
 DELETE /api/v1/research/{id}
 ```
@@ -395,11 +406,17 @@ DELETE /api/v1/research/{id}
 **Collaboration**
 ```
 POST   /api/v1/research/{id}/invite
+POST   /api/v1/research/invites/accept
+POST   /api/v1/research/{id}/invites/{inviteId}/revoke
+POST   /api/v1/research/{id}/invites/{inviteId}/resend
 PUT    /api/v1/research/{id}/members/{userId}/role
+GET    /api/v1/research/{id}/members
+DELETE /api/v1/research/{id}/members/{userId}
 POST   /api/v1/research/{id}/comments
 GET    /api/v1/research/{id}/comments
 PUT    /api/v1/research/{id}/comments/{commentId}
 DELETE /api/v1/research/{id}/comments/{commentId}
+GET    /api/v1/research/{id}/activity
 ```
 
 **Portfolio & Comparison**
@@ -419,7 +436,16 @@ GET    /api/v1/research/{id}/chat/history
 ```
 POST   /api/v1/research/{id}/monitoring/enable
 GET    /api/v1/research/{id}/monitoring/alerts
+PUT    /api/v1/research/{id}/monitoring/alerts/{alertId}/read
 PUT    /api/v1/research/{id}/monitoring/preferences
+DELETE /api/v1/research/{id}/monitoring/disable
+```
+
+**Files & Uploads (MVP)**
+```
+POST   /api/v1/files/presign-upload        # returns S3 presigned URL + attachment_id
+POST   /api/v1/files/complete-upload       # finalize metadata, optional checksum validation
+GET    /api/v1/files/{attachmentId}        # metadata (authz enforced)
 ```
 
 **Billing**
@@ -428,6 +454,15 @@ POST   /api/v1/billing/subscribe
 PUT    /api/v1/billing/update
 POST   /api/v1/billing/cancel
 GET    /api/v1/billing/invoices
+GET    /api/v1/billing/subscription
+POST   /api/v1/billing/webhooks/stripe
+```
+
+**Ops Endpoints (MVP)**
+```
+GET    /api/v1/health
+GET    /api/v1/ready
+GET    /api/v1/metrics
 ```
 
 #### 3.3.2 WebSocket Endpoints
@@ -451,7 +486,7 @@ WS /ws/notifications                 # User notifications
   "budget_range": "50000-100000",
   "timeline_goal": "6_months",
   "constraints": ["No technical background", "Limited to $50K"],
-  "attachments": ["s3://bucket/file1.pdf"]
+  "attachments": ["attachment_id_1", "attachment_id_2"]  // Attachment IDs from presigned upload
 }
 ```
 
@@ -497,12 +532,13 @@ WS /ws/notifications                 # User notifications
 {
   "research_id": "res_abc123",
   "version": "1.2",
-  "download_url": "https://s3.amazonaws.com/...",
+  "download_url": "https://s3.amazonaws.com/researchx-prod/mrp/res_abc123/v1.2/master.pdf",
   "expires_at": "2025-11-09T12:00:00Z",
   "metadata": {
-    "generated_at": "2025-11-02T10:30:00Z",
+    "generated_at": "2024-01-15T10:30:00Z",
     "page_count": 45,
     "sections": 9,
+    "file_size_bytes": 2048576,
     "benchmark_scores": {
       "market_viability": 8.5,
       "implementation_difficulty": 6.2,
@@ -545,19 +581,77 @@ CREATE TABLE users (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   email VARCHAR(255) UNIQUE NOT NULL,
   password_hash VARCHAR(255),
-  oauth_provider VARCHAR(50),
-  oauth_id VARCHAR(255),
   first_name VARCHAR(100),
   last_name VARCHAR(100),
   created_at TIMESTAMP DEFAULT NOW(),
   updated_at TIMESTAMP DEFAULT NOW(),
   last_login TIMESTAMP,
   email_verified BOOLEAN DEFAULT FALSE,
-  status VARCHAR(20) DEFAULT 'active' -- active, suspended, deleted
+  status VARCHAR(20) DEFAULT 'active'
+  -- Status transitions:
+  -- 'active' → 'suspended' (admin only, blocks login)
+  -- 'suspended' → 'active' (admin only)
+  -- 'active' → 'deleted' (user via DELETE /users/me, or admin)
+  -- 'deleted' is terminal (hard-delete after 30 days)
 );
 
 CREATE INDEX idx_users_email ON users(email);
-CREATE INDEX idx_users_oauth ON users(oauth_provider, oauth_id);
+-- OAuth info is stored in oauth_accounts table (see below)
+```
+
+**Auth Tokens (MVP)**
+```sql
+-- Refresh tokens are stored server-side to enable rotation + revoke.
+CREATE TABLE refresh_tokens (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID REFERENCES users(id) ON DELETE CASCADE,
+  token_hash VARCHAR(255) NOT NULL,
+  family_id UUID NOT NULL, -- groups rotated tokens
+  revoked_at TIMESTAMP,
+  expires_at TIMESTAMP NOT NULL,
+  created_at TIMESTAMP DEFAULT NOW(),
+  last_used_at TIMESTAMP,
+  user_agent TEXT,
+  ip_address INET
+);
+CREATE INDEX idx_refresh_tokens_user ON refresh_tokens(user_id);
+CREATE INDEX idx_refresh_tokens_family ON refresh_tokens(family_id);
+CREATE UNIQUE INDEX ux_refresh_token_hash ON refresh_tokens(token_hash);
+
+CREATE TABLE email_verification_tokens (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID REFERENCES users(id) ON DELETE CASCADE,
+  token_hash VARCHAR(255) NOT NULL,
+  expires_at TIMESTAMP NOT NULL,
+  created_at TIMESTAMP DEFAULT NOW(),
+  used_at TIMESTAMP
+);
+CREATE UNIQUE INDEX ux_email_verification_token_hash ON email_verification_tokens(token_hash);
+
+CREATE TABLE password_reset_tokens (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID REFERENCES users(id) ON DELETE CASCADE,
+  token_hash VARCHAR(255) NOT NULL,
+  expires_at TIMESTAMP NOT NULL,
+  created_at TIMESTAMP DEFAULT NOW(),
+  used_at TIMESTAMP
+);
+CREATE UNIQUE INDEX ux_password_reset_token_hash ON password_reset_tokens(token_hash);
+```
+
+**OAuth Accounts (MVP)**
+```sql
+-- Canonical OAuth storage. Users can have multiple OAuth accounts linked.
+CREATE TABLE oauth_accounts (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID REFERENCES users(id) ON DELETE CASCADE,
+  provider VARCHAR(50) NOT NULL, -- google, github
+  provider_account_id VARCHAR(255) NOT NULL,
+  created_at TIMESTAMP DEFAULT NOW(),
+  updated_at TIMESTAMP DEFAULT NOW(),
+  UNIQUE(provider, provider_account_id)
+);
+CREATE INDEX idx_oauth_accounts_user ON oauth_accounts(user_id);
 ```
 
 **Subscriptions Table**
@@ -594,15 +688,13 @@ CREATE TABLE research_projects (
   budget_range VARCHAR(50),
   timeline_goal VARCHAR(50),
   constraints TEXT[],
-  status VARCHAR(50) NOT NULL, -- submitted, processing, completed, failed, refining
+  status VARCHAR(50) NOT NULL, -- submitted, queued, processing, refining, completed, failed
   version INTEGER DEFAULT 1,
   parent_version_id UUID REFERENCES research_projects(id),
   created_at TIMESTAMP DEFAULT NOW(),
   updated_at TIMESTAMP DEFAULT NOW(),
-  completed_at TIMESTAMP,
-  mrp_url TEXT,
-  mrp_size_bytes BIGINT,
-  mrp_page_count INTEGER
+  completed_at TIMESTAMP
+  -- Report artifacts are stored in `report_versions` + `attachments` tables
 );
 
 CREATE INDEX idx_research_owner ON research_projects(owner_id);
@@ -649,22 +741,80 @@ CREATE TABLE benchmark_scores (
 CREATE INDEX idx_benchmark_project ON benchmark_scores(research_project_id);
 ```
 
+**Attachments (MVP)**
+```sql
+-- Metadata for uploads and generated artifacts (actual bytes in S3).
+CREATE TABLE attachments (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  research_project_id UUID REFERENCES research_projects(id) ON DELETE CASCADE,
+  uploaded_by UUID REFERENCES users(id) ON DELETE SET NULL,
+  kind VARCHAR(50) NOT NULL, -- user_upload, generated_report, export
+  file_name VARCHAR(500) NOT NULL,
+  content_type VARCHAR(200),
+  size_bytes BIGINT,
+  checksum_sha256 VARCHAR(64),
+  s3_key TEXT NOT NULL,
+  created_at TIMESTAMP DEFAULT NOW()
+);
+CREATE INDEX idx_attachments_project ON attachments(research_project_id);
+```
+
+**Report Versions (MVP)**
+```sql
+-- Canonical report version history (PDF and other exports are attachments).
+CREATE TABLE report_versions (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  research_project_id UUID REFERENCES research_projects(id) ON DELETE CASCADE,
+  version_number INTEGER NOT NULL,
+  status VARCHAR(20) NOT NULL, -- generating, ready, failed
+  created_at TIMESTAMP DEFAULT NOW(),
+  created_by UUID REFERENCES users(id) ON DELETE SET NULL,
+  parent_report_version_id UUID REFERENCES report_versions(id),
+  notes TEXT,
+  mrp_pdf_attachment_id UUID REFERENCES attachments(id),
+  page_count INTEGER,
+  file_size_bytes BIGINT,
+  UNIQUE(research_project_id, version_number)
+);
+CREATE INDEX idx_report_versions_project ON report_versions(research_project_id);
+```
+
 **Team_Members Table** (Collaboration)
 ```sql
+-- team_members rows are created ONLY after invite is accepted.
+-- Pending state lives in project_invites table.
 CREATE TABLE team_members (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   research_project_id UUID REFERENCES research_projects(id) ON DELETE CASCADE,
   user_id UUID REFERENCES users(id) ON DELETE CASCADE,
   role VARCHAR(50) NOT NULL, -- owner, editor, viewer, commenter
   invited_by UUID REFERENCES users(id),
-  invited_at TIMESTAMP DEFAULT NOW(),
-  accepted_at TIMESTAMP,
-  status VARCHAR(20) DEFAULT 'pending', -- pending, active, removed
+  joined_at TIMESTAMP DEFAULT NOW(),
+  status VARCHAR(20) DEFAULT 'active', -- active, removed
   UNIQUE(research_project_id, user_id)
 );
 
 CREATE INDEX idx_team_project ON team_members(research_project_id);
 CREATE INDEX idx_team_user ON team_members(user_id);
+```
+
+**Project_Invites Table** (Collaboration)
+```sql
+CREATE TABLE project_invites (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  research_project_id UUID REFERENCES research_projects(id) ON DELETE CASCADE,
+  email VARCHAR(255) NOT NULL,
+  role VARCHAR(50) NOT NULL, -- owner is not allowed via invite in MVP
+  invited_by UUID REFERENCES users(id) ON DELETE SET NULL,
+  token_hash VARCHAR(255) NOT NULL,
+  status VARCHAR(20) NOT NULL DEFAULT 'pending', -- pending, accepted, revoked, expired
+  expires_at TIMESTAMP NOT NULL,
+  created_at TIMESTAMP DEFAULT NOW(),
+  accepted_at TIMESTAMP
+);
+CREATE INDEX idx_project_invites_project ON project_invites(research_project_id);
+CREATE INDEX idx_project_invites_email ON project_invites(email);
+CREATE UNIQUE INDEX ux_project_invites_token_hash ON project_invites(token_hash);
 ```
 
 **Comments Table**
@@ -734,6 +884,54 @@ CREATE TABLE chat_messages (
 CREATE INDEX idx_chat_project ON chat_messages(research_project_id);
 ```
 
+**MRP_Chunks Table** (MVP)
+```sql
+-- Stores chunk metadata for traceability (vectors live in Pinecone).
+CREATE TABLE mrp_chunks (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  research_project_id UUID REFERENCES research_projects(id) ON DELETE CASCADE,
+  report_version_id UUID REFERENCES report_versions(id) ON DELETE CASCADE,
+  section_name VARCHAR(255) NOT NULL,
+  chunk_index INTEGER NOT NULL,
+  content TEXT NOT NULL,
+  pinecone_vector_id VARCHAR(255) NOT NULL,
+  created_at TIMESTAMP DEFAULT NOW(),
+  UNIQUE(report_version_id, section_name, chunk_index)
+);
+CREATE INDEX idx_mrp_chunks_project ON mrp_chunks(research_project_id);
+```
+
+**Monitoring_Configs Table** (MVP)
+```sql
+CREATE TABLE monitoring_configs (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  research_project_id UUID REFERENCES research_projects(id) ON DELETE CASCADE,
+  enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  -- JSON config includes: competitors list, keywords, jurisdictions, thresholds, schedules.
+  config JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMP DEFAULT NOW(),
+  updated_at TIMESTAMP DEFAULT NOW(),
+  UNIQUE(research_project_id)
+);
+CREATE INDEX idx_monitoring_configs_project ON monitoring_configs(research_project_id);
+```
+
+**Stripe_Events Table** (MVP)
+```sql
+-- Stores webhook events for idempotency and debugging.
+CREATE TABLE stripe_events (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  stripe_event_id VARCHAR(255) NOT NULL,
+  type VARCHAR(255) NOT NULL,
+  payload JSONB NOT NULL,
+  received_at TIMESTAMP DEFAULT NOW(),
+  processed_at TIMESTAMP,
+  processing_error TEXT,
+  UNIQUE(stripe_event_id)
+);
+CREATE INDEX idx_stripe_events_type ON stripe_events(type);
+```
+
 #### 4.1.2 Redis (Caching & Queue)
 
 **Cache Keys:**
@@ -748,11 +946,16 @@ subscription:tier:{user_id}         # User tier cache (TTL: 1h)
 **Queue Names:**
 ```
 research:submissions       # New research submissions
+research:tasks             # Per-agent task execution
+research:synthesis         # Integration/synthesis step
 research:refinements       # Refinement requests
 pdf:generation            # PDF generation jobs
+exports:generation        # DOCX/MD/HTML exports
 monitoring:scrape         # Web scraping tasks
+embeddings:generate       # Chunk + embed (Pinecone) for RAG
 notifications:email       # Email notifications
-notifications:sms         # SMS notifications
+digests:weekly            # Weekly monitoring digests
+retention:cleanup         # Daily retention enforcement (delete expired projects)
 ```
 
 #### 4.1.3 Pinecone (Vector Database)
@@ -838,13 +1041,23 @@ PDF Worker generates document
      ↓
 [Update research_projects: status=completed, mrp_url]
      ↓
-[Calculate benchmark scores → PostgreSQL: benchmark_scores]
+[Calculate benchmark scores inline → PostgreSQL: benchmark_scores]
+(Benchmark calculation is synchronous within synthesis step, not a separate queue)
+     ↓
+[Push to Redis Queue: pdf:generation]
+     ↓
+PDF Worker generates document
+     ↓
+[Upload to S3]
+     ↓
+[Create `attachments` row for master PDF + `report_versions` row (status=ready)]
+[Update research_projects: status=completed]
      ↓
 [Generate embeddings → Pinecone]
      ↓
 [Send notification → Redis Queue: notifications:email]
      ↓
-User receives email with download link
+User receives email with download link and also can see on dashboard
 ```
 
 #### 4.2.2 Collaborative Editing Flow
@@ -889,8 +1102,8 @@ UI updates in real-time
 - Multi-AZ with automatic failover
 
 **MongoDB:**
-- Atlas continuous backup
-- Point-in-time restore (72 hours)
+- Phase 2+ only (not used in MVP)
+- MVP uses PostgreSQL + CloudWatch Logs for analytics
 
 #### 4.3.2 Data Retention Policy
 
@@ -901,7 +1114,7 @@ UI updates in real-time
 | Research projects (Basic) | 6 months | PostgreSQL + S3 |
 | Research projects (Premium+) | 2 years | PostgreSQL + S3 |
 | Activity logs | 1 year | PostgreSQL |
-| API logs | 90 days | MongoDB |
+| API logs | 90 days | CloudWatch Logs (optional export to OpenSearch) |
 | Chat history | Same as research project | PostgreSQL |
 | Monitoring alerts | 1 year | PostgreSQL |
 
@@ -1260,8 +1473,9 @@ npm run dev              # Start all services
 **OAuth 2.0 Providers:**
 - Google OAuth (social login)
 - GitHub OAuth (developer-friendly)
-- OAuth token storage in encrypted format
-- Refresh token rotation on use
+- OAuth account information stored in `oauth_accounts` table
+- Users can have multiple OAuth accounts linked
+- Refresh token rotation on use (same as password-based auth)
 
 **JWT Implementation:**
 ```typescript
@@ -1279,8 +1493,10 @@ npm run dev              # Start all services
 **Token Security:**
 - Access token: 1 hour expiry
 - Refresh token: 30 days expiry, stored in httpOnly cookie
-- Token rotation on refresh
-- Blacklist revoked tokens in Redis
+- Token rotation on refresh (refresh tokens stored as hashes in `refresh_tokens` table)
+- Refresh token family rotation: On refresh, revoke old token and issue new one in same family
+- If revoked token is presented again, revoke entire family (sign-out everywhere)
+- Blacklist revoked tokens in Redis (for access tokens)
 
 #### 6.1.2 Authorization (RBAC)
 
@@ -1538,10 +1754,11 @@ export default function () {
 #### 8.1.2 Failure Recovery
 
 **Research Generation Failures:**
-- Automatic retry (3 attempts with exponential backoff)
+- Automatic retry (2-3 attempts with exponential backoff, queue-specific)
 - Partial failure handling (complete available sections)
 - User notification on failure
 - Manual retry option
+- Dead letter queue for failed jobs (manual review)
 
 **Database Failover:**
 - Automatic failover to replica
@@ -1564,7 +1781,7 @@ export default function () {
 - **DEBUG:** Detailed execution flow (dev/staging only)
 
 **Log Aggregation:**
-- **Application Logs:** CloudWatch Logs → Elasticsearch
+- **Application Logs:** CloudWatch Logs (optional export → OpenSearch for advanced querying)
 - **Access Logs:** ALB logs → S3 → Athena queries
 - **Security Logs:** GuardDuty, CloudTrail
 
@@ -2070,6 +2287,51 @@ Use this checklist during development to verify each component against the PDR:
 | **Security Officer** | | | |
 | **DevOps Lead** | | | |
 | **QA Lead** | | | |
+
+---
+
+## DOCUMENT ALIGNMENT & COMPLETENESS
+
+This PDR document has been refined and aligned with the **ResearchX System Build Guide** (`system_build_guide.md`) as the canonical source of truth. Key alignments include:
+
+### Technology Stack Alignment
+- ✅ Frontend: React 18 + TypeScript, Vite, Tailwind, shadcn/ui, React Router v6, TanStack Query, Zustand
+- ✅ Backend: Node.js 20 LTS + NestJS (single API service for MVP)
+- ✅ Database: PostgreSQL 15 + Prisma
+- ✅ Cache/Queue: Redis + BullMQ
+- ✅ Vector DB: Pinecone
+- ✅ LLM: OpenAI (primary) + Anthropic (fallback)
+- ✅ PDF: Puppeteer
+- ✅ Payments: Stripe
+- ✅ Email: SendGrid (fallback: SES)
+
+### Database Schema Alignment
+- ✅ All canonical tables included: `users`, `refresh_tokens`, `oauth_accounts`, `subscriptions`, `research_projects`, `research_tasks`, `attachments`, `report_versions`, `team_members`, `project_invites`, `comments`, `activity_log`, `monitoring_alerts`, `monitoring_configs`, `chat_messages`, `mrp_chunks`, `stripe_events`, `benchmark_scores`
+- ✅ Status values match canonical definitions
+- ✅ MongoDB marked as Phase 2+ only (not MVP)
+
+### API Endpoints Alignment
+- ✅ All canonical endpoints included with correct paths (`/api/v1/...`)
+- ✅ WebSocket endpoints: `/ws/research/{id}/progress`, `/ws/research/{id}/collaboration`, `/ws/notifications`
+- ✅ File upload endpoints: presigned S3 uploads
+
+### Security & Compliance
+- ✅ Refresh token rotation with family-based revocation
+- ✅ OAuth accounts stored in separate table
+- ✅ Account deletion with 30-day grace period
+- ✅ GDPR compliance requirements documented
+- ✅ SOC 2 Type II target timeline included
+
+### Data Flow Alignment
+- ✅ Research generation flow matches build guide
+- ✅ Queue names match canonical BullMQ queues
+- ✅ Benchmark scoring synchronous within synthesis
+- ✅ Embedding generation queued after PDF generation
+
+### Status Machine Alignment
+- ✅ `research_projects.status`: `submitted`, `queued`, `processing`, `refining`, `completed`, `failed`
+- ✅ `research_tasks.status`: `pending`, `processing`, `completed`, `failed`
+- ✅ `report_versions.status`: `generating`, `ready`, `failed`
 
 ---
 
