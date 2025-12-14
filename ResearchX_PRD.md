@@ -404,10 +404,10 @@ ResearchX employs a **hierarchical multi-agent AI orchestration system**:
 - **Report Viewer:** Interactive PDF viewer with annotations and export options
 
 #### 5.2.2 Backend Orchestration Layer
-- **Task Queue Manager:** Distributes research tasks to AI agents
+- **Task Queue Manager:** BullMQ (Redis-based) distributes research tasks to AI agents
 - **Job Scheduler:** Manages parallel execution and dependencies
-- **Progress Tracker:** Updates user on research status (SSE/WebSocket)
-- **Notification Service:** Email, in-app, and SMS alerts
+- **Progress Tracker:** Updates user on research status (WebSocket via Socket.io)
+- **Notification Service:** Email (SendGrid, fallback: SES), in-app notifications (SMS is Phase 2+)
 
 #### 5.2.3 AI Engine Layer
 - **NLP Module:** Idea parsing, context extraction, semantic understanding
@@ -417,15 +417,19 @@ ResearchX employs a **hierarchical multi-agent AI orchestration system**:
 - **Chat Assistant:** Conversational AI with RAG (MRP as knowledge base)
 
 #### 5.2.4 Data Layer
-- **User Database:** Authentication, profiles, preferences, subscription tiers
-- **Research Database:** Projects, versions, sub-research outputs, MRPs
-- **Knowledge Base:** Indexed external data (papers, market data, regulations)
-- **Collaboration Database:** Comments, annotations, activity logs, permissions
+- **PostgreSQL:** Primary relational database (user data, projects, metadata, analytics)
+- **Redis:** Caching and queue management (BullMQ)
+- **Pinecone:** Vector database for RAG embeddings
+- **AWS S3:** File storage (PDFs, attachments)
+- **CloudWatch Logs:** Application logging (optional: OpenSearch export for advanced querying)
+- **MongoDB:** Phase 2+ only (not used in MVP)
 
 #### 5.2.5 Integration Layer
-- **External APIs:** Crunchbase, arXiv, Semantic Scholar, patent databases, government APIs
-- **Export Services:** PDF/DOCX generation, project management tool integrations
-- **Storage:** Cloud storage for reports, version history, attachments
+- **External APIs:** Crunchbase, arXiv, Semantic Scholar, patent databases (USPTO, EPO, WIPO), government APIs
+- **Export Services:** PDF/DOCX generation via Puppeteer, project management tool integrations (Notion, Asana, Trello)
+- **Storage:** AWS S3 for reports, version history, attachments
+- **Payment:** Stripe for subscriptions
+- **Email:** SendGrid (fallback: AWS SES)
 
 ---
 
@@ -921,37 +925,58 @@ MASTER RESEARCH PDF (MRP)
 ### 8.2 Technology Stack
 
 #### 8.2.1 Frontend
-- **Framework:** React 18+ with Next.js 14+
-- **State Management:** Zustand or Redux Toolkit
-- **UI Library:** Tailwind CSS + shadcn/ui or Material-UI
-- **Real-time:** Socket.io client for WebSocket
-- **PDF Viewer:** react-pdf or PDF.js
-- **Charts:** Recharts or Chart.js
+- **Framework:** React 18 with TypeScript
+- **Build Tool:** Vite
+- **State Management:** Zustand
+- **Routing:** React Router v6
+- **UI Library:** Shadcn/ui + Tailwind CSS
+- **Forms:** React Hook Form + Zod
+- **Data Fetching:** TanStack Query (React Query)
+- **Real-time:** Socket.io Client
+- **Charts:** Recharts
+- **PDF Viewer:** react-pdf
+- **Rich Text:** Lexical (for comments)
 
 #### 8.2.2 Backend
-- **Runtime:** Node.js (Express/Fastify) or Python (FastAPI)
-- **Task Queue:** Celery (Python) or Bull (Node.js)
-- **WebSocket:** Socket.io or native WebSocket
-- **API:** RESTful + GraphQL (optional)
+- **Runtime:** Node.js 20 LTS
+- **Framework:** NestJS (single API service for MVP)
+- **ORM:** Prisma
+- **Validation:** class-validator + class-transformer
+- **Task Queue:** BullMQ (Redis-based)
+- **WebSocket:** Socket.io
+- **API Documentation:** Swagger (OpenAPI 3.0)
+- **Email Templates:** Handlebars
+- **PDF Generation:** Puppeteer
+- **File Processing:** Sharp (images), pdf-lib
 
 #### 8.2.3 AI/ML
-- **LLM:** OpenAI GPT-4, Anthropic Claude, or open-source (Llama 2)
-- **Embeddings:** OpenAI text-embedding-ada-002 or sentence-transformers
-- **NLP:** spaCy, NLTK, or Hugging Face transformers
-- **Vector DB:** Pinecone, Weaviate, or Chroma
+- **Primary LLM:** OpenAI GPT-4 Turbo
+- **Secondary LLM:** Anthropic Claude 3 Opus (fallback)
+- **Web Search:** Perplexity API
+- **Embeddings:** OpenAI text-embedding-3-small (1536 dimensions)
+- **Vector DB:** Pinecone
+- **Prompt Management:** LangChain
+- **Token Tracking:** Helicone
 
 #### 8.2.4 Database
-- **Primary DB:** PostgreSQL 15+ (user data, projects, metadata)
-- **Document DB:** MongoDB (for flexible document storage)
-- **Search:** Elasticsearch (for full-text search)
-- **Cache:** Redis (sessions, rate limiting, task queue)
+- **Primary DB:** PostgreSQL 15 + Prisma (user data, projects, metadata, analytics)
+- **Cache/Queue:** Redis + BullMQ
+- **Vector DB:** Pinecone (for RAG embeddings)
+- **Object Storage:** AWS S3 (reports, attachments)
+- **Search/Logs:** CloudWatch Logs (optional: OpenSearch export)
+- **MongoDB:** Phase 2+ only (not used in MVP)
 
 #### 8.2.5 Infrastructure
-- **Cloud:** AWS, Google Cloud, or Azure
-- **Containerization:** Docker + Kubernetes
-- **CI/CD:** GitHub Actions or GitLab CI
-- **Monitoring:** Prometheus + Grafana
-- **Logging:** ELK Stack (Elasticsearch, Logstash, Kibana)
+- **Cloud Provider:** AWS
+- **Compute:** ECS Fargate (serverless containers)
+- **Database:** RDS PostgreSQL 15 (Multi-AZ)
+- **Cache/Queue:** ElastiCache Redis
+- **CDN:** CloudFront
+- **API Gateway:** AWS API Gateway (optional for MVP)
+- **Monitoring:** Datadog
+- **Error Tracking:** Sentry
+- **Logging:** CloudWatch Logs (optional: OpenSearch export)
+- **Secrets:** AWS Secrets Manager
 
 ### 8.3 Architectural Flow
 
@@ -979,13 +1004,19 @@ MASTER RESEARCH PDF (MRP)
    ↓
 9. Integration AI synthesizes PRP into MRP
    ↓
-10. Report Generator creates PDF/DOCX
+10. Integration AI synthesizes PRP into MRP
    ↓
-11. MRP stored in cloud storage & database updated
+11. Benchmark scores calculated inline (synchronous)
    ↓
-12. User notified (email + in-app notification)
+12. PDF Worker generates document (queued)
    ↓
-13. Frontend displays MRP in dashboard
+13. MRP uploaded to S3, `report_versions` and `attachments` tables updated
+   ↓
+14. Embeddings generated for RAG (queued)
+   ↓
+15. User notified (email + in-app notification)
+   ↓
+16. Frontend displays MRP in dashboard
 ```
 
 #### 8.3.2 Real-Time Collaboration Flow
@@ -1087,10 +1118,10 @@ EXTERNAL SOURCES
 [Data Transformation]
     ↓
 [Indexing & Storage]
-    ├─ Elasticsearch (Search Index)
-    ├─ PostgreSQL (Structured Data)
-    ├─ MongoDB (Documents)
-    └─ Vector DB (Embeddings for RAG)
+    ├─ PostgreSQL (Structured Data, Metadata)
+    ├─ AWS S3 (Documents, Reports, Attachments)
+    ├─ Pinecone (Vector Embeddings for RAG)
+    └─ CloudWatch Logs (Application Logs, optional: OpenSearch export)
 ```
 
 **Pipeline Components:**
@@ -1114,31 +1145,33 @@ EXTERNAL SOURCES
 - Indexes on frequently queried fields (user_id, project_id, status)
 - JSONB columns for flexible metadata
 
-#### 9.3.2 Document Storage (MongoDB)
-- **Research Reports:** Full MRP content, sub-reports
-- **User Uploads:** Reference documents, attachments
-- **Version History:** Complete document versions
+#### 9.3.2 File Storage (AWS S3)
+- **Research Reports:** Full MRP PDFs stored in S3 with versioning
+- **User Uploads:** Reference documents, attachments (metadata in `attachments` table)
+- **Version History:** Complete document versions stored in S3 paths (`mrp/{research_id}/v1/`, etc.)
+
+**Storage Structure:**
+- `mrp/{research_id}/v{version}/master.pdf`
+- `attachments/{research_id}/upload1.pdf`
+- `exports/{research_id}/notion_export.json`
+
+**MongoDB:** Phase 2+ only (not used in MVP). MVP uses PostgreSQL + CloudWatch Logs for analytics.
+
+#### 9.3.3 Search & Logging (CloudWatch + Optional OpenSearch)
+- **Application Logs:** CloudWatch Logs (structured JSON), retained 90 days
+- **Optional:** Export to OpenSearch for advanced full-text search and log querying
+- **Knowledge Base:** External data indexed in PostgreSQL (metadata) + S3 (raw artifacts)
+
+#### 9.3.4 Vector Storage (Pinecone)
+- **MRP Embeddings:** Chunked sections for RAG (stored in Pinecone)
+- **Chunk Metadata:** Stored in PostgreSQL `mrp_chunks` table for traceability
 
 **Indexing:**
-- Text indexes for full-text search
-- Compound indexes for common queries
-
-#### 9.3.3 Search Index (Elasticsearch)
-- **Knowledge Base:** Indexed external data (papers, market data)
-- **Research Content:** Indexed MRP sections for search
-
-**Indexing Strategy:**
-- Full-text indexing with analyzers
-- Field mapping for structured search
-- Synonym expansion for domain terms
-
-#### 9.3.4 Vector Storage (Pinecone/Weaviate)
-- **MRP Embeddings:** Chunked sections for RAG
-- **Knowledge Base Embeddings:** External data embeddings
-
-**Indexing:**
-- Dense vector embeddings (1536 dimensions)
-- Metadata filtering (project_id, section_type)
+- Index Name: `researchx-mrp-embeddings`
+- Dimensions: 1536 (OpenAI text-embedding-3-small)
+- Metric: cosine similarity
+- Metadata: `research_project_id`, `report_version_id`, `section_name`, `chunk_index`
+- Chunking Strategy: Section-based chunks, max 1000 tokens, 50 token overlap
 
 ### 9.4 Privacy & Citation Traceability
 
@@ -1358,11 +1391,11 @@ EXTERNAL SOURCES
   - GitHub OAuth
   - Microsoft OAuth (Enterprise)
   - Apple Sign-In (iOS)
-- **Multi-Factor Authentication (MFA):** Optional for all tiers, required for Enterprise
-  - TOTP (Time-based One-Time Password)
-  - SMS verification
-  - Email verification codes
-  - Hardware security keys (FIDO2/WebAuthn)
+- **Multi-Factor Authentication (MFA):** Optional for all tiers, required for Enterprise (Phase 2+)
+  - TOTP (Time-based One-Time Password) - Canonical
+  - Email verification codes (optional)
+  - Hardware security keys (FIDO2/WebAuthn) - Phase 2+
+  - SMS verification - Phase 2+
 
 #### 11.1.2 Authorization & Access Control
 - **Role-Based Access Control (RBAC):**
@@ -1383,9 +1416,15 @@ EXTERNAL SOURCES
   - Token revocation on logout/password change
 - **Session Security:**
   - HTTPS-only cookies
-  - SameSite cookie attributes
+  - SameSite cookie attributes (`Lax` default; `None` + `Secure` only if cross-site is required)
   - Secure flag for production
   - Session timeout (inactive after 30 minutes)
+
+**Canonical Refresh Rotation Rules (MVP):**
+- Refresh tokens are **stored as hashes** in `refresh_tokens` table and rotated on every refresh
+- On refresh: **Revoke** the presented refresh token, issue a new refresh token in same `family_id`
+- If a revoked token is presented again, revoke the whole family (sign-out everywhere)
+- Access tokens are **not** stored server-side; revoke by exp + refresh family revocation
 
 ### 11.2 Data Encryption
 
@@ -2060,6 +2099,48 @@ ResearchX evolves into a **comprehensive business intelligence ecosystem** that:
 ---
 
 **Document End**
+
+---
+
+## DOCUMENT ALIGNMENT & COMPLETENESS
+
+This PRD document has been refined and aligned with the **ResearchX System Build Guide** (`system_build_guide.md`) as the canonical source of truth. Key alignments include:
+
+### Technology Stack Alignment
+- ✅ Frontend: React 18 + TypeScript, Vite, Tailwind, shadcn/ui, React Router v6, TanStack Query, Zustand
+- ✅ Backend: Node.js 20 LTS + NestJS (single API service for MVP)
+- ✅ Database: PostgreSQL 15 + Prisma (MongoDB Phase 2+ only)
+- ✅ Cache/Queue: Redis + BullMQ
+- ✅ Vector DB: Pinecone
+- ✅ LLM: OpenAI GPT-4 Turbo (primary) + Anthropic Claude 3 Opus (fallback)
+- ✅ Embeddings: OpenAI text-embedding-3-small (1536 dimensions)
+- ✅ PDF: Puppeteer
+- ✅ Payments: Stripe
+- ✅ Email: SendGrid (fallback: AWS SES)
+
+### System Architecture Alignment
+- ✅ Data layer uses PostgreSQL + S3 + Pinecone + CloudWatch Logs (MongoDB Phase 2+)
+- ✅ Queue system: BullMQ with canonical queue names
+- ✅ WebSocket: Socket.io with room-based broadcasting
+- ✅ Real-time: Socket.io (not SSE)
+
+### Data Storage Alignment
+- ✅ File storage: AWS S3 with versioned paths
+- ✅ Vector storage: Pinecone with metadata in PostgreSQL `mrp_chunks` table
+- ✅ Logging: CloudWatch Logs (optional: OpenSearch export)
+- ✅ Analytics: PostgreSQL tables (not MongoDB in MVP)
+
+### Security & Compliance
+- ✅ Refresh token rotation with family-based revocation
+- ✅ OAuth accounts stored in separate `oauth_accounts` table
+- ✅ MFA: TOTP canonical, SMS/WebAuthn Phase 2+
+- ✅ GDPR compliance requirements documented
+- ✅ Account deletion with 30-day grace period
+
+### Feature Scope Alignment
+- ✅ MVP scope clearly defined (vs Phase 2+)
+- ✅ Monitoring: Email + in-app (SMS Phase 2+)
+- ✅ Collaboration: RBAC + invites + comments (real-time co-editing Phase 2+)
 
 ---
 
