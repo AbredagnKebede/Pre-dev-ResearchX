@@ -241,7 +241,7 @@ ResearchX is an intelligent research automation platform that transforms raw bus
 │                      DATA & STORAGE LAYER                       │
 │  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐              │
 │  │ PostgreSQL  │  │   Redis     │  │  Pinecone   │              │
-│  │   (RDS)     │  │ (ElastiCache│  │ (Vector DB) │              │
+│  │   (RDS)     │  │(ElastiCache)│  │ (Vector DB) │              │
 │  └─────────────┘  └─────────────┘  └─────────────┘              │
 │                                                                 │
 │  ┌─────────────┐  ┌──────────────┐                              │

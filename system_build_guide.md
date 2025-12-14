@@ -33,7 +33,7 @@ This section is the **canonical source of truth** for implementation. If anythin
 | Realtime | Socket.io (rooms per `research_project_id`) |
 | Object storage | AWS S3 (reports + attachments) |
 | Vector DB | Pinecone |
-| LLM providers | OpenAI (primary) + Anthropic (fallback) behind a provider-agnostic adapter |
+| LLM providers | OpenAI (primary) + Anthropic (fallback) + Google Gemini (fallback-2, cost saver) behind a provider-agnostic adapter |
 | Embeddings | OpenAI `text-embedding-3-small` (1536 dims) |
 | PDF | Puppeteer (HTML → PDF) |
 | Payments | Stripe |
@@ -1224,8 +1224,9 @@ interface LLMProvider {
   }): Promise<{ embeddings: number[][]; usage: { total_tokens: number } }>;
 }
 
-// Implementations: OpenAIProvider, AnthropicProvider
-// Fallback logic: try OpenAI first, on 5xx/timeout retry with Anthropic
+// Implementations: OpenAIProvider, AnthropicProvider, GeminiProvider
+// Fallback logic (Canonical): OpenAI → Anthropic → Gemini (for cost/availability)
+// Retry rules: only failover on timeout/5xx/provider outage; do not failover on deterministic 4xx validation errors.
 ```
 
 #### 6.1.4 Infrastructure
@@ -1796,11 +1797,17 @@ All jobs MUST be **idempotent**. Use `job_id` as idempotency key and store proce
 - Model: `gpt-4-turbo-preview`
 - Format: JSON
 - Rate Limiting: Per-tier limits
-- Fallback: Anthropic Claude API
+- Fallback: Anthropic Claude API, then Google Gemini API
 
 **Anthropic API:**
 - Endpoint: `https://api.anthropic.com/v1/messages`
 - Model: `claude-3-opus-20240229`
+- Format: JSON
+- Rate Limiting: Per-tier limits
+
+**Google Gemini API:**
+- Endpoint: `https://generativelanguage.googleapis.com/v1beta/models`
+- Model: `gemini-1.5-flash` (recommended default for cost) or `gemini-1.5-pro` (higher quality)
 - Format: JSON
 - Rate Limiting: Per-tier limits
 
@@ -2709,7 +2716,7 @@ export default function () {
 - Health checks every 30 seconds
 
 **External Services:**
-- LLM provider fallback (OpenAI → Claude)
+- LLM provider fallback (OpenAI → Anthropic → Gemini)
 - Email fallback (SendGrid → AWS SES)
 - Multiple API keys per provider
 
