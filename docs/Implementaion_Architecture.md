@@ -11,14 +11,17 @@
 | Phase | Status | Progress |
 |-------|--------|----------|
 | Phase 0: Planning & Documentation | Completed | 5/5 steps |
-| Phase 1: Development Environment | Not Started | 0/1 steps |
-| Phase 2: Component Architecture | Not Started | 0/3 steps |
-| Phase 3: MVP Implementation | Not Started | 0/8 sub-phases |
-| Phase 4: Integration & Testing | Not Started | 0/3 steps |
-| Phase 5: Deployment | Not Started | 0/2 steps |
+| Phase 1: Development Environment | Not Started | 1/1 steps |
+| Phase 2: Working Skeleton | Not Started | 0/5 steps |
+| Phase 3: Create Templates | Not Started | 0/1 steps |
+| Phase 4: Incremental Feature Building | Not Started | 0/7 steps |
+| Phase 5: Integration & Testing | Not Started | 0/3 steps |
+| Phase 6: Deployment | Not Started | 0/2 steps |
 
 **Current Phase:** Phase 1 - Development Environment Setup  
 **Next Action:** Step 6 - Set up project structure and local infrastructure
+
+**Strategy:** Follow `docs/AI_BUILD_STRATEGY.md` for incremental skeleton-first development approach.
 
 ### Technology Stack Summary
 
@@ -367,318 +370,42 @@ Tech stack from system_build_guide.md Section 6.1:
 
 ---
 
-## Phase 2: Component Architecture
+## Phase 2: Working Skeleton (Week 1)
 
-*Define and document the components before implementation.*
+*Build a minimal end-to-end flow to validate architecture before building all features.*
+
+**Strategy Reference:** `docs/AI_BUILD_STRATEGY.md` Phase 1
 
 ---
 
-### Step 7. Define the system components in `components_of_researchx.md`
+### Step 7. Database Schema & Foundation
 
 **Priority:** P0 (Critical Path) | **Effort:** M | **Dependencies:** Step 6
 
-- List integration-ready components that can be developed and tested independently.
-- For each component, clarify purpose, APIs/contracts, inputs/outputs, and dependencies.
-- Reference the Feature Inventory in `system_build_guide.md` Section 4.0.
+- Set up complete database schema with Prisma
+- Create health/ready endpoints
+- Initialize shared types and utilities
 
 **Inputs:**
-- `system_build_guide.md` (especially Section 4.0 Feature Inventory)
-- `Layers_Guide/`
-
-**Output:**
-- `components_of_researchx.md`
-
-**Build Guide Reference:** Section 4.0 (Feature Inventory), Section 3 (Core Components & Modules)
-
-<details>
-<summary>How to automate this step with an LLM</summary>
-
-- System prompt:
-```text
-You are a Systems Decomposition expert. From the build guide, list integration-ready components organized by feature group.
-
-For each component provide:
-- Name
-- Purpose (1-2 sentences)
-- Layer (Frontend/Backend/Worker/Shared)
-- Inputs/Outputs
-- API Routes (from Section 7.1)
-- Database Tables (from Section 8.1)
-- Job Queues (if applicable)
-- Dependencies (other components that must be built first)
-- MVP or Later phase
-- Priority (P0/P1/P2)
-
-Organize components into these groups:
-1. Auth & Identity
-2. Research Orchestration
-3. Reports & Versioning
-4. Collaboration
-5. Chat (RAG)
-6. Monitoring & Alerts
-7. Billing & Subscriptions
-8. Admin & Ops
-9. Frontend Pages/Components
-
-Use the Feature Inventory (Section 4.0) as the canonical list. Return a concise Markdown table per group plus dependency notes.
-```
-- User prompt template:
-```text
-Input system_build_guide.md:
-<paste contents, especially Section 4.0 Feature Inventory and Section 7 API Specifications>
-```
-- Table template per group:
-```text
-### Group Name
-
-| Component | Purpose | Layer | API Routes | DB Tables | Queues | Dependencies | Phase | Priority |
-|-----------|---------|-------|------------|-----------|--------|--------------|-------|----------|
-```
-- Deliverables:
-  - Populated `components_of_researchx.md` with all MVP components
-  - Dependency graph showing build order
-- Review checklist:
-  - Coverage of all PRD requirements
-  - Loose coupling, clear contracts, explicit dependencies
-  - MVP vs Later clearly marked
-- Save:
-  - Save to `components_of_researchx.md`
-
-</details>
-
-**Verification Checklist:**
-- [x] All Feature Inventory items (Section 4.0) are covered
-- [x] Dependencies are explicitly listed for each component
-- [x] MVP vs Later phase is marked for each component
-- [x] Build order is determinable from dependencies
-
-**Status:**
-- [ ] To-Do
-- [ ] In Progress
-- [x] Done
-
----
-
-### Step 8. Write builder prompts for each component in `Component_Builder_Prompts/`
-
-**Priority:** P0 (Critical Path) | **Effort:** L | **Dependencies:** Step 7
-
-- Author precise, integration-ready prompts so any LLM can implement the component correctly.
-- Create prompts in priority order (P0 first, then P1, then P2).
-
-**Inputs:**
-- `system_build_guide.md`
-- `components_of_researchx.md`
-- `Layers_Guide/`
-
-**Output:**
-- `Component_Builder_Prompts/<ComponentName>.md` for each component
-
-**Build Guide Reference:** Section 3 (Core Components), Section 7 (API Specs), Section 8 (Data Design)
-
-Each builder prompt must include:
-- Objective and scope
-- Tech stack and tools to be used
-- File structure (where code should go)
-- Interfaces and data contracts (inputs/outputs, schemas, error cases)
-- Dependencies and required ordering
-- Non-functional requirements (performance, reliability, security)
-- Acceptance criteria (tests, done definition)
-- Priority
-
-<details>
-<summary>How to automate this step with an LLM</summary>
-
-- System prompt:
-```text
-You are a Lead Engineer creating builder prompts to implement components correctly and integration-ready.
-Produce one prompt per component that includes:
-1. Objective: What this component does
-2. Scope: What's included and excluded
-3. Tech Stack: Exact libraries and versions
-4. File Structure: Where files should be created
-5. Interfaces: API routes, request/response schemas, error codes
-6. Integration Contracts: how this component integrates with other components
-7. Data Models: Database schemas, TypeScript interfaces
-8. Dependencies: Other components required first
-9. NFRs: Performance targets, security requirements
-10. Acceptance Criteria: Testable conditions for "done"
-11. Priority: P0/P1/P2
-
-Keep prompts executable and unambiguous. Include sample payloads and error cases.
-```
-- User prompt template:
-```text
-Component record from components_of_researchx.md:
-<paste one component row/details>
-
-Relevant excerpts from system_build_guide.md:
-<paste API specs (Section 7), DB schemas (Section 8), relevant feature specs (Section 4)>
-
-Relevant Layer Guide:
-<paste from appropriate Layers_Guide file>
-```
-- Deliverables:
-  - `Component_Builder_Prompts/<ComponentName_>_builder_prompt.<Priority>.md`
-- Review checklist:
-  - Includes concrete examples, constraints, and done definition
-  - Aligns with interfaces and priorities
-  - References exact line numbers or sections in build guide
-- Save:
-  - Save each prompt under `Component_Builder_Prompts/`folder
-
-</details>
-
-**Verification Checklist:**
-- [ ] One prompt file exists for each component in `components_of_researchx.md`
-- [ ] Each prompt includes all 10 required sections
-- [ ] Prompts reference specific build guide sections
-- [ ] Sample payloads match the build guide schemas exactly
-
-**Status:**
-- [ ] To-Do
-- [ ] In Progress
-- [ ] Done
-
----
-
-### Step 9. Verify and validate all builder prompts
-
-**Priority:** P1 (MVP Required) | **Effort:** M | **Dependencies:** Step 8
-
-- Check for clarity, completeness, consistency with interfaces, and integration readiness.
-- "Red team" each prompt to find ambiguities.
-
-**Input:**
-- `Component_Builder_Prompts/` contents
-
-**Output:**
-- Verification results and go/no-go decisions per component
-- Revised prompts where needed
-
-**Build Guide Reference:** Section 14.4 (Component Verification Checklist)
-
-<details>
-<summary>How to automate this step with an LLM</summary>
-
-- System prompt:
-```text
-You are a Prompt QA Reviewer. For each builder prompt:
-1. Check clarity: Are instructions unambiguous?
-2. Check completeness: Are all interfaces and error cases covered?
-3. Check consistency: Does it match the build guide schemas exactly?
-4. Check testability: Can acceptance criteria be verified?
-5. Red team: Try to misinterpret the prompt—what could go wrong?
-6. Provide: go/no-go decision and revised prompt if needed
-
-Focus on catching issues that would cause integration failures later.
-```
-- User prompt template:
-```text
-Input builder prompt:
-<paste contents of Component_Builder_Prompts/<ComponentName>.md>
-
-Related contracts from system_build_guide.md:
-<paste relevant API/schema snippets>
-```
-- Deliverables:
-  - Review notes per prompt
-  - Revised prompts where issues found
-  - Go/no-go checklist
-- Review checklist:
-  - Integration readiness confirmed
-  - Unambiguous instructions
-  - Acceptance criteria are testable
-- Save:
-  - Update files in `Component_Builder_Prompts/`
-
-</details>
-
-**Verification Checklist:**
-- [ ] All prompts reviewed and marked go/no-go
-- [ ] No "no-go" prompts remain unresolved
-- [ ] Cross-component interface consistency verified
-
-**Status:**
-- [ ] To-Do
-- [ ] In Progress
-- [ ] Done
-
----
-
-## Phase 3: MVP Implementation
-
-*Implement components in dependency order across 8 sub-phases. Each sub-phase should be completed and tested before moving to the next.*
-
----
-
-### Step 10A. Foundation & Infrastructure
-
-**Priority:** P0 (Critical Path) | **Effort:** L | **Dependencies:** Steps 6-9
-
-- Set up the database schema with Prisma
-- Create core shared utilities and types
-- Implement health/ready endpoints
-- Configure base NestJS application
-
-**Inputs:**
-- `Component_Builder_Prompts/` (infrastructure components)
-- `system_build_guide.md` Section 8.1 (Database Schema)
+- `system_build_guide.md` Section 8.1.1 (Database Schema)
+- `AI_BUILD_STRATEGY.md` Step 1.1
 
 **Outputs:**
-- Prisma schema with all tables from Section 8.1.1
-- Initial database migration
-- Shared TypeScript types/interfaces
+- Complete Prisma schema (all tables)
+- Initial migration
+- Seed script with test data
 - Health endpoints (`GET /api/v1/health`, `GET /api/v1/ready`)
-- Base NestJS module structure
 
-**Build Guide Reference:** Section 8.1 (Database Schema), Section 7.1.9 (Ops Endpoints), Section 6.1.2 (Backend Tech)
+**Build Guide Reference:** Section 8.1.1 (Database Schema), Section 7.1.9 (Ops Endpoints)
 
-**What to Implement:**
-1. **Database Schema** (Prisma)
-   - All tables from Section 8.1.1: `users`, `subscriptions`, `research_projects`, `research_tasks`, `benchmark_scores`, `team_members`, `project_invites`, `comments`, `activity_log`, `monitoring_alerts`, `monitoring_configs`, `notifications`, `chat_messages`, `mrp_chunks`, `stripe_events`, `attachments`, `report_versions`, `refresh_tokens`, `email_verification_tokens`, `password_reset_tokens`, `oauth_accounts`
-   - All indexes and constraints
-
-2. **Shared Types**
-   - API response envelope (`{ data, pagination }` or `{ error }`)
-   - Common enums (status values, roles, tiers)
-   - Zod schemas for validation
-
-3. **Core NestJS Setup**
-   - Exception filters
-   - Request logging middleware
-   - CORS configuration
-   - Environment configuration module
-
-**Testing Requirements:**
-- [ ] Database migrations run successfully
-- [ ] Health endpoint returns 200
-- [ ] Ready endpoint checks DB connection
-
-<details>
-<summary>How to automate this step with an LLM</summary>
-
-- System prompt:
-```text
-You are a Senior Backend Engineer. Implement the foundation layer:
-1. Prisma schema matching Section 8.1.1 exactly
-2. NestJS application bootstrap with proper module structure
-3. Health/ready endpoints per Section 7.1.9
-4. Shared types and validation schemas
-5. Base configuration (env vars, CORS, logging)
-
-Follow NestJS best practices. Use TypeScript strict mode. Include unit tests for utilities.
-```
-
-</details>
+**AI Prompt:** See `AI_BUILD_STRATEGY.md` Step 1.1
 
 **Verification Checklist:**
-- [ ] `npx prisma migrate dev` runs without errors
-- [ ] `npx prisma db push` creates all tables
-- [ ] All indexes created per schema
-- [ ] Health endpoint responds with 200
-- [ ] Ready endpoint checks database connectivity
-- [ ] Environment variables documented in `.env.example`
+- [ ] `npx prisma migrate dev` runs successfully
+- [ ] All tables created with indexes
+- [ ] Health endpoint returns 200
+- [ ] Ready endpoint checks database connection
+- [ ] Seed script creates test data
 
 **Status:**
 - [ ] To-Do
@@ -687,79 +414,297 @@ Follow NestJS best practices. Use TypeScript strict mode. Include unit tests for
 
 ---
 
-### Step 10B. Authentication & Authorization
+### Step 8. Minimal Auth Flow
 
-**Priority:** P0 (Critical Path) | **Effort:** L | **Dependencies:** Step 10A
+**Priority:** P0 (Critical Path) | **Effort:** M | **Dependencies:** Step 7
 
-- Implement user registration, login, logout
-- JWT access tokens and refresh token rotation
-- OAuth integration (Google, GitHub)
-- RBAC middleware for project-level permissions
+- Implement basic authentication (register, login, JWT, refresh token)
+- Skip OAuth, MFA, password reset for now (add later)
 
 **Inputs:**
-- `Component_Builder_Prompts/` (auth components)
-- `system_build_guide.md` Section 3.2, 7.1.1, 9.1
+- `system_build_guide.md` Section 3.2.1, 7.1.1
+- `AI_BUILD_STRATEGY.md` Step 1.2
 
 **Outputs:**
-- Auth module with all endpoints from FR-001, FR-002, FR-003
-- JWT strategy with Passport.js
-- Refresh token rotation with family tracking
-- OAuth handlers for Google and GitHub
-- RBAC guard for project access
+- `POST /api/v1/auth/register`
+- `POST /api/v1/auth/login`
+- `POST /api/v1/auth/refresh`
+- `GET /api/v1/auth/me` (protected)
+- JWT guard middleware
 
-**Build Guide Reference:** Section 3.2 (User Management), Section 7.1.1 (Auth Endpoints), Section 9.1 (Authentication & Authorization)
+**Build Guide Reference:** Section 3.2.1 (Authentication Service), Section 7.1.1 (Auth Endpoints)
 
-**API Endpoints to Implement:**
-```
-POST   /api/v1/auth/register
-POST   /api/v1/auth/login
-POST   /api/v1/auth/logout
-POST   /api/v1/auth/refresh
-POST   /api/v1/auth/oauth/{provider}
-GET    /api/v1/auth/me
-PUT    /api/v1/auth/password
-POST   /api/v1/auth/forgot-password
-POST   /api/v1/auth/reset-password
-POST   /api/v1/auth/verify-email
-POST   /api/v1/auth/resend-verification
-DELETE /api/v1/users/me
-```
-
-**Testing Requirements:**
-- [ ] Unit tests for password hashing (bcrypt)
-- [ ] Unit tests for JWT generation/validation
-- [ ] Integration tests for all auth endpoints
-- [ ] Test refresh token rotation and family revocation
-
-<details>
-<summary>How to automate this step with an LLM</summary>
-
-- System prompt:
-```text
-You are a Senior Backend Engineer implementing authentication.
-Follow these requirements from the build guide:
-- Password: bcrypt with cost factor 12, minimum 12 characters
-- JWT: 1 hour access token, 30 day refresh token
-- Refresh tokens: stored as hashes, rotated on use, family-based revocation
-- OAuth: Google and GitHub support
-- RBAC: owner, editor, viewer, commenter roles
-- Rate limiting: 5 login attempts per 15 minutes
-
-Use Passport.js with JWT strategy. Store refresh tokens in httpOnly cookies.
-Implement all endpoints from Section 7.1.1.
-```
-
-</details>
+**AI Prompt:** See `AI_BUILD_STRATEGY.md` Step 1.2
 
 **Verification Checklist:**
 - [ ] User can register with email/password
 - [ ] User can login and receive JWT
-- [ ] Refresh token rotation works correctly
+- [ ] Protected route requires valid JWT
+- [ ] Refresh token stored in httpOnly cookie
+- [ ] Basic refresh token rotation works
+
+**Status:**
+- [ ] To-Do
+- [ ] In Progress
+- [ ] Done
+
+---
+
+### Step 9. One Research Project End-to-End (Mock AI)
+
+**Priority:** P0 (Critical Path) | **Effort:** L | **Dependencies:** Step 8
+
+- Build complete research flow with **mock AI** (hardcoded responses)
+- Prove architecture works before adding real LLM calls
+
+**Inputs:**
+- `system_build_guide.md` Section 5.1 (Research Generation Flow)
+- `AI_BUILD_STRATEGY.md` Step 1.3
+
+**Outputs:**
+- `POST /api/v1/research/submit`
+- BullMQ queues: `research:submissions`, `research:tasks`, `research:synthesis`, `pdf:generation`
+- Mock Project Manager AI (hardcoded task list)
+- Mock Expert AI Agent (hardcoded JSON + markdown)
+- Mock Integration AI (combines outputs)
+- PDF generation worker
+- `GET /api/v1/research/{id}/download`
+
+**Build Guide Reference:** Section 5.1 (Research Generation Flow), Section 7.1.2 (Research Endpoints)
+
+**AI Prompt:** See `AI_BUILD_STRATEGY.md` Step 1.3
+
+**Verification Checklist:**
+- [ ] User can submit research project
+- [ ] Job enqueued and processed
+- [ ] Mock agents return structured output
+- [ ] PDF generates successfully
+- [ ] User can download PDF
+- [ ] Full flow works end-to-end
+
+**Status:**
+- [ ] To-Do
+- [ ] In Progress
+- [ ] Done
+
+---
+
+### Step 10. Basic Frontend
+
+**Priority:** P0 (Critical Path) | **Effort:** M | **Dependencies:** Step 9
+
+- Build minimal frontend to interact with skeleton
+- No fancy UI, just functional
+
+**Inputs:**
+- `system_build_guide.md` Section 6.1.1 (Frontend Tech)
+- `AI_BUILD_STRATEGY.md` Step 1.4
+
+**Outputs:**
+- Login page
+- Dashboard (list research projects)
+- Project detail page (view PDF)
+
+**Build Guide Reference:** Section 6.1.1 (Frontend Tech)
+
+**AI Prompt:** See `AI_BUILD_STRATEGY.md` Step 1.4
+
+**Verification Checklist:**
+- [ ] User can login
+- [ ] Dashboard shows research projects
+- [ ] User can view project details
+- [ ] User can download PDF
+- [ ] Basic error handling works
+
+**Status:**
+- [ ] To-Do
+- [ ] In Progress
+- [ ] Done
+
+---
+
+### Step 11. Integration Test
+
+**Priority:** P0 (Critical Path) | **Effort:** S | **Dependencies:** Step 10
+
+- E2E test: Register → Login → Submit Research → Download PDF
+- Verify full skeleton works
+
+**Inputs:**
+- Completed skeleton (Steps 7-10)
+
+**Outputs:**
+- E2E test suite
+- Test results
+
+**Verification Checklist:**
+- [ ] E2E test passes
+- [ ] All integration points work
+- [ ] No critical bugs
+- [ ] Architecture validated
+
+**Status:**
+- [ ] To-Do
+- [ ] In Progress
+- [ ] Done
+
+---
+
+## Phase 3: Create Reusable Templates (Week 2)
+
+*Build templates for 80% of components instead of individual prompts.*
+
+**Strategy Reference:** `docs/AI_BUILD_STRATEGY.md` Phase 2
+
+---
+
+### Step 12. Create Reusable Templates
+
+**Priority:** P0 (Critical Path) | **Effort:** M | **Dependencies:** Step 11 (Skeleton Complete)
+
+- Create 5-7 reusable templates for common patterns
+- Test templates with 2-3 components
+- Document template usage
+
+**Inputs:**
+- `AI_BUILD_STRATEGY.md` Phase 2
+- `PRACTICAL_APPROACH.md` (template examples)
+- Completed skeleton (validates patterns)
+
+**Outputs:**
+- `templates/nestjs-service.template.ts`
+- `templates/nestjs-controller.template.ts`
+- `templates/bullmq-worker.template.ts`
+- `templates/expert-ai-agent.template.ts`
+- `templates/frontend-page.template.tsx`
+- `templates/integration-test.template.ts`
+- Template documentation
+
+**Build Guide Reference:** Section 6.3 (Code Organization Principles)
+
+**What to Create:**
+
+1. **NestJS Service Template**
+   - Standard service structure
+   - Prisma injection
+   - Error handling pattern
+   - Logging
+   - TypeScript interfaces
+
+2. **NestJS Controller Template**
+   - Standard REST endpoints
+   - DTO validation
+   - RBAC guards
+   - Error responses
+   - Pagination support
+
+3. **BullMQ Worker Template**
+   - Queue processor setup
+   - Job payload typing
+   - Error handling with retries
+   - Progress updates
+   - Status tracking
+
+4. **Expert AI Agent Template**
+   - Base class structure
+   - Prompt generation pattern
+   - Response parsing
+   - Error handling
+   - Result storage
+
+5. **Frontend Page Template**
+   - React component structure
+   - TanStack Query setup
+   - Error handling
+   - Loading states
+   - Form handling
+
+6. **Integration Test Template**
+   - Test setup (Supertest)
+   - Database seeding
+   - Mock external services
+   - Cleanup after tests
+
+**AI Prompt:**
+```
+I'm creating reusable templates for ResearchX development.
+
+Reference: docs/PRACTICAL_APPROACH.md Templates 1-6
+
+Create templates in templates/ directory:
+1. NestJS Service Template - standard service structure with Prisma, error handling, logging
+2. NestJS Controller Template - REST endpoints with DTOs, RBAC, pagination
+3. BullMQ Worker Template - queue processor with retry logic, progress updates
+4. Expert AI Agent Template - base class for AI agents with prompt/response handling
+5. Frontend Page Template - React component with TanStack Query, error handling
+6. Integration Test Template - test setup with database seeding, mocks
+
+Each template should:
+- Include placeholders for customization
+- Follow patterns from skeleton code
+- Include comments explaining usage
+- Be copy-paste ready
+
+Make templates practical and immediately usable.
+```
+
+**Verification Checklist:**
+- [ ] All 6 templates created
+- [ ] Templates tested with 2-3 components
+- [ ] Templates documented with usage examples
+- [ ] Templates follow patterns from skeleton
+- [ ] Placeholders clearly marked
+
+**Status:**
+- [ ] To-Do
+- [ ] In Progress
+- [ ] Done
+
+---
+
+## Phase 4: Incremental Feature Building (Week 3+)
+
+*Build features one at a time, test, integrate, move on. Use templates for 80% of components.*
+
+**Strategy Reference:** `docs/AI_BUILD_STRATEGY.md` Phase 3
+
+---
+
+### Step 13. Real Authentication (Week 3)
+
+**Priority:** P0 (Critical Path) | **Effort:** M | **Dependencies:** Step 12
+
+- Add OAuth, password reset, email verification to skeleton
+- Complete refresh token family tracking
+- Add RBAC middleware
+
+**Inputs:**
+- `system_build_guide.md` Section 3.2.1, 7.1.1
+- `AI_BUILD_STRATEGY.md` Step 3.1
+- Templates from Step 12
+
+**Outputs:**
+- OAuth integration (Google, GitHub)
+- Password reset flow
+- Email verification
+- Refresh token family tracking
+- RBAC middleware
+
+**Build Guide Reference:** Section 3.2.1 (Authentication Service), Section 7.1.1 (Auth Endpoints), Section 9.1.2 (Authorization)
+
+**How to Build:**
+1. Use NestJS Service Template for auth services
+2. Use NestJS Controller Template for auth endpoints
+3. Reference `system_build_guide.md` for requirements
+4. Add OAuth handlers (Passport.js strategies)
+5. Implement RBAC guard middleware
+
+**Verification Checklist:**
 - [ ] OAuth login works for Google and GitHub
 - [ ] Password reset flow complete
-- [ ] Email verification flow complete
-- [ ] RBAC middleware correctly checks permissions
-- [ ] Rate limiting prevents brute force
+- [ ] Email verification works
+- [ ] Refresh token family tracking works
+- [ ] RBAC middleware enforces permissions correctly
 
 **Status:**
 - [ ] To-Do
@@ -768,87 +713,75 @@ Implement all endpoints from Section 7.1.1.
 
 ---
 
-### Step 10C. Research Orchestration Core
+### Step 14. Real AI Orchestration (Week 4-5)
 
-**Priority:** P0 (Critical Path) | **Effort:** XL | **Dependencies:** Step 10B
+**Priority:** P0 (Critical Path) | **Effort:** XL | **Dependencies:** Step 13
 
-- Implement research submission and orchestration
-- Build the Project Manager AI for task decomposition
-- Create the Expert AI Agent framework
-- Build the Integration AI (Synthesizer)
-- Set up BullMQ job queues
+- Replace mock AI with real implementations
+- Build Project Manager AI, Expert AI Framework, 2-3 Expert Agents, Integration AI
 
 **Inputs:**
-- `Component_Builder_Prompts/` (research components)
-- `system_build_guide.md` Section 3.1, 4.1, 5.1, 7.1.2
+- `system_build_guide.md` Section 3.1 (Research Orchestration)
+- `AI_BUILD_STRATEGY.md` Step 3.2
+- Expert AI Agent Template
 
 **Outputs:**
-- Research submission endpoint and flow
-- Project Manager AI service (task decomposition)
-- Expert AI Agent pool (8+ agents)
-- Integration AI service (synthesis)
-- BullMQ queues: `research:submissions`, `research:tasks`, `research:synthesis`
-- WebSocket progress updates
+- Project Manager AI (real LLM calls)
+- Expert AI Agent Framework
+- 2-3 Expert Agents (Market Intelligence, Finance, Engineering)
+- Integration AI (real synthesis)
+- LLM Adapter Service with fallback
 
-**Build Guide Reference:** Section 3.1 (Research Orchestration), Section 4.1 (Core Features), Section 5.1 (Research Generation Flow), Section 7.3 (Data Exchange Formats)
+**Build Guide Reference:** Section 3.1 (Research Orchestration), Section 5.1 (Research Generation Flow), Section 6.1.3 (AI/ML Layer)
 
-**API Endpoints to Implement:**
+**How to Build:**
+1. **LLM Adapter Service** (complex - use detailed prompt)
+   - Provider-agnostic interface
+   - Fallback chain: OpenAI → Anthropic → Gemini
+   - Error handling and retries
+
+2. **Project Manager AI** (complex - use detailed prompt)
+   - Task decomposition logic
+   - Agent assignment
+   - Dependency mapping
+
+3. **Expert AI Agent Framework** (complex - use detailed prompt)
+   - Base class with common logic
+   - Execution engine
+   - Result storage
+
+4. **Expert Agents** (use Expert AI Agent Template)
+   - Copy template, customize domain
+   - Implement domain-specific prompts
+   - Test individually
+
+5. **Integration AI** (complex - use detailed prompt)
+   - Synthesis logic
+   - Benchmark score calculation
+   - Cross-referencing
+
+**AI Prompt for Complex Components:**
 ```
-POST   /api/v1/research/submit
-GET    /api/v1/research/{id}
-GET    /api/v1/research/{id}/status
-GET    /api/v1/research/list
-DELETE /api/v1/research/{id}
+I'm implementing [Component Name] for ResearchX.
+
+Reference: docs/system_build_guide.md Section [X]
+
+This is a complex component requiring detailed implementation.
+
+Requirements:
+[List specific requirements from build guide]
+
+Use [Template Name] as base if applicable.
+Follow patterns from skeleton code.
 ```
-
-**Job Queues to Implement:**
-- `research:submissions` - New research project processing
-- `research:tasks` - Individual agent task execution
-- `research:synthesis` - Final synthesis step
-
-**AI Agents to Implement:**
-1. Market Intelligence AI
-2. Consumer Psychology AI
-3. Engineering AI
-4. Legal/Policy AI
-5. Finance AI
-6. Marketing AI
-7. Risk Analysis AI
-8. OSINT AI (Premium+)
-
-**Testing Requirements:**
-- [ ] Unit tests for task decomposition logic
-- [ ] Unit tests for each AI agent
-- [ ] Integration test for full research flow
-- [ ] Mock LLM responses for testing
-
-<details>
-<summary>How to automate this step with an LLM</summary>
-
-- System prompt:
-```text
-You are a Senior AI Engineer implementing the research orchestration system.
-Build:
-1. Research submission handler (validates input, creates DB record, enqueues job)
-2. Project Manager AI (decomposes idea into sub-tasks per Section 3.1.1)
-3. Expert AI Agent base class and 8 specialized implementations
-4. Integration AI (synthesizes results per Section 3.1.3)
-5. BullMQ workers for all queues
-
-Use the LLM adapter pattern from Section 6.1.3. Implement fallback from OpenAI to Anthropic.
-Follow the data flow in Section 5.1 exactly.
-```
-
-</details>
 
 **Verification Checklist:**
-- [ ] Research submission creates project record
-- [ ] Project Manager AI generates valid task list
-- [ ] All 8 Expert AI Agents execute successfully
-- [ ] Integration AI produces coherent output
-- [ ] Status updates via WebSocket work
-- [ ] Job retry and error handling work
-- [ ] LLM fallback (OpenAI → Anthropic) works
+- [ ] Project Manager AI generates valid task lists
+- [ ] Expert AI Framework executes agents correctly
+- [ ] 2-3 Expert Agents return structured output
+- [ ] Integration AI synthesizes coherent reports
+- [ ] LLM fallback works (OpenAI → Anthropic)
+- [ ] Full research flow works with real AI
 
 **Status:**
 - [ ] To-Do
@@ -857,75 +790,35 @@ Follow the data flow in Section 5.1 exactly.
 
 ---
 
-### Step 10D. Report Generation
+### Step 15. Remaining Expert Agents (Week 6)
 
-**Priority:** P0 (Critical Path) | **Effort:** L | **Dependencies:** Step 10C
+**Priority:** P0 (Critical Path) | **Effort:** M | **Dependencies:** Step 14
 
-- Build the template engine for MRP sections
-- Implement PDF generation with Puppeteer
-- Create version control for reports
-- Set up S3 storage for artifacts
+- Add remaining Expert AI Agents using template
 
 **Inputs:**
-- `Component_Builder_Prompts/` (report components)
-- `system_build_guide.md` Section 3.3, 4.1.6, 7.1.2
+- Expert AI Agent Template
+- `system_build_guide.md` Section 3.1.2
 
 **Outputs:**
-- Template engine with Handlebars
-- PDF generation worker
-- Report version tracking
-- S3 upload/download handlers
-- Export endpoints (PDF, DOCX, Markdown)
+- Consumer Psychology AI
+- Legal/Policy AI
+- Marketing AI
+- Risk Analysis AI
+- OSINT AI (Premium+)
 
-**Build Guide Reference:** Section 3.3 (Report Generation), Section 4.1.6 (Report Generation Feature), Section 8.1.4 (S3 Storage)
-
-**API Endpoints to Implement:**
-```
-GET    /api/v1/research/{id}/download
-POST   /api/v1/research/{id}/export
-GET    /api/v1/research/{id}/versions
-POST   /api/v1/research/{id}/rollback
-POST   /api/v1/research/{id}/refine
-```
-
-**Job Queues to Implement:**
-- `pdf:generation` - PDF rendering
-- `exports:generation` - DOCX/MD exports
-- `research:refinements` - Section refinements
-
-**Testing Requirements:**
-- [ ] Unit tests for template rendering
-- [ ] Integration test for PDF generation
-- [ ] Test S3 upload/download
-- [ ] Test version rollback
-
-<details>
-<summary>How to automate this step with an LLM</summary>
-
-- System prompt:
-```text
-You are a Senior Backend Engineer implementing report generation.
-Build:
-1. Handlebars template engine with MRP section templates
-2. Puppeteer worker for HTML → PDF conversion
-3. Version control with parent_version_id tracking
-4. S3 integration for artifact storage
-5. Export handlers for DOCX and Markdown
-
-Target: PDF generation < 5 minutes (NFR from Section 10.1.1)
-Follow the template structure from Section 3.3.1.
-```
-
-</details>
+**How to Build:**
+1. Copy Expert AI Agent Template
+2. Customize domain-specific logic
+3. Implement domain prompts
+4. Test individually
+5. Integrate with orchestration
 
 **Verification Checklist:**
-- [ ] PDF generates with all MRP sections
-- [ ] Professional styling applied
-- [ ] Table of contents generated
-- [ ] Version history tracked correctly
-- [ ] Rollback restores previous version
-- [ ] S3 presigned URLs work for download
-- [ ] Export formats (DOCX, MD) work
+- [ ] All agents execute successfully
+- [ ] Agents return domain-appropriate output
+- [ ] Agents integrate with orchestration flow
+- [ ] OSINT AI restricted to Premium+ tier
 
 **Status:**
 - [ ] To-Do
@@ -934,27 +827,316 @@ Follow the template structure from Section 3.3.1.
 
 ---
 
-### Step 10E. Collaboration Features
+### Step 16. Collaboration Features (Week 7)
 
-**Priority:** P1 (MVP Required) | **Effort:** L | **Dependencies:** Step 10B
+**Priority:** P1 (MVP Required) | **Effort:** M | **Dependencies:** Step 13
 
-- Implement team invites and role management
-- Build comment system with threading
-- Create activity feed
-- Set up WebSocket for real-time updates
+- Add team invites, comments, activity feed, WebSocket
 
 **Inputs:**
-- `Component_Builder_Prompts/` (collaboration components)
 - `system_build_guide.md` Section 3.4, 5.2, 7.1.3
+- Templates from Step 12
 
 **Outputs:**
 - Team management endpoints
-- Comment system with threads
+- Comment system with threading
 - Activity logging
-- WebSocket rooms per project
-- Real-time comment sync
+- WebSocket real-time updates
 
 **Build Guide Reference:** Section 3.4 (Collaboration), Section 5.2 (Collaborative Editing Flow), Section 7.1.3 (Collaboration Endpoints)
+
+**How to Build:**
+1. Use NestJS Service Template for collaboration services
+2. Use NestJS Controller Template for endpoints
+3. Use Frontend Page Template for UI
+4. Implement Socket.io rooms per project
+5. Reference build guide for invite token rules
+
+**Verification Checklist:**
+- [ ] Invite email sends correctly
+- [ ] Invite acceptance creates team member
+- [ ] Role changes persist and enforce correctly
+- [ ] Comments support threading
+- [ ] Activity feed shows all actions
+- [ ] WebSocket broadcasts to all room members
+
+**Status:**
+- [ ] To-Do
+- [ ] In Progress
+- [ ] Done
+
+---
+
+### Step 17. Billing & Subscriptions (Week 8)
+
+**Priority:** P1 (MVP Required) | **Effort:** M | **Dependencies:** Step 13
+
+- Integrate Stripe, implement tier enforcement, handle webhooks
+
+**Inputs:**
+- `system_build_guide.md` Section 3.2.3, 7.1.7
+- Templates from Step 12
+
+**Outputs:**
+- Stripe subscription endpoints
+- Webhook handler with idempotency
+- Tier enforcement middleware
+- Usage limit tracking
+
+**Build Guide Reference:** Section 3.2.3 (Subscription Management), Section 7.1.7 (Billing Endpoints)
+
+**How to Build:**
+1. Use NestJS Service Template for billing service
+2. Use NestJS Controller Template for endpoints
+3. Implement Stripe checkout and webhooks
+4. Add tier enforcement middleware
+5. Track usage limits per tier
+
+**Verification Checklist:**
+- [ ] Stripe checkout creates subscription
+- [ ] Webhook handles all supported events
+- [ ] Idempotency prevents duplicate processing
+- [ ] Tier limits enforced on protected routes
+- [ ] Upgrade grants immediate access
+
+**Status:**
+- [ ] To-Do
+- [ ] In Progress
+- [ ] Done
+
+---
+
+### Step 18. Chat (RAG) & Monitoring (Week 9)
+
+**Priority:** P1 (MVP Required) | **Effort:** M | **Dependencies:** Steps 14, 15
+
+- Build RAG system, monitoring workers, alert system
+
+**Inputs:**
+- `system_build_guide.md` Section 4.1.8, 4.1.12, 5.4
+- Templates from Step 12
+
+**Outputs:**
+- Pinecone integration
+- Embedding generation worker
+- RAG chat endpoint
+- Monitoring workers
+- Alert system
+
+**Build Guide Reference:** Section 4.1.8 (AI Research Assistant), Section 4.1.12 (Live Market Monitoring), Section 5.4 (AI Chat Flow)
+
+**How to Build:**
+1. Use BullMQ Worker Template for embedding worker
+2. Use BullMQ Worker Template for monitoring workers
+3. Use NestJS Service Template for chat service
+4. Implement Pinecone integration
+5. Reference build guide for chunking strategy
+
+**Verification Checklist:**
+- [ ] Embeddings generate after report completion
+- [ ] Chat retrieves relevant context
+- [ ] Chat responses cite sources
+- [ ] Monitoring config saves preferences
+- [ ] Scraper workers execute on schedule
+- [ ] Alerts generate when thresholds hit
+
+**Status:**
+- [ ] To-Do
+- [ ] In Progress
+- [ ] Done
+
+---
+
+### Step 19. Frontend Polish (Week 10+)
+
+**Priority:** P1 (MVP Required) | **Effort:** L | **Dependencies:** Steps 13-18
+
+- Add shadcn/ui components, better UX, charts, mobile responsiveness
+
+**Inputs:**
+- `system_build_guide.md` Section 6.1.1
+- Frontend Page Template
+
+**Outputs:**
+- Complete React SPA with all pages
+- shadcn/ui components
+- Charts and visualizations
+- Mobile responsive design
+
+**Build Guide Reference:** Section 6.1.1 (Frontend Tech), Section 2.2.1 (Frontend Layer)
+
+**How to Build:**
+1. Use Frontend Page Template for all pages
+2. Add shadcn/ui components gradually
+3. Implement charts with Recharts
+4. Add mobile responsiveness
+5. Polish UX based on testing
+
+**Verification Checklist:**
+- [ ] All pages render without errors
+- [ ] UI is professional and modern
+- [ ] Charts render correctly
+- [ ] Mobile layout works
+- [ ] Accessibility standards met
+
+**Status:**
+- [ ] To-Do
+- [ ] In Progress
+- [ ] Done
+
+---
+
+## Phase 5: Integration & Testing
+
+*Verify all implementations and ensure system-wide quality.*
+
+**Strategy Reference:** `docs/AI_BUILD_STRATEGY.md` Quality Gates
+
+---
+
+### Step 20. Verify Each Implementation
+
+**Priority:** P1 (MVP Required) | **Effort:** M | **Dependencies:** Steps 13-19
+
+- Validate each component against requirements
+- Ensure interface contracts are honored
+- Fix issues before proceeding
+
+**Inputs:**
+- Implemented components (Steps 13-19)
+- `system_build_guide.md` (requirements)
+
+**Outputs:**
+- Verification results per component
+- Bug fixes applied
+- Additional tests added
+
+**Build Guide Reference:** Section 14.4 (Component Verification Checklist)
+
+**Verification Checklist:**
+- [ ] All components work in isolation
+- [ ] Interface contracts match build guide exactly
+- [ ] Error handling covers all cases
+- [ ] 80%+ code coverage achieved
+- [ ] No critical issues remain
+
+**Status:**
+- [ ] To-Do
+- [ ] In Progress
+- [ ] Done
+
+---
+
+### Step 21. Integrate Components
+
+**Priority:** P1 (MVP Required) | **Effort:** M | **Dependencies:** Step 20
+
+- Wire all components together
+- Test integration continuously
+- Validate end-to-end flows
+
+**Inputs:**
+- Verified components
+
+**Outputs:**
+- Fully integrated system
+- Integration test suite
+- Documented configuration
+
+**Build Guide Reference:** Section 5 (Data Flow & System Integration)
+
+**End-to-End Flows to Verify:**
+1. User registration → email verification → login
+2. Research submission → orchestration → PDF generation → download
+3. Refinement request → delta update → new version
+4. Team invite → accept → comment → WebSocket broadcast
+5. Chat message → RAG retrieval → response
+6. Subscription → tier enforcement → limit hit → upgrade prompt
+
+**Verification Checklist:**
+- [ ] All environment variables documented and set
+- [ ] All flows from Section 5 work end-to-end
+- [ ] Error propagation works correctly
+- [ ] WebSocket events flow to clients
+- [ ] Job queues process reliably
+
+**Status:**
+- [ ] To-Do
+- [ ] In Progress
+- [ ] Done
+
+---
+
+### Step 22. System Testing
+
+**Priority:** P1 (MVP Required) | **Effort:** L | **Dependencies:** Step 21
+
+- Run comprehensive E2E test suite
+- Execute load/performance tests
+- Fix any issues found
+
+**Inputs:**
+- Fully integrated system
+
+**Outputs:**
+- E2E test results
+- Performance test results
+- Issues fixed
+
+**Build Guide Reference:** Section 12 (Validation & Testing Strategy), Section 10.1 (Performance Metrics)
+
+**Test Types:**
+1. **E2E Tests (Playwright)**
+   - All critical user flows
+   - Cross-browser testing
+
+2. **Load Tests (k6)**
+   - 100 concurrent users baseline
+   - 200 concurrent users stress
+
+3. **Performance Targets:**
+   - API response (p95): < 500ms
+   - PDF generation: < 5 minutes
+   - WebSocket latency: < 100ms
+
+**Verification Checklist:**
+- [ ] All E2E tests pass
+- [ ] Performance targets met
+- [ ] No critical bugs found
+- [ ] Load test completes without errors
+
+**Status:**
+- [ ] To-Do
+- [ ] In Progress
+- [ ] Done
+
+---
+
+## Phase 6: Deployment
+
+*Deploy to staging and then production.*
+
+---
+
+### Step 23. Deploy to Staging Environment
+
+**Priority:** P1 (MVP Required) | **Effort:** M | **Dependencies:** Step 22
+
+- Set up staging infrastructure
+- Deploy all services
+- Run smoke tests
+- Validate with real external APIs (sandbox mode)
+
+**Inputs:**
+- Tested system
+- Infrastructure code (Terraform)
+
+**Outputs:**
+- Running staging environment
+- Smoke test results
+- Staging documentation
+
+**Build Guide Reference:** Section 13.1.2 (Environment Configuration)
 
 **API Endpoints to Implement:**
 ```
