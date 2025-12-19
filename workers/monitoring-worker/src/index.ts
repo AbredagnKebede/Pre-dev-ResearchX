@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import { Worker } from 'bullmq';
+
 import { createConnection } from './redis';
 
 const connection = createConnection();
@@ -9,7 +10,7 @@ const worker = new Worker(
   async (job) => {
     console.log(`Processing monitoring job ${job.id}`);
     // Worker implementation will be added later
-    return { status: 'completed' };
+    return Promise.resolve({ status: 'completed' });
   },
   {
     connection,
