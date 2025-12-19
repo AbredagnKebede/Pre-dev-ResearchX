@@ -51,3 +51,6 @@ backend/prisma/migrations/
 
 # OS
 Thumbs.db
+
+# Builder prompts
+docs/Component_Builder_Prompts/*.md

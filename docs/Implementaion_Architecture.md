@@ -498,11 +498,12 @@ Produce one prompt per component that includes:
 3. Tech Stack: Exact libraries and versions
 4. File Structure: Where files should be created
 5. Interfaces: API routes, request/response schemas, error codes
-6. Data Models: Database schemas, TypeScript interfaces
-7. Dependencies: Other components required first
-8. NFRs: Performance targets, security requirements
-9. Acceptance Criteria: Testable conditions for "done"
-10. Priority: P0/P1/P2
+6. Integration Contracts: how this component integrates with other components
+7. Data Models: Database schemas, TypeScript interfaces
+8. Dependencies: Other components required first
+9. NFRs: Performance targets, security requirements
+10. Acceptance Criteria: Testable conditions for "done"
+11. Priority: P0/P1/P2
 
 Keep prompts executable and unambiguous. Include sample payloads and error cases.
 ```
@@ -518,13 +519,13 @@ Relevant Layer Guide:
 <paste from appropriate Layers_Guide file>
 ```
 - Deliverables:
-  - `Component_Builder_Prompts/<ComponentName>.md`
+  - `Component_Builder_Prompts/<ComponentName_>_builder_prompt.<Priority>.md`
 - Review checklist:
   - Includes concrete examples, constraints, and done definition
   - Aligns with interfaces and priorities
   - References exact line numbers or sections in build guide
 - Save:
-  - Save each prompt under `Component_Builder_Prompts/`
+  - Save each prompt under `Component_Builder_Prompts/`folder
 
 </details>
 
