@@ -353,12 +353,12 @@ Tech stack from system_build_guide.md Section 6.1:
 </details>
 
 **Verification Checklist:**
-- [ ] `docker-compose up` starts PostgreSQL and Redis successfully
-- [ ] `npm install` (or `pnpm install`) completes without errors
-- [ ] `npm run lint` passes
-- [ ] `npm run typecheck` passes
-- [ ] `.env.example` contains all required environment variables
-- [ ] README explains how to start the development environment
+- [x] `docker-compose up` starts PostgreSQL and Redis successfully
+- [x] `npm install` (or `pnpm install`) completes without errors
+- [x] `npm run lint` passes
+- [x] `npm run typecheck` passes
+- [x] `.env.example` contains all required environment variables
+- [x] README explains how to start the development environment
 
 **Status:**
 - [ ] To-Do
