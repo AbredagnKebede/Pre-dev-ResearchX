@@ -212,6 +212,9 @@ model ResearchTask {
 model BenchmarkScore {
   id                      String    @id @default(uuid()) @db.Uuid
   researchProjectId       String    @map("research_project_id") @db.Uuid
+  // Note: All score fields must be between 1 and 10 (inclusive) per build guide specification.
+  // CHECK constraints are added via raw SQL migration (see add_benchmark_score_checks.sql)
+  // Application-level validation should also enforce these constraints.
   marketViability         Decimal?  @map("market_viability") @db.Decimal(3, 1)
   implementationDifficulty Decimal? @map("implementation_difficulty") @db.Decimal(3, 1)
   competitiveAdvantage    Decimal?  @map("competitive_advantage") @db.Decimal(3, 1)
