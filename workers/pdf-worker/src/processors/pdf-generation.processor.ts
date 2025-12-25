@@ -1,17 +1,30 @@
+// Load .env FIRST before any other imports that might need it
+import { config } from 'dotenv';
+import { resolve } from 'path';
+
+const rootEnv = resolve(process.cwd(), '../../.env');
+const localEnv = resolve(process.cwd(), '.env');
+config({ path: rootEnv });
+if (!process.env.DATABASE_URL) {
+  config({ path: localEnv });
+}
+
 import { Job } from 'bullmq';
 import { PrismaClient } from '@prisma/client';
 import puppeteer from 'puppeteer';
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import { v4 as uuidv4 } from 'uuid';
 
 const prisma = new PrismaClient();
 
 /**
  * Mock S3 upload function (stores locally)
+ * Uses shared storage at monorepo root so backend can access files
  */
 async function uploadToS3(key: string, buffer: Buffer): Promise<string> {
-  const storagePath = path.join(process.cwd(), 'storage', 's3-mock', 'researchx-dev-documents');
+  // PDF worker is in workers/pdf-worker/, so go up two levels to monorepo root
+  const monorepoRoot = path.resolve(process.cwd(), '../..');
+  const storagePath = path.join(monorepoRoot, 'storage', 's3-mock', 'researchx-dev-documents');
   const filePath = path.join(storagePath, key);
   const dir = path.dirname(filePath);
 
