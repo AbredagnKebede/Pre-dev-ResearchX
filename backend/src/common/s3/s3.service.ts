@@ -18,9 +18,11 @@ export class S3Service {
     this.isMock = !this.configService.get<string>('AWS_ACCESS_KEY_ID') || 
                   this.configService.get<string>('NODE_ENV') === 'development';
     
-    // For mock, use local storage
+    // For mock, use shared storage at monorepo root
     if (this.isMock) {
-      this.storagePath = path.join(process.cwd(), 'storage', 's3-mock', this.bucketName);
+      // Backend is in backend/, so go up one level to monorepo root
+      const monorepoRoot = path.resolve(process.cwd(), '..');
+      this.storagePath = path.join(monorepoRoot, 'storage', 's3-mock', this.bucketName);
       this.ensureStorageDirectory();
     }
   }
@@ -43,7 +45,7 @@ export class S3Service {
   async uploadFile(
     key: string,
     body: Buffer | string,
-    contentType?: string,
+    _contentType?: string,
   ): Promise<string> {
     if (this.isMock) {
       // Mock: Save to local filesystem
@@ -68,7 +70,7 @@ export class S3Service {
    * @param expiresIn Expiration time in seconds (default: 24 hours)
    * @returns Presigned URL
    */
-  async getPresignedUrl(key: string, expiresIn: number = 86400): Promise<string> {
+  async getPresignedUrl(key: string, _expiresIn: number = 86400): Promise<string> {
     if (this.isMock) {
       // Mock: Return local file URL or a mock URL
       // In development, we can return a direct file path or a local server URL

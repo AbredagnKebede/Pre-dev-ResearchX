@@ -11,7 +11,7 @@ export class ProjectManagerAIService {
    * @param idea Idea submission data
    * @returns Array of tasks to be executed
    */
-  async decomposeIntoTasks(idea: {
+  async decomposeIntoTasks(_idea: {
     title: string;
     description: string;
     industry?: string;

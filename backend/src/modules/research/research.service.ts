@@ -31,7 +31,7 @@ export class ResearchService {
       },
     });
 
-    // Enqueue job to research:submissions queue
+    // Enqueue job to research-submissions queue
     await this.researchQueue.submissionsQueue.add(
       'process-submission',
       {
