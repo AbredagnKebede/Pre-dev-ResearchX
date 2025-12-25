@@ -437,16 +437,16 @@ Tech stack from system_build_guide.md Section 6.1:
 **AI Prompt:** See `AI_BUILD_STRATEGY.md` Step 1.2
 
 **Verification Checklist:**
-- [ ] User can register with email/password
-- [ ] User can login and receive JWT
-- [ ] Protected route requires valid JWT
-- [ ] Refresh token stored in httpOnly cookie
-- [ ] Basic refresh token rotation works
+- [x] User can register with email/password
+- [x] User can login and receive JWT
+- [x] Protected route requires valid JWT
+- [x] Refresh token stored in httpOnly cookie
+- [x] Basic refresh token rotation works
 
 **Status:**
 - [ ] To-Do
 - [ ] In Progress
-- [ ] Done
+- [x] Done
 
 ---
 
@@ -475,17 +475,17 @@ Tech stack from system_build_guide.md Section 6.1:
 **AI Prompt:** See `AI_BUILD_STRATEGY.md` Step 1.3
 
 **Verification Checklist:**
-- [ ] User can submit research project
-- [ ] Job enqueued and processed
-- [ ] Mock agents return structured output
-- [ ] PDF generates successfully
-- [ ] User can download PDF
-- [ ] Full flow works end-to-end
+- [x] User can submit research project
+- [x] Job enqueued and processed
+- [x] Mock agents return structured output
+- [x] PDF generates successfully
+- [x] User can download PDF
+- [x] Full flow works end-to-end
 
 **Status:**
 - [ ] To-Do
 - [ ] In Progress
-- [ ] Done
+- [x] Done
 
 ---
 
