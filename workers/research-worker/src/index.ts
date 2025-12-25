@@ -1,29 +1,104 @@
 import 'dotenv/config';
-import { Worker } from 'bullmq';
-
+import { Worker, Queue } from 'bullmq';
 import { createConnection } from './redis';
+import { processSubmission } from './processors/submission.processor';
+import { processTask } from './processors/task.processor';
+import { processSynthesis } from './processors/synthesis.processor';
 
 const connection = createConnection();
 
-const worker = new Worker(
-  'research-queue',
+// Create queues for enqueueing jobs
+const tasksQueue = new Queue('research:tasks', { connection });
+
+// Worker for research:submissions queue
+const submissionsWorker = new Worker(
+  'research:submissions',
   async (job) => {
-    console.log(`Processing research job ${job.id}`);
-    // Worker implementation will be added later
-    return Promise.resolve({ status: 'completed' });
+    console.log(`[Submissions Worker] Processing job ${job.id}`);
+    const result = await processSubmission(job);
+    
+    // Enqueue tasks to research:tasks queue
+    if (result.tasks && result.tasks.length > 0) {
+      for (const task of result.tasks) {
+        await tasksQueue.add(
+          'process-task',
+          {
+            job_id: `task-${task.task_row_id}`,
+            research_project_id: result.research_project_id,
+            task_row_id: task.task_id,
+            task_id: task.taskId,
+            assigned_agent: task.assigned_agent,
+          },
+          {
+            jobId: `task-${task.task_row_id}`,
+          },
+        );
+      }
+      console.log(`[Submissions Worker] Enqueued ${result.tasks.length} tasks`);
+    }
+    
+    return result;
+  },
+  {
+    connection,
+    concurrency: 3,
+  },
+);
+
+// Worker for research:tasks queue
+const tasksWorker = new Worker(
+  'research:tasks',
+  async (job) => {
+    console.log(`[Tasks Worker] Processing job ${job.id}`);
+    return await processTask(job);
   },
   {
     connection,
     concurrency: 5,
-  }
+  },
 );
 
-worker.on('completed', (job) => {
-  console.log(`Job ${job.id} completed`);
+// Worker for research:synthesis queue
+const synthesisWorker = new Worker(
+  'research:synthesis',
+  async (job) => {
+    console.log(`[Synthesis Worker] Processing job ${job.id}`);
+    return await processSynthesis(job);
+  },
+  {
+    connection,
+    concurrency: 2,
+  },
+);
+
+// Event handlers for submissions worker
+submissionsWorker.on('completed', (job) => {
+  console.log(`[Submissions Worker] Job ${job.id} completed`);
 });
 
-worker.on('failed', (job, err) => {
-  console.error(`Job ${job?.id} failed:`, err);
+submissionsWorker.on('failed', (job, err) => {
+  console.error(`[Submissions Worker] Job ${job?.id} failed:`, err);
 });
 
-console.log('Research worker started');
+// Event handlers for tasks worker
+tasksWorker.on('completed', (job) => {
+  console.log(`[Tasks Worker] Job ${job.id} completed`);
+});
+
+tasksWorker.on('failed', (job, err) => {
+  console.error(`[Tasks Worker] Job ${job?.id} failed:`, err);
+});
+
+// Event handlers for synthesis worker
+synthesisWorker.on('completed', (job) => {
+  console.log(`[Synthesis Worker] Job ${job.id} completed`);
+});
+
+synthesisWorker.on('failed', (job, err) => {
+  console.error(`[Synthesis Worker] Job ${job?.id} failed:`, err);
+});
+
+console.log('Research workers started:');
+console.log('  - Submissions worker (research:submissions)');
+console.log('  - Tasks worker (research:tasks)');
+console.log('  - Synthesis worker (research:synthesis)');
