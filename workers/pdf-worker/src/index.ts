@@ -1,29 +1,28 @@
 import 'dotenv/config';
 import { Worker } from 'bullmq';
-
 import { createConnection } from './redis';
+import { processPdfGeneration } from './processors/pdf-generation.processor';
 
 const connection = createConnection();
 
 const worker = new Worker(
-  'pdf-queue',
+  'pdf:generation',
   async (job) => {
-    console.log(`Processing PDF generation job ${job.id}`);
-    // Worker implementation will be added later
-    return Promise.resolve({ status: 'completed' });
+    console.log(`[PDF Worker] Processing job ${job.id}`);
+    return await processPdfGeneration(job);
   },
   {
     connection,
     concurrency: 3,
-  }
+  },
 );
 
 worker.on('completed', (job) => {
-  console.log(`Job ${job.id} completed`);
+  console.log(`[PDF Worker] Job ${job.id} completed`);
 });
 
 worker.on('failed', (job, err) => {
-  console.error(`Job ${job?.id} failed:`, err);
+  console.error(`[PDF Worker] Job ${job?.id} failed:`, err);
 });
 
-console.log('PDF worker started');
+console.log('PDF worker started (pdf:generation)');
