@@ -1,5 +1,9 @@
-import 'dotenv/config';
+import { config } from 'dotenv';
+import { resolve } from 'path';
 import { Worker } from 'bullmq';
+
+// Load .env from root directory (two levels up from workers/monitoring-worker/src)
+config({ path: resolve(__dirname, '../../.env') });
 
 import { createConnection } from './redis';
 
