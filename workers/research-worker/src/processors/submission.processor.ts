@@ -1,5 +1,22 @@
+// Load .env FIRST before any other imports that might need it
+import { config } from 'dotenv';
+import { resolve } from 'path';
+
+// Load .env from root directory (when running from workers/research-worker, cwd is workers/research-worker)
+// Root .env is 2 levels up: ../../.env
+const rootEnv = resolve(process.cwd(), '../../.env');
+const localEnv = resolve(process.cwd(), '.env');
+
+// Try root first, then local
+config({ path: rootEnv });
+if (!process.env.DATABASE_URL) {
+  config({ path: localEnv });
+}
+
 import { Job } from 'bullmq';
 import { PrismaClient } from '@prisma/client';
+// Import from backend using path alias
+import { callProjectManagerAI } from '@backend/modules/ai/clients/project-manager-client';
 
 const prisma = new PrismaClient();
 
@@ -31,24 +48,12 @@ export async function processSubmission(job: Job) {
       throw new Error(`Research project not found: ${research_project_id}`);
     }
 
-    // Mock Project Manager AI - returns hardcoded task list
-    const tasks = [
-      {
-        task_id: 'ST-001',
-        task_name: 'Market Intelligence Analysis',
-        assigned_agent: 'market_intelligence_ai',
-      },
-      {
-        task_id: 'ST-002',
-        task_name: 'Financial Feasibility Study',
-        assigned_agent: 'finance_ai',
-      },
-      {
-        task_id: 'ST-003',
-        task_name: 'Technical Feasibility Assessment',
-        assigned_agent: 'engineering_ai',
-      },
-    ];
+    // Call Project Manager AI Service (from backend) - returns task list
+    const tasks = await callProjectManagerAI({
+      title: project.title,
+      description: project.description,
+      industry: project.industry || undefined,
+    });
 
     // Create research_tasks records
     const createdTasks = await Promise.all(

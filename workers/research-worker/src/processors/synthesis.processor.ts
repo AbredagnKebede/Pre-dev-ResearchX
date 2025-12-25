@@ -1,7 +1,20 @@
+// Load .env FIRST before any other imports that might need it
+import { config } from 'dotenv';
+import { resolve } from 'path';
+
+const rootEnv = resolve(process.cwd(), '../../.env');
+const localEnv = resolve(process.cwd(), '.env');
+config({ path: rootEnv });
+if (!process.env.DATABASE_URL) {
+  config({ path: localEnv });
+}
+
 import { Job } from 'bullmq';
 import { PrismaClient } from '@prisma/client';
 import IORedis from 'ioredis';
 import { Queue } from 'bullmq';
+// Import from backend using path alias
+import { callIntegrationAI } from '@backend/modules/ai/clients/integration-client';
 
 const prisma = new PrismaClient();
 
@@ -16,7 +29,7 @@ const redisConnection = redisUrl
       maxRetriesPerRequest: null,
     });
 
-const pdfQueue = new Queue('pdf:generation', {
+const pdfQueue = new Queue('pdf-generation', {
   connection: redisConnection,
 });
 
@@ -24,7 +37,7 @@ const pdfQueue = new Queue('pdf:generation', {
  * Process research synthesis job
  * - Mock Integration AI (combines all task outputs)
  * - Create report_versions record
- * - Enqueue to 'pdf:generation'
+ * - Enqueue to 'pdf-generation'
  */
 export async function processSynthesis(job: Job) {
   const { research_project_id, report_version_number } = job.data;
@@ -47,11 +60,8 @@ export async function processSynthesis(job: Job) {
       throw new Error('No completed tasks found for synthesis');
     }
 
-    // Combine all markdown reports
-    const sections = tasks.map((task) => task.markdownReport || '').filter(Boolean);
-
-    // Generate combined report with table of contents
-    const combinedReport = generateCombinedReport(sections, tasks);
+    // Call Integration AI Service (from backend) - combines all task outputs
+    const combinedReport = await callIntegrationAI(research_project_id);
 
     // Create report_versions record
     const reportVersion = await prisma.reportVersion.create({
@@ -68,7 +78,7 @@ export async function processSynthesis(job: Job) {
     // For now, we can store it in a temporary way or pass it to PDF generation
     // In a real system, we might store it in a separate table or cache
 
-    // Enqueue to pdf:generation
+    // Enqueue to pdf-generation
     await pdfQueue.add(
       'generate-pdf',
       {
@@ -107,51 +117,5 @@ export async function processSynthesis(job: Job) {
 
     throw error;
   }
-}
-
-function generateCombinedReport(
-  sections: string[],
-  tasks: Array<{ taskId: string; taskName: string }>,
-): string {
-  const toc = tasks
-    .map((task, index) => `${index + 1}. [${task.taskName}](#section-${index + 1})`)
-    .join('\n');
-
-  return `# Master Research Report
-
-## Table of Contents
-${toc}
-
----
-
-${sections
-  .map(
-    (section, index) => `
-## Section ${index + 1}: ${tasks[index]?.taskName || 'Analysis'}
-
-${section}
-`,
-  )
-  .join('\n---\n')}
-
-## Executive Summary
-
-This comprehensive research report synthesizes findings from multiple specialized analyses, providing a holistic view of the project's viability, market potential, financial feasibility, and technical requirements.
-
-### Key Highlights
-- Market analysis reveals competitive landscape with growth opportunities
-- Financial projections show path to profitability within 18 months
-- Technical stack is proven and development is feasible
-
-### Recommendations
-1. Proceed with MVP development focusing on identified market gaps
-2. Secure initial funding through bootstrapping or angel investment
-3. Build core team with 2 developers and 1 designer
-4. Target 3-month MVP timeline with 6-month full product launch
-
----
-
-*Report generated on ${new Date().toISOString().split('T')[0]}*
-`;
 }
 

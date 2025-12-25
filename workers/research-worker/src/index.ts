@@ -1,5 +1,9 @@
-import 'dotenv/config';
+import { config } from 'dotenv';
+import { resolve } from 'path';
 import { Worker, Queue } from 'bullmq';
+
+// Load .env from root directory (two levels up from workers/research-worker/src)
+config({ path: resolve(__dirname, '../../.env') });
 import { createConnection } from './redis';
 import { processSubmission } from './processors/submission.processor';
 import { processTask } from './processors/task.processor';
@@ -8,16 +12,16 @@ import { processSynthesis } from './processors/synthesis.processor';
 const connection = createConnection();
 
 // Create queues for enqueueing jobs
-const tasksQueue = new Queue('research:tasks', { connection });
+const tasksQueue = new Queue('research-tasks', { connection });
 
-// Worker for research:submissions queue
+// Worker for research-submissions queue
 const submissionsWorker = new Worker(
-  'research:submissions',
+  'research-submissions',
   async (job) => {
     console.log(`[Submissions Worker] Processing job ${job.id}`);
     const result = await processSubmission(job);
     
-    // Enqueue tasks to research:tasks queue
+    // Enqueue tasks to research-tasks queue
     if (result.tasks && result.tasks.length > 0) {
       for (const task of result.tasks) {
         await tasksQueue.add(
@@ -45,9 +49,9 @@ const submissionsWorker = new Worker(
   },
 );
 
-// Worker for research:tasks queue
+// Worker for research-tasks queue
 const tasksWorker = new Worker(
-  'research:tasks',
+  'research-tasks',
   async (job) => {
     console.log(`[Tasks Worker] Processing job ${job.id}`);
     return await processTask(job);
@@ -58,9 +62,9 @@ const tasksWorker = new Worker(
   },
 );
 
-// Worker for research:synthesis queue
+// Worker for research-synthesis queue
 const synthesisWorker = new Worker(
-  'research:synthesis',
+  'research-synthesis',
   async (job) => {
     console.log(`[Synthesis Worker] Processing job ${job.id}`);
     return await processSynthesis(job);
@@ -99,6 +103,6 @@ synthesisWorker.on('failed', (job, err) => {
 });
 
 console.log('Research workers started:');
-console.log('  - Submissions worker (research:submissions)');
-console.log('  - Tasks worker (research:tasks)');
-console.log('  - Synthesis worker (research:synthesis)');
+console.log('  - Submissions worker (research-submissions)');
+console.log('  - Tasks worker (research-tasks)');
+console.log('  - Synthesis worker (research-synthesis)');
