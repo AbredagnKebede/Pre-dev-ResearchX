@@ -4,7 +4,7 @@ import { Worker } from 'bullmq';
 
 // Load .env from root directory (two levels up from workers/pdf-worker/src)
 config({ path: resolve(__dirname, '../../.env') });
-import { createConnection } from './redis';
+import { createConnection } from '@workers/shared/redis';
 import { processPdfGeneration } from './processors/pdf-generation.processor';
 
 const connection = createConnection();

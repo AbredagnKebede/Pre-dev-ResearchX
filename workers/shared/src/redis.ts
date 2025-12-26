@@ -16,3 +16,4 @@ export function createConnection(): IORedis {
     maxRetriesPerRequest: null,
   });
 }
+

@@ -11,23 +11,13 @@ if (!process.env.DATABASE_URL) {
 
 import { Job } from 'bullmq';
 import { PrismaClient } from '@prisma/client';
-import IORedis from 'ioredis';
 import { Queue } from 'bullmq';
-// Import from backend using path alias
 import { callIntegrationAI } from '@backend/modules/ai/clients/integration-client';
+import { createConnection } from '@workers/shared/redis';
 
 const prisma = new PrismaClient();
 
-// Create Redis connection for queue operations - use REDIS_URL if available
-const redisUrl = process.env.REDIS_URL;
-const redisConnection = redisUrl
-  ? new IORedis(redisUrl, { maxRetriesPerRequest: null })
-  : new IORedis({
-      host: process.env.REDIS_HOST || 'localhost',
-      port: parseInt(process.env.REDIS_PORT || '6379', 10),
-      password: process.env.BULLMQ_REDIS_PASSWORD || process.env.REDIS_PASSWORD,
-      maxRetriesPerRequest: null,
-    });
+const redisConnection = createConnection();
 
 const pdfQueue = new Queue('pdf-generation', {
   connection: redisConnection,

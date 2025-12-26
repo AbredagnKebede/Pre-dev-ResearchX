@@ -4,7 +4,7 @@ import { Worker, Queue } from 'bullmq';
 
 // Load .env from root directory (two levels up from workers/research-worker/src)
 config({ path: resolve(__dirname, '../../.env') });
-import { createConnection } from './redis';
+import { createConnection } from '@workers/shared/redis';
 import { processSubmission } from './processors/submission.processor';
 import { processTask } from './processors/task.processor';
 import { processSynthesis } from './processors/synthesis.processor';

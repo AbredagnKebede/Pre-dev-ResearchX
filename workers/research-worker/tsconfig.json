@@ -4,7 +4,8 @@
     "outDir": "./dist",
     "baseUrl": "./",
     "paths": {
-      "@backend/*": ["../../backend/src/*"]
+      "@backend/*": ["../../backend/src/*"],
+      "@workers/shared/*": ["../shared/src/*"]
     }
   },
   "include": ["src"],

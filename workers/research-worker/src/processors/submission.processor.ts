@@ -25,7 +25,7 @@ const prisma = new PrismaClient();
  * - Update status to 'processing'
  * - Call Mock Project Manager AI
  * - Create research_tasks records
- * - Enqueue jobs to 'research:tasks' queue
+ * - Enqueue jobs to 'research-tasks' queue
  */
 export async function processSubmission(job: Job) {
   const { research_project_id } = job.data;
