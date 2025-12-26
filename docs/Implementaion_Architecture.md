@@ -11,15 +11,15 @@
 | Phase | Status | Progress |
 |-------|--------|----------|
 | Phase 0: Planning & Documentation | Completed | 5/5 steps |
-| Phase 1: Development Environment | Not Started | 1/1 steps |
-| Phase 2: Working Skeleton | Not Started | 0/5 steps |
+| Phase 1: Development Environment | Completed | 1/1 steps |
+| Phase 2: Working Skeleton | In Progress | 4/5 steps |
 | Phase 3: Create Templates | Not Started | 0/1 steps |
-| Phase 4: Incremental Feature Building | Not Started | 0/7 steps |
+| Phase 4: Incremental Feature Building | Not Started | 0/9 steps |
 | Phase 5: Integration & Testing | Not Started | 0/3 steps |
 | Phase 6: Deployment | Not Started | 0/2 steps |
 
-**Current Phase:** Phase 1 - Development Environment Setup  
-**Next Action:** Step 6 - Set up project structure and local infrastructure
+**Current Phase:** Phase 2 - Working Skeleton  
+**Next Action:** Step 10 - Basic Frontend (In Progress)
 
 **Strategy:** Follow `docs/AI_BUILD_STRATEGY.md` for incremental skeleton-first development approach.
 
@@ -518,7 +518,7 @@ Tech stack from system_build_guide.md Section 6.1:
 
 **Status:**
 - [ ] To-Do
-- [ ] In Progress
+- [x] In Progress
 - [ ] Done
 
 ---
@@ -677,9 +677,10 @@ Make templates practical and immediately usable.
 - Add OAuth, password reset, email verification to skeleton
 - Complete refresh token family tracking
 - Add RBAC middleware
+- Implement password change and account deletion
 
 **Inputs:**
-- `system_build_guide.md` Section 3.2.1, 7.1.1
+- `system_build_guide.md` Section 3.2.1, 7.1.1, 9.1.1, 9.1.3
 - `AI_BUILD_STRATEGY.md` Step 3.1
 - Templates from Step 12
 
@@ -687,10 +688,23 @@ Make templates practical and immediately usable.
 - OAuth integration (Google, GitHub)
 - Password reset flow
 - Email verification
+- Password change endpoint
+- Account deletion with retention cleanup
 - Refresh token family tracking
 - RBAC middleware
 
-**Build Guide Reference:** Section 3.2.1 (Authentication Service), Section 7.1.1 (Auth Endpoints), Section 9.1.2 (Authorization)
+**Build Guide Reference:** Section 3.2.1 (Authentication Service), Section 7.1.1 (Auth Endpoints), Section 9.1.2 (Authorization), Section 9.1.3 (Session Management)
+
+**API Endpoints to Implement:**
+```
+POST   /api/v1/auth/oauth/{provider}  # Google, GitHub
+POST   /api/v1/auth/forgot-password
+POST   /api/v1/auth/reset-password
+POST   /api/v1/auth/verify-email
+POST   /api/v1/auth/resend-verification
+PUT    /api/v1/auth/password
+DELETE /api/v1/users/me
+```
 
 **How to Build:**
 1. Use NestJS Service Template for auth services
@@ -698,13 +712,31 @@ Make templates practical and immediately usable.
 3. Reference `system_build_guide.md` for requirements
 4. Add OAuth handlers (Passport.js strategies)
 5. Implement RBAC guard middleware
+6. Implement password change (PUT /auth/password) with current password verification
+7. Implement account deletion (DELETE /users/me):
+   - Soft-delete: set `users.status = 'deleted'`, anonymize PII
+   - Trigger `retention:cleanup` job with `mode: "user"`, `hard_delete: false`
+   - 30-day grace period for recovery
+   - After 30 days: hard-delete all user data, research projects, S3 artifacts
+
+**Refresh Token Family Tracking:**
+- Store refresh tokens as hashes in `refresh_tokens` table
+- Rotate on every refresh (revoke old, issue new in same `family_id`)
+- If revoked token presented again, revoke entire family (sign-out everywhere)
+- On subscription tier change, revoke all refresh tokens to force re-auth
 
 **Verification Checklist:**
 - [ ] OAuth login works for Google and GitHub
 - [ ] Password reset flow complete
 - [ ] Email verification works
+- [ ] Resend verification rate-limited (1 per 60 seconds)
+- [ ] Password change requires current password
+- [ ] Account deletion soft-deletes user
+- [ ] Account deletion triggers retention cleanup job
 - [ ] Refresh token family tracking works
+- [ ] Refresh token rotation on use
 - [ ] RBAC middleware enforces permissions correctly
+- [ ] Tier change revokes all refresh tokens
 
 **Status:**
 - [ ] To-Do
@@ -719,9 +751,11 @@ Make templates practical and immediately usable.
 
 - Replace mock AI with real implementations
 - Build Project Manager AI, Expert AI Framework, 2-3 Expert Agents, Integration AI
+- Implement refinement flow, version control, and export functionality
+- Add vector cleanup on version updates
 
 **Inputs:**
-- `system_build_guide.md` Section 3.1 (Research Orchestration)
+- `system_build_guide.md` Section 3.1 (Research Orchestration), Section 4.1.10 (Iterative Refinement), Section 5.3 (Refinement Flow)
 - `AI_BUILD_STRATEGY.md` Step 3.2
 - Expert AI Agent Template
 
@@ -729,36 +763,86 @@ Make templates practical and immediately usable.
 - Project Manager AI (real LLM calls)
 - Expert AI Agent Framework
 - 2-3 Expert Agents (Market Intelligence, Finance, Engineering)
-- Integration AI (real synthesis)
+- Integration AI (real synthesis with benchmark score calculation)
 - LLM Adapter Service with fallback
+- Refinement flow with delta updates
+- Version control system
+- Export functionality (DOCX/MD/HTML)
+- Vector cleanup on version updates
 
-**Build Guide Reference:** Section 3.1 (Research Orchestration), Section 5.1 (Research Generation Flow), Section 6.1.3 (AI/ML Layer)
+**Build Guide Reference:** Section 3.1 (Research Orchestration), Section 4.1.10 (Iterative Refinement), Section 5.1 (Research Generation Flow), Section 5.3 (Refinement Flow), Section 6.1.3 (AI/ML Layer), Section 8.1.3 (Pinecone)
+
+**API Endpoints to Implement:**
+```
+POST   /api/v1/research/{id}/refine
+GET    /api/v1/research/{id}/versions
+POST   /api/v1/research/{id}/rollback
+POST   /api/v1/research/{id}/export
+```
+
+**Job Queues to Implement:**
+- `research:refinements` - Section refinement requests
+- `exports:generation` - DOCX/MD/HTML exports
 
 **How to Build:**
 1. **LLM Adapter Service** (complex - use detailed prompt)
-   - Provider-agnostic interface
-   - Fallback chain: OpenAI → Anthropic → Gemini
-   - Error handling and retries
+   - Provider-agnostic interface (`LLMProvider` interface from Section 6.1.3)
+   - Fallback chain: OpenAI → Anthropic → Gemini (for cost/availability)
+   - Retry rules: only failover on timeout/5xx/provider outage; do not failover on deterministic 4xx validation errors
+   - Error handling with exponential backoff
+   - Token usage tracking
 
 2. **Project Manager AI** (complex - use detailed prompt)
-   - Task decomposition logic
-   - Agent assignment
-   - Dependency mapping
+   - Task decomposition logic (analyze idea complexity, scope, industry)
+   - Agent assignment (match sub-tasks to expert agents)
+   - Dependency mapping (parallel vs. sequential tasks)
+   - Success criteria definition
+   - Estimated completion time per task
 
 3. **Expert AI Agent Framework** (complex - use detailed prompt)
    - Base class with common logic
    - Execution engine
-   - Result storage
+   - Result storage in `research_tasks` table (result_data JSONB + markdown_report TEXT)
+   - Error handling and retries
 
 4. **Expert Agents** (use Expert AI Agent Template)
    - Copy template, customize domain
    - Implement domain-specific prompts
    - Test individually
+   - Return structured JSON + Markdown report
 
 5. **Integration AI** (complex - use detailed prompt)
-   - Synthesis logic
-   - Benchmark score calculation
-   - Cross-referencing
+   - Synthesis logic (holistic reading, gap identification)
+   - Cross-reference generation
+   - Executive summary generation
+   - Next steps generation
+   - **Benchmark score calculation** (5 dimensions: market_viability, implementation_difficulty, competitive_advantage, financial_feasibility, overall_success_probability)
+   - Store scores in `benchmark_scores` table with reasoning JSONB
+
+6. **Refinement Flow** (use detailed prompt)
+   - `POST /research/{id}/refine` endpoint
+   - Identify affected agents for requested sections
+   - Check cache for unchanged sections (reuse from `research_tasks`)
+   - Re-run only affected agents
+   - Integration AI updates only changed sections
+   - Increment version number
+   - Create new `report_versions` row with `parent_report_version_id`
+   - **Vector cleanup**: Delete Pinecone vectors where `report_version_id = previous_version_id`
+   - Delete corresponding `mrp_chunks` rows from PostgreSQL
+   - Generate fresh embeddings via `embeddings:generate` queue
+
+7. **Version Control** (use detailed prompt)
+   - `GET /research/{id}/versions` - List all versions with metadata
+   - `POST /research/{id}/rollback` - Rollback to specific version
+   - Store version history in `report_versions` table
+   - Maintain parent_version_id relationships
+
+8. **Export Functionality** (use detailed prompt)
+   - `POST /research/{id}/export` endpoint
+   - Support formats: DOCX, MD, HTML
+   - Use `exports:generation` queue for async processing
+   - Store exports as `attachments` with `kind=export`
+   - Return presigned S3 URL for download
 
 **AI Prompt for Complex Components:**
 ```
@@ -780,8 +864,78 @@ Follow patterns from skeleton code.
 - [ ] Expert AI Framework executes agents correctly
 - [ ] 2-3 Expert Agents return structured output
 - [ ] Integration AI synthesizes coherent reports
-- [ ] LLM fallback works (OpenAI → Anthropic)
+- [ ] Benchmark scores calculated and stored correctly
+- [ ] LLM fallback works (OpenAI → Anthropic → Gemini)
 - [ ] Full research flow works with real AI
+- [ ] Refinement flow updates only requested sections
+- [ ] Version history tracks all iterations
+- [ ] Rollback restores previous version correctly
+- [ ] Vector cleanup removes old embeddings on version update
+- [ ] Export generates DOCX/MD/HTML successfully
+- [ ] Export files stored in S3 and accessible via presigned URLs
+
+**Status:**
+- [ ] To-Do
+- [ ] In Progress
+- [ ] Done
+
+---
+
+### Step 14.5. Files & Uploads Service
+
+**Priority:** P0 (Critical Path) | **Effort:** S | **Dependencies:** Step 14
+
+- Implement file upload functionality with S3 presigned URLs
+- Handle attachment metadata storage
+
+**Inputs:**
+- `system_build_guide.md` Section 7.1.8 (Files & Uploads Endpoints), Section 8.1.4 (AWS S3)
+
+**Outputs:**
+- S3 presigned URL generation
+- File upload completion flow
+- Attachment metadata storage
+
+**Build Guide Reference:** Section 7.1.8 (Files & Uploads Endpoints), Section 8.1.4 (AWS S3)
+
+**API Endpoints to Implement:**
+```
+POST   /api/v1/files/presign-upload        # returns S3 presigned URL + attachment_id
+POST   /api/v1/files/complete-upload       # finalize metadata, optional checksum validation
+GET    /api/v1/files/{attachmentId}        # metadata (authz enforced)
+```
+
+**How to Build:**
+1. Use NestJS Service Template for files service
+2. Use NestJS Controller Template for endpoints
+3. Implement S3 presigned URL generation:
+   - Generate presigned PUT URL with expiration (15 minutes)
+   - Create `attachments` row with `kind=user_upload`, `status=pending`
+   - Return presigned URL + `attachment_id` to client
+4. Implement upload completion:
+   - Validate file size, type, checksum (optional)
+   - Update `attachments` row with final metadata
+   - Set `status=completed`
+5. Implement file retrieval:
+   - Check user has access to research project
+   - Return attachment metadata
+   - Optionally return presigned GET URL for download
+
+**S3 Bucket Structure:**
+```
+researchx-prod-documents/
+├── attachments/{research_id}/
+│   ├── upload1.pdf
+│   └── upload2.png
+```
+
+**Verification Checklist:**
+- [ ] Presigned URL generation works
+- [ ] Client can upload file to S3
+- [ ] Upload completion updates metadata
+- [ ] File retrieval enforces authorization
+- [ ] Checksum validation works (if implemented)
+- [ ] File size limits enforced
 
 **Status:**
 - [ ] To-Do
@@ -834,7 +988,7 @@ Follow patterns from skeleton code.
 - Add team invites, comments, activity feed, WebSocket
 
 **Inputs:**
-- `system_build_guide.md` Section 3.4, 5.2, 7.1.3
+- `system_build_guide.md` Section 3.4 (Collaboration), Section 5.2 (Collaborative Editing Flow), Section 7.1.3 (Collaboration Endpoints), Section 7.2 (WebSocket Endpoints)
 - Templates from Step 12
 
 **Outputs:**
@@ -843,14 +997,55 @@ Follow patterns from skeleton code.
 - Activity logging
 - WebSocket real-time updates
 
-**Build Guide Reference:** Section 3.4 (Collaboration), Section 5.2 (Collaborative Editing Flow), Section 7.1.3 (Collaboration Endpoints)
+**Build Guide Reference:** Section 3.4 (Collaboration), Section 5.2 (Collaborative Editing Flow), Section 7.1.3 (Collaboration Endpoints), Section 7.2 (WebSocket Endpoints)
+
+**API Endpoints to Implement:**
+```
+POST   /api/v1/research/{id}/invite
+POST   /api/v1/research/invites/accept
+POST   /api/v1/research/{id}/invites/{inviteId}/revoke
+POST   /api/v1/research/{id}/invites/{inviteId}/resend
+GET    /api/v1/research/{id}/members
+PUT    /api/v1/research/{id}/members/{userId}/role
+DELETE /api/v1/research/{id}/members/{userId}
+POST   /api/v1/research/{id}/comments
+GET    /api/v1/research/{id}/comments
+PUT    /api/v1/research/{id}/comments/{commentId}
+DELETE /api/v1/research/{id}/comments/{commentId}
+GET    /api/v1/research/{id}/activity
+```
+
+**WebSocket Endpoints to Implement:**
+```
+WS /ws/research/{id}/progress        # Real-time progress updates
+WS /ws/research/{id}/collaboration   # Live collaboration events
+WS /ws/notifications                 # User notifications
+```
+
+**WebSocket Events:**
+- `comment:created`, `comment:updated`, `comment:deleted`
+- `member:joined`, `member:left`, `member:role_changed`
+- `activity:new`
+- `progress_update`
 
 **How to Build:**
 1. Use NestJS Service Template for collaboration services
 2. Use NestJS Controller Template for endpoints
 3. Use Frontend Page Template for UI
-4. Implement Socket.io rooms per project
-5. Reference build guide for invite token rules
+4. **WebSocket Implementation:**
+   - Client MUST pass JWT as query parameter: `/ws/research/{id}/progress?token=<jwt>`
+   - Server validates JWT and checks user has `viewer` or higher role on project
+   - Invalid/expired token: close connection with code `4001` (Unauthorized)
+   - Unauthorized project access: close connection with code `4003` (Forbidden)
+   - Room naming: `research:{project_id}` for scoped broadcasts
+   - Use Redis Pub/Sub for cross-server WebSocket distribution
+   - Broadcast events to all room members on comment/member/activity changes
+5. **Invite System:**
+   - Invite tokens are random, single-use, stored only as hashes in `project_invites.token_hash`
+   - Accepting invite: validates token hash + `expires_at` + `status=pending`
+   - Creates/activates `team_members` row, sets invite `status=accepted`
+   - Revoke/resend allowed for `owner` only; `resend` generates new token (revokes old)
+6. Reference build guide for invite token rules
 
 **Verification Checklist:**
 - [ ] Invite email sends correctly
@@ -858,7 +1053,10 @@ Follow patterns from skeleton code.
 - [ ] Role changes persist and enforce correctly
 - [ ] Comments support threading
 - [ ] Activity feed shows all actions
+- [ ] WebSocket connects with JWT authentication
 - [ ] WebSocket broadcasts to all room members
+- [ ] WebSocket events deliver correctly
+- [ ] Redis Pub/Sub works for cross-server distribution
 
 **Status:**
 - [ ] To-Do
@@ -874,7 +1072,7 @@ Follow patterns from skeleton code.
 - Integrate Stripe, implement tier enforcement, handle webhooks
 
 **Inputs:**
-- `system_build_guide.md` Section 3.2.3, 7.1.7
+- `system_build_guide.md` Section 3.2.3 (Subscription Management), Section 7.1.7 (Billing Endpoints), Section 9.1.3 (Session Management)
 - Templates from Step 12
 
 **Outputs:**
@@ -882,22 +1080,62 @@ Follow patterns from skeleton code.
 - Webhook handler with idempotency
 - Tier enforcement middleware
 - Usage limit tracking
+- Retention policy enforcement
 
-**Build Guide Reference:** Section 3.2.3 (Subscription Management), Section 7.1.7 (Billing Endpoints)
+**Build Guide Reference:** Section 3.2.3 (Subscription Management), Section 7.1.7 (Billing Endpoints), Section 8.3.2 (Data Retention Policy)
+
+**API Endpoints to Implement:**
+```
+POST   /api/v1/billing/subscribe
+PUT    /api/v1/billing/update
+POST   /api/v1/billing/cancel
+GET    /api/v1/billing/subscription
+GET    /api/v1/billing/invoices
+POST   /api/v1/billing/webhooks/stripe
+```
+
+**Tier Limits to Enforce:**
+| Tier | Researches/Month | Retention | Chat Messages |
+|------|------------------|-----------|---------------|
+| Free | 1 | 7 days | 50/project |
+| Basic | 5 | 6 months | 500/project |
+| Premium | Unlimited | 2 years | 5,000/project |
+| Enterprise | Custom | Custom | Unlimited |
 
 **How to Build:**
 1. Use NestJS Service Template for billing service
 2. Use NestJS Controller Template for endpoints
-3. Implement Stripe checkout and webhooks
-4. Add tier enforcement middleware
-5. Track usage limits per tier
+3. Implement Stripe checkout session creation
+4. Implement subscription management (upgrade, downgrade, cancel)
+5. Implement webhook handler:
+   - Verify `stripe-signature` header using `STRIPE_WEBHOOK_SECRET`
+   - Store raw request body for signature verification (do not parse JSON first)
+   - Check `stripe_events.stripe_event_id` for idempotency
+   - Supported events: `checkout.session.completed`, `customer.subscription.updated`, `customer.subscription.deleted`, `invoice.payment_failed`
+6. **Tier Enforcement Middleware:**
+   - Check user's subscription tier from `subscriptions` table (cache in Redis for 1 hour)
+   - Enforce research submission limits (check monthly count)
+   - Enforce chat message limits (check per-project count)
+   - Return 403 with upgrade prompt if limit exceeded
+   - Track usage in database (optional `usage_counters` table or derive from `research_projects`, `chat_messages`)
+7. **On Subscription Change:**
+   - Revoke all refresh tokens in user's family (force re-auth with updated tier)
+   - Update JWT claims with new tier on next login
+8. **Retention Policy:**
+   - Track retention period per tier
+   - Schedule `retention:cleanup` job daily (see Step 19.5)
 
 **Verification Checklist:**
 - [ ] Stripe checkout creates subscription
 - [ ] Webhook handles all supported events
+- [ ] Webhook signature verification works
 - [ ] Idempotency prevents duplicate processing
 - [ ] Tier limits enforced on protected routes
+- [ ] Research submission limits enforced
+- [ ] Chat message limits enforced
 - [ ] Upgrade grants immediate access
+- [ ] Downgrade enforced at period end
+- [ ] Subscription change revokes refresh tokens
 
 **Status:**
 - [ ] To-Do
@@ -913,7 +1151,7 @@ Follow patterns from skeleton code.
 - Build RAG system, monitoring workers, alert system
 
 **Inputs:**
-- `system_build_guide.md` Section 4.1.8, 4.1.12, 5.4
+- `system_build_guide.md` Section 4.1.8 (AI Research Assistant), Section 4.1.12 (Live Market Monitoring), Section 5.4 (AI Chat Flow), Section 7.1.5 (AI Chat Assistant Endpoints), Section 7.1.6 (Monitoring Endpoints)
 - Templates from Step 12
 
 **Outputs:**
@@ -923,22 +1161,130 @@ Follow patterns from skeleton code.
 - Monitoring workers
 - Alert system
 
-**Build Guide Reference:** Section 4.1.8 (AI Research Assistant), Section 4.1.12 (Live Market Monitoring), Section 5.4 (AI Chat Flow)
+**Build Guide Reference:** Section 4.1.8 (AI Research Assistant), Section 4.1.12 (Live Market Monitoring), Section 5.4 (AI Chat Flow), Section 8.1.3 (Pinecone)
+
+**API Endpoints to Implement:**
+```
+POST   /api/v1/research/{id}/chat
+GET    /api/v1/research/{id}/chat/history
+DELETE /api/v1/research/{id}/chat/history
+POST   /api/v1/research/{id}/monitoring/enable
+PUT    /api/v1/research/{id}/monitoring/preferences
+DELETE /api/v1/research/{id}/monitoring/disable
+GET    /api/v1/research/{id}/monitoring/alerts
+PUT    /api/v1/research/{id}/monitoring/alerts/{alertId}/read
+```
+
+**Job Queues to Implement:**
+- `embeddings:generate` - Chunk and embed MRP content
+- `monitoring:scrape` - Web scraping tasks
+- `digests:weekly` - Weekly alert digests
+- `notifications:email` - Email delivery
 
 **How to Build:**
-1. Use BullMQ Worker Template for embedding worker
-2. Use BullMQ Worker Template for monitoring workers
-3. Use NestJS Service Template for chat service
-4. Implement Pinecone integration
-5. Reference build guide for chunking strategy
+1. **RAG System:**
+   - Use BullMQ Worker Template for embedding worker
+   - Chunking strategy: section-based, 1000 tokens max, 50 token overlap
+   - Embedding: OpenAI `text-embedding-3-small` (1536 dimensions)
+   - Store chunk metadata in `mrp_chunks` table, vectors in Pinecone
+   - Retrieval: top-k=3-5, cosine similarity
+   - Chat: GPT-4 with temperature 0.3 (for factual accuracy)
+   - Store chat history in `chat_messages` table
+
+2. **Monitoring System:**
+   - Use BullMQ Worker Template for monitoring workers
+   - Use NestJS Service Template for monitoring service
+   - Web scraping: Playwright for dynamic sites, Cheerio for static
+   - Store monitoring configs in `monitoring_configs` table
+   - Store alerts in `monitoring_alerts` table
+   - Schedule `monitoring:scrape` jobs based on user preferences
+   - Generate alerts when thresholds hit
+   - Send email notifications via `notifications:email` queue
+
+3. **Weekly Digests:**
+   - Schedule `digests:weekly` job (cron: every Monday)
+   - Aggregate alerts from past week per user
+   - Generate digest email
+   - Send via `notifications:email` queue
 
 **Verification Checklist:**
 - [ ] Embeddings generate after report completion
 - [ ] Chat retrieves relevant context
 - [ ] Chat responses cite sources
+- [ ] Chat history persists correctly
 - [ ] Monitoring config saves preferences
 - [ ] Scraper workers execute on schedule
 - [ ] Alerts generate when thresholds hit
+- [ ] Email notifications deliver
+- [ ] Weekly digests generate and send
+
+**Status:**
+- [ ] To-Do
+- [ ] In Progress
+- [ ] Done
+
+---
+
+### Step 19. Retention Cleanup System
+
+**Priority:** P1 (MVP Required) | **Effort:** S | **Dependencies:** Step 17
+
+- Implement data retention enforcement per tier
+- Clean up expired research projects and S3 artifacts
+
+**Inputs:**
+- `system_build_guide.md` Section 8.3.2 (Data Retention Policy), Section 7.3.4 (Job Payloads - retention:cleanup)
+
+**Outputs:**
+- Retention cleanup worker
+- Scheduled cleanup jobs
+- Per-user deletion support
+
+**Build Guide Reference:** Section 8.3.2 (Data Retention Policy), Section 7.3.4 (Job Payloads)
+
+**Job Queue to Implement:**
+- `retention:cleanup` - Data retention enforcement
+
+**How to Build:**
+1. Use BullMQ Worker Template for retention cleanup worker
+2. **Mode 1: Per-user deletion** (triggered by `DELETE /users/me`):
+   - If `hard_delete: false`: Soft-delete and anonymize PII
+   - If `hard_delete: true` (30 days later): Permanently delete all user data including S3 artifacts
+3. **Mode 2: Batch cleanup** (daily cron, one job per tier):
+   - Query expired `research_projects` by tier and `created_at`
+   - Process in batches (default batch_size: 100)
+   - Delete expired projects and associated data:
+     - `research_projects` rows
+     - `research_tasks` rows
+     - `report_versions` rows
+     - `attachments` rows
+     - S3 artifacts (MRP PDFs, exports, uploads)
+     - Pinecone vectors (via metadata filter)
+     - `mrp_chunks` rows
+     - `chat_messages` rows
+     - `comments` rows
+     - `activity_log` rows
+     - `monitoring_configs` rows
+     - `monitoring_alerts` rows
+4. **Retention Periods:**
+   - Free: 7 days
+   - Basic: 6 months
+   - Premium: 2 years
+   - Enterprise: Custom (no automatic cleanup)
+
+**Verification Checklist:**
+- [ ] Per-user deletion soft-deletes correctly
+- [ ] Per-user deletion hard-deletes after 30 days
+- [ ] Batch cleanup processes expired projects
+- [ ] S3 artifacts deleted correctly
+- [ ] Pinecone vectors deleted correctly
+- [ ] Database cleanup is complete
+- [ ] No orphaned records remain
+
+**Status:**
+- [ ] To-Do
+- [ ] In Progress
+- [ ] Done
 
 **Status:**
 - [ ] To-Do
@@ -1138,60 +1484,38 @@ Follow patterns from skeleton code.
 
 **Build Guide Reference:** Section 13.1.2 (Environment Configuration)
 
-**API Endpoints to Implement:**
-```
-POST   /api/v1/research/{id}/invite
-POST   /api/v1/research/invites/accept
-POST   /api/v1/research/{id}/invites/{inviteId}/revoke
-POST   /api/v1/research/{id}/invites/{inviteId}/resend
-GET    /api/v1/research/{id}/members
-PUT    /api/v1/research/{id}/members/{userId}/role
-DELETE /api/v1/research/{id}/members/{userId}
-POST   /api/v1/research/{id}/comments
-GET    /api/v1/research/{id}/comments
-PUT    /api/v1/research/{id}/comments/{commentId}
-DELETE /api/v1/research/{id}/comments/{commentId}
-GET    /api/v1/research/{id}/activity
-```
-
-**WebSocket Events:**
-- `comment:created`, `comment:updated`, `comment:deleted`
-- `member:joined`, `member:left`, `member:role_changed`
-- `activity:new`
-
-**Testing Requirements:**
-- [ ] Integration tests for invite flow
-- [ ] Unit tests for RBAC permission checks
-- [ ] WebSocket event delivery tests
-- [ ] Activity log completeness tests
+**Infrastructure to Set Up:**
+- ECS Fargate cluster
+- RDS PostgreSQL (smaller instance for staging)
+- ElastiCache Redis
+- S3 bucket
+- CloudFront distribution
 
 <details>
 <summary>How to automate this step with an LLM</summary>
 
 - System prompt:
 ```text
-You are a Senior Backend Engineer implementing collaboration features.
-Build:
-1. Invite system with hashed tokens and expiration
-2. Role management (owner, editor, viewer, commenter)
-3. Comment threads with parent_comment_id
-4. Activity logging for all actions
-5. Socket.io rooms scoped to research_project_id
+You are a DevOps Engineer.
+Create:
+1. Terraform modules for staging environment
+2. CI/CD pipeline for deployment
+3. Smoke test script
+4. Staging environment documentation
 
-Follow the invite token rules in Section 7.1.3.
-Use Redis Pub/Sub for cross-server WebSocket distribution.
+Use AWS services as specified in Section 13.1.1.
+Smaller instance sizes for staging.
 ```
 
 </details>
 
 **Verification Checklist:**
-- [ ] Invite email sends correctly
-- [ ] Invite acceptance creates team member
-- [ ] Role changes persist and enforce correctly
-- [ ] Comments support threading
-- [ ] Activity feed shows all actions
-- [ ] WebSocket broadcasts to all room members
-- [ ] @mentions trigger notifications
+- [ ] All services deploy successfully
+- [ ] Database migrations run
+- [ ] Health checks pass
+- [ ] Smoke tests pass
+- [ ] External API integrations work (sandbox)
+- [ ] SSL certificates configured
 
 **Status:**
 - [ ] To-Do
@@ -1200,76 +1524,65 @@ Use Redis Pub/Sub for cross-server WebSocket distribution.
 
 ---
 
-### Step 10F. Billing & Subscriptions
+### Step 24. Deploy to Production
 
-**Priority:** P1 (MVP Required) | **Effort:** M | **Dependencies:** Step 10B
+**Priority:** P1 (MVP Required) | **Effort:** L | **Dependencies:** Step 23
 
-- Integrate Stripe for subscription management
-- Implement tier enforcement middleware
-- Handle Stripe webhooks with idempotency
+- Set up production infrastructure (Multi-AZ)
+- Deploy all services
+- Configure monitoring and alerting
+- Create runbook and rollback plan
 
 **Inputs:**
-- `Component_Builder_Prompts/` (billing components)
-- `system_build_guide.md` Section 3.2.3, 7.1.7
+- Validated staging deployment
+- Production configuration
 
 **Outputs:**
-- Stripe subscription endpoints
-- Webhook handler with idempotency
-- Tier enforcement middleware
-- Usage limit tracking
+- Running production environment
+- Monitoring dashboards
+- Operational documentation
 
-**Build Guide Reference:** Section 3.2.3 (Subscription Management), Section 7.1.7 (Billing Endpoints), Section 4.0 (FR-060, FR-061, FR-062)
+**Build Guide Reference:** Section 13 (Deployment & Operations)
 
-**API Endpoints to Implement:**
-```
-POST   /api/v1/billing/subscribe
-PUT    /api/v1/billing/update
-POST   /api/v1/billing/cancel
-GET    /api/v1/billing/subscription
-GET    /api/v1/billing/invoices
-POST   /api/v1/billing/webhooks/stripe
-```
-
-**Tier Limits to Enforce:**
-| Tier | Researches/Month | Retention | Chat Messages |
-|------|------------------|-----------|---------------|
-| Free | 1 | 7 days | 50/project |
-| Basic | 5 | 6 months | 500/project |
-| Premium | Unlimited | 2 years | 5,000/project |
-| Enterprise | Custom | Custom | Unlimited |
-
-**Testing Requirements:**
-- [ ] Unit tests for tier limit checking
-- [ ] Integration tests for Stripe checkout flow
-- [ ] Webhook idempotency tests
-- [ ] Test upgrade/downgrade flows
+**Production Checklist:**
+- [ ] Multi-AZ deployment
+- [ ] Database read replicas
+- [ ] Auto-scaling configured
+- [ ] WAF enabled
+- [ ] Secrets in Secrets Manager
+- [ ] Monitoring dashboards created
+- [ ] Alerting configured
+- [ ] Runbook documented
+- [ ] Rollback procedure tested
 
 <details>
 <summary>How to automate this step with an LLM</summary>
 
 - System prompt:
 ```text
-You are a Senior Backend Engineer implementing Stripe billing.
-Build:
-1. Stripe checkout session creation
-2. Subscription management (upgrade, downgrade, cancel)
-3. Webhook handler with stripe-signature verification
-4. Idempotency using stripe_events table
-5. Tier enforcement middleware
+You are a DevOps Engineer deploying to production.
+Create:
+1. Production Terraform with Multi-AZ
+2. Blue-green deployment configuration
+3. Monitoring dashboards (Datadog)
+4. Alert rules per Section 13.2.2
+5. Release checklist
+6. Runbook for common operations
 
-On subscription change, revoke all refresh tokens to force re-auth with updated tier.
-Supported webhook events: checkout.session.completed, customer.subscription.updated, customer.subscription.deleted, invoice.payment_failed
+Follow Section 13 for all requirements.
 ```
 
 </details>
 
 **Verification Checklist:**
-- [ ] Stripe checkout creates subscription
-- [ ] Webhook handles all supported events
-- [ ] Idempotency prevents duplicate processing
-- [ ] Tier limits enforced on protected routes
-- [ ] Upgrade grants immediate access
-- [ ] Downgrade enforced at period end
+- [ ] All production infrastructure deployed
+- [ ] DNS configured
+- [ ] SSL certificates valid
+- [ ] Health checks passing
+- [ ] Monitoring dashboards show data
+- [ ] Alerts firing correctly (test alert)
+- [ ] Runbook complete
+- [ ] Rollback procedure documented
 
 **Status:**
 - [ ] To-Do
@@ -1278,204 +1591,63 @@ Supported webhook events: checkout.session.completed, customer.subscription.upda
 
 ---
 
-### Step 10G. Chat Assistant & Monitoring
+## Appendix A: Component Dependency Graph
 
-**Priority:** P1 (MVP Required) | **Effort:** L | **Dependencies:** Steps 10C, 10D
-
-- Build RAG system with Pinecone
-- Implement chat endpoints with context retrieval
-- Create monitoring workers and alert system
-
-**Inputs:**
-- `Component_Builder_Prompts/` (chat, monitoring components)
-- `system_build_guide.md` Section 3.5, 4.1.8, 4.1.12, 5.4, 7.1.5, 7.1.6
-
-**Outputs:**
-- Pinecone integration for embeddings
-- Chat endpoint with RAG retrieval
-- Monitoring configuration endpoints
-- Web scraper workers
-- Alert generation and delivery
-
-**Build Guide Reference:** Section 4.1.8 (AI Research Assistant), Section 4.1.12 (Live Market Monitoring), Section 5.4 (AI Chat Flow), Section 8.1.3 (Pinecone)
-
-**API Endpoints to Implement:**
 ```
-POST   /api/v1/research/{id}/chat
-GET    /api/v1/research/{id}/chat/history
-DELETE /api/v1/research/{id}/chat/history
-POST   /api/v1/research/{id}/monitoring/enable
-PUT    /api/v1/research/{id}/monitoring/preferences
-DELETE /api/v1/research/{id}/monitoring/disable
-GET    /api/v1/research/{id}/monitoring/alerts
-PUT    /api/v1/research/{id}/monitoring/alerts/{alertId}/read
+┌─────────────────────────────────────────────────────────────────┐
+│                    FOUNDATION (Step 7)                           │
+│  Database Schema │ Shared Types │ Health Endpoints              │
+└─────────────────────────────────────────────────────────────────┘
+                              │
+                              ▼
+┌─────────────────────────────────────────────────────────────────┐
+│                 AUTH & AUTHORIZATION (Step 8, 13)                │
+│  JWT │ OAuth │ RBAC │ Sessions │ Password Change │ Deletion    │
+└─────────────────────────────────────────────────────────────────┘
+                              │
+              ┌───────────────┼───────────────┐
+              ▼               ▼               ▼
+┌─────────────────┐ ┌─────────────────┐ ┌─────────────────┐
+│ COLLABORATION   │ │    BILLING      │ │   RESEARCH      │
+│     (Step 16)   │ │     (Step 17)   │ │ ORCHESTRATION   │
+│                 │ │                 │ │     (Step 14)   │
+│ Invites, RBAC   │ │ Stripe, Tiers   │ │ AI Agents       │
+│ Comments        │ │ Limits          │ │ Job Queues      │
+│ WebSocket       │ │ Retention       │ │ Refinement      │
+└─────────────────┘ └─────────────────┘ └─────────────────┘
+                                              │
+                                              ▼
+                              ┌─────────────────────────────────┐
+                              │      REPORT GENERATION (Step 14) │
+                              │ Templates │ PDF │ Versions │ S3 │
+                              │ Exports │ Vector Cleanup         │
+                              └─────────────────────────────────┘
+                                              │
+                                              ▼
+                              ┌─────────────────────────────────┐
+                              │   CHAT & MONITORING (Step 18)   │
+                              │ RAG │ Pinecone │ Alerts         │
+                              └─────────────────────────────────┘
+                                              
+┌─────────────────────────────────────────────────────────────────┐
+│                    FRONTEND (Step 10, 19)                        │
+│  Basic UI (Step 10) │ Full SPA (Step 19)                        │
+└─────────────────────────────────────────────────────────────────┘
 ```
-
-**Job Queues to Implement:**
-- `embeddings:generate` - Chunk and embed MRP content
-- `monitoring:scrape` - Web scraping tasks
-- `digests:weekly` - Weekly alert digests
-- `notifications:email` - Email delivery
-
-**Testing Requirements:**
-- [ ] Unit tests for chunking strategy
-- [ ] Integration tests for RAG retrieval
-- [ ] Mock embedding generation for tests
-- [ ] Alert generation tests
-
-<details>
-<summary>How to automate this step with an LLM</summary>
-
-- System prompt:
-```text
-You are a Senior AI Engineer implementing RAG chat and monitoring.
-Build:
-1. Chunking: section-based, 1000 tokens max, 50 token overlap
-2. Embedding: OpenAI text-embedding-3-small (1536 dims)
-3. Retrieval: top-k=3-5, cosine similarity
-4. Chat: GPT-4 with temperature 0.3
-5. Monitoring: Playwright for dynamic sites, Cheerio for static
-
-Store chunk metadata in mrp_chunks table, vectors in Pinecone.
-On new report version, clean up old vectors before generating new ones.
-```
-
-</details>
-
-**Verification Checklist:**
-- [ ] Embeddings generate after report completion
-- [ ] Chat retrieves relevant context
-- [ ] Chat responses cite sources
-- [ ] Chat history persists correctly
-- [ ] Monitoring config saves preferences
-- [ ] Scraper workers execute on schedule
-- [ ] Alerts generate when thresholds hit
-- [ ] Email notifications deliver
-
-**Status:**
-- [ ] To-Do
-- [ ] In Progress
-- [ ] Done
 
 ---
 
-### Step 10H. Frontend Development
-
-**Priority:** P0 (Critical Path) | **Effort:** XL | **Dependencies:** Steps 10A-10G (parallel where possible)
-
-- Build the React SPA with all pages and components
-- Integrate with backend APIs via TanStack Query
-- Implement WebSocket client for real-time updates
-- Apply professional UI with shadcn/ui and Tailwind
-
-**Inputs:**
-- `Component_Builder_Prompts/` (frontend components)
-- `system_build_guide.md` Section 2.2.1, 6.1.1
-- `Layers_Guide/Client_Layer_Guide.md`
-
-**Outputs:**
-- Complete React SPA
-- All page routes and layouts
-- API integration layer
-- WebSocket client
-- Responsive design
-
-**Build Guide Reference:** Section 2.2.1 (Frontend Layer), Section 6.1.1 (Frontend Tech)
-
-**Pages to Implement:**
-1. **Auth Pages**
-   - Login, Register, Forgot Password, Reset Password
-   - OAuth buttons (Google, GitHub)
-   - Email verification
-
-2. **Dashboard**
-   - Project list with status indicators
-   - Quick stats (researches, tier info)
-   - Activity feed
-
-3. **Research Workspace**
-   - Idea submission form
-   - Progress view with stage indicators
-   - Report viewer with PDF preview
-   - Comments panel
-   - Chat assistant panel
-
-4. **Settings**
-   - Profile settings
-   - Team management
-   - Billing/subscription
-   - Notification preferences
-
-5. **Admin Panel** (if admin user)
-   - User management
-   - System health
-   - Job queue status
-
-**Component Library:**
-- Form components with React Hook Form + Zod
-- Data tables with pagination
-- Modal dialogs
-- Toast notifications
-- Loading skeletons
-- Charts (Recharts) for scores
-
-**Testing Requirements:**
-- [ ] Component unit tests with Vitest
-- [ ] Integration tests for key flows
-- [ ] Accessibility testing
-- [ ] Mobile responsiveness testing
-
-<details>
-<summary>How to automate this step with an LLM</summary>
-
-- System prompt:
-```text
-You are a Senior Frontend Engineer building a React SPA.
-Use:
-- React 18 with TypeScript
-- Vite for bundling
-- Tailwind CSS + shadcn/ui for styling
-- React Router v6 for routing
-- TanStack Query for data fetching
-- Zustand for global state
-- Socket.io-client for WebSocket
-- React Hook Form + Zod for forms
-- react-pdf for PDF preview
-- Recharts for charts
-
-Follow the component structure from Section 11.1.2.
-Implement all pages from Section 2.2.1.
-Mobile-first responsive design.
-```
-
-</details>
-
-**Verification Checklist:**
-- [ ] All pages render without errors
-- [ ] API calls succeed with auth
-- [ ] WebSocket connects and receives events
-- [ ] Forms validate correctly
-- [ ] PDF viewer displays reports
-- [ ] Charts render scores correctly
-- [ ] Mobile layout works
-- [ ] Dark mode support (if implemented)
-
-**Status:**
-- [ ] To-Do
-- [ ] In Progress
-- [ ] Done
-
----
-
-## Phase 4: Integration & Testing
+## Phase 5: Integration & Testing
 
 *Verify all implementations and ensure system-wide quality.*
 
+**Strategy Reference:** `docs/AI_BUILD_STRATEGY.md` Quality Gates
+
 ---
 
-### Step 11. Verify each implementation and its integration readiness
+### Step 20. Verify Each Implementation
 
-**Priority:** P1 (MVP Required) | **Effort:** M | **Dependencies:** Steps 10A-10H
+**Priority:** P1 (MVP Required) | **Effort:** M | **Dependencies:** Steps 13-19
 
 - Validate each component against its builder prompt
 - Ensure interface contracts are honored
@@ -1524,9 +1696,9 @@ Output: Issue list with severity, fixes, and test additions.
 
 ---
 
-### Step 12. Integrate components through defined interfaces
+### Step 21. Integrate Components
 
-**Priority:** P1 (MVP Required) | **Effort:** M | **Dependencies:** Step 11
+**Priority:** P1 (MVP Required) | **Effort:** M | **Dependencies:** Step 20
 
 - Wire all components together
 - Test integration continuously
@@ -1581,9 +1753,9 @@ Verify backward compatibility and error propagation.
 
 ---
 
-### Step 13. Test the whole system for correctness, integration, and performance
+### Step 22. System Testing
 
-**Priority:** P1 (MVP Required) | **Effort:** L | **Dependencies:** Step 12
+**Priority:** P1 (MVP Required) | **Effort:** L | **Dependencies:** Step 21
 
 - Run comprehensive E2E test suite
 - Execute load/performance tests
@@ -1644,15 +1816,15 @@ Include resiliency/chaos test suggestions.
 
 ---
 
-## Phase 5: Deployment
+## Phase 6: Deployment
 
 *Deploy to staging and then production.*
 
 ---
 
-### Step 14. Deploy to staging environment
+### Step 23. Deploy to Staging Environment
 
-**Priority:** P1 (MVP Required) | **Effort:** M | **Dependencies:** Step 13
+**Priority:** P1 (MVP Required) | **Effort:** M | **Dependencies:** Step 22
 
 - Set up staging infrastructure
 - Deploy all services
@@ -1710,9 +1882,9 @@ Smaller instance sizes for staging.
 
 ---
 
-### Step 15. Deploy to production
+### Step 24. Deploy to Production
 
-**Priority:** P1 (MVP Required) | **Effort:** L | **Dependencies:** Step 14
+**Priority:** P1 (MVP Required) | **Effort:** L | **Dependencies:** Step 23
 
 - Set up production infrastructure (Multi-AZ)
 - Deploy all services

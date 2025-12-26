@@ -223,9 +223,10 @@ I'm building the minimal frontend for ResearchX skeleton.
 Reference: docs/system_build_guide.md Section 6.1.1
 
 Build:
-1. Login Page
+1. Register/Login Page
    - Email/password form
    - Call POST /api/v1/auth/login
+   - Call POST /api/v1/auth/register
    - Store JWT in localStorage
    - Redirect to dashboard
 
@@ -361,6 +362,8 @@ Keep it simple - functional, not beautiful.
 
 **Build features one at a time, test, integrate, move on.**
 
+**Note:** This phase corresponds to **Phase 4** in `Implementation_Architecture.md` (Steps 13-19). The step numbers here (3.1-3.9) are for strategy organization; refer to `Implementation_Architecture.md` for detailed step-by-step instructions.
+
 ### Build Order (Critical Path First)
 
 #### 3.1: Real Authentication (Week 3)
@@ -369,23 +372,58 @@ Keep it simple - functional, not beautiful.
 - OAuth (Google, GitHub)
 - Password reset flow
 - Email verification
+- Password change endpoint
+- Account deletion with retention cleanup
 - Refresh token family tracking
 
-**Use:** Templates + `system_build_guide.md` Section 3.2.1
+**Use:** Templates + `system_build_guide.md` Section 3.2.1, 7.1.1, 9.1.3
+
+**Key Implementation Details:**
+- Refresh tokens stored as hashes, rotated on every refresh
+- Account deletion: soft-delete with 30-day grace period, triggers retention cleanup
+- On subscription tier change: revoke all refresh tokens to force re-auth
 
 ---
 
 #### 3.2: Real AI Orchestration (Week 4-5)
 
 **Replace mocks with real implementations:**
+- LLM Adapter Service (provider-agnostic with fallback chain)
 - Project Manager AI (real LLM calls)
 - Expert AI Agent Framework
 - 2-3 Expert Agents (Market Intelligence, Finance, Engineering)
-- Integration AI (real synthesis)
+- Integration AI (real synthesis with benchmark scores)
+- Refinement flow with delta updates
+- Version control system
+- Export functionality (DOCX/MD/HTML)
+- Vector cleanup on version updates
 
-**Use:** Expert AI Agent Template + `system_build_guide.md` Section 3.1
+**Use:** Expert AI Agent Template + `system_build_guide.md` Section 3.1, 4.1.10, 5.3, 6.1.3, 8.1.3
 
-**AI Prompt for Complex Components:**
+**New Job Queues:**
+- `research:refinements` - Section refinement requests
+- `exports:generation` - DOCX/MD/HTML exports
+
+**AI Prompt for LLM Adapter Service:**
+```
+I'm implementing the LLM Adapter Service for ResearchX.
+
+Reference: docs/system_build_guide.md Section 6.1.3
+
+This is a complex component requiring provider-agnostic interface.
+
+Requirements:
+1. Implement LLMProvider interface (chat, embed methods)
+2. Fallback chain: OpenAI → Anthropic → Gemini (for cost/availability)
+3. Retry rules: only failover on timeout/5xx/provider outage
+4. Do NOT failover on deterministic 4xx validation errors
+5. Error handling with exponential backoff
+6. Token usage tracking
+
+Implementations: OpenAIProvider, AnthropicProvider, GeminiProvider
+```
+
+**AI Prompt for Project Manager AI:**
 ```
 I'm implementing the Project Manager AI service.
 
@@ -399,14 +437,87 @@ Requirements:
 3. Assign tasks to Expert AIs
 4. Define success criteria
 5. Create dependency graph
+6. Estimate completion time per task
 
 Use LLM Adapter Service with OpenAI GPT-4.
 Return structured task list matching research_tasks schema.
 ```
 
+**AI Prompt for Integration AI:**
+```
+I'm implementing the Integration AI service.
+
+Reference: docs/system_build_guide.md Section 3.1.3
+
+This is a complex component requiring synthesis logic.
+
+Requirements:
+1. Holistic reading of entire document
+2. Gap identification and cross-reference generation
+3. Executive summary generation
+4. Next steps generation
+5. Benchmark score calculation (5 dimensions: market_viability, implementation_difficulty, competitive_advantage, financial_feasibility, overall_success_probability)
+6. Store scores in benchmark_scores table with reasoning JSONB
+
+Critical Rule: Integration AI does NOT alter factual content - only improves connectivity and presentation.
+```
+
+**AI Prompt for Refinement Flow:**
+```
+I'm implementing the refinement flow for ResearchX.
+
+Reference: docs/system_build_guide.md Section 4.1.10, 5.3
+
+Build:
+1. POST /research/{id}/refine endpoint
+2. Identify affected agents for requested sections
+3. Check cache for unchanged sections (reuse from research_tasks)
+4. Re-run only affected agents
+5. Integration AI updates only changed sections
+6. Increment version number
+7. Create new report_versions row with parent_report_version_id
+8. Vector cleanup: Delete Pinecone vectors where report_version_id = previous_version_id
+9. Delete corresponding mrp_chunks rows from PostgreSQL
+10. Generate fresh embeddings via embeddings:generate queue
+
+Use research:refinements queue for async processing.
+```
+
+**AI Prompt for Export Functionality:**
+```
+I'm implementing export functionality for ResearchX.
+
+Reference: docs/system_build_guide.md Section 4.1.6, 7.1.2
+
+Build:
+1. POST /research/{id}/export endpoint
+2. Support formats: DOCX, MD, HTML
+3. Use exports:generation queue for async processing
+4. Store exports as attachments with kind=export
+5. Return presigned S3 URL for download
+
+Use docx library for DOCX generation, markdown for MD, HTML template for HTML.
+```
+
 ---
 
-#### 3.3: Remaining Expert Agents (Week 6)
+#### 3.3: Files & Uploads Service
+
+**Add:**
+- S3 presigned URL generation
+- File upload completion flow
+- Attachment metadata storage
+
+**Use:** Templates + `system_build_guide.md` Section 7.1.8, 8.1.4
+
+**Endpoints:**
+- `POST /api/v1/files/presign-upload`
+- `POST /api/v1/files/complete-upload`
+- `GET /api/v1/files/{attachmentId}`
+
+---
+
+#### 3.4: Remaining Expert Agents (Week 6)
 
 **Add remaining agents:**
 - Consumer Psychology AI
@@ -419,52 +530,104 @@ Return structured task list matching research_tasks schema.
 
 ---
 
-#### 3.4: Collaboration Features (Week 7)
+#### 3.5: Collaboration Features (Week 7)
 
 **Add:**
-- Team invites
-- Comments system
+- Team invites (hashed tokens, single-use)
+- Comments system with threading
 - Activity feed
 - WebSocket real-time updates
 
-**Use:** Templates + `system_build_guide.md` Section 3.4
+**Use:** Templates + `system_build_guide.md` Section 3.4, 5.2, 7.1.3, 7.2
+
+**Key Implementation Details:**
+- WebSocket authentication: JWT as query parameter
+- Room naming: `research:{project_id}` for scoped broadcasts
+- Redis Pub/Sub for cross-server WebSocket distribution
+- Invite tokens: random, single-use, stored only as hashes
 
 ---
 
-#### 3.5: Billing & Subscriptions (Week 8)
+#### 3.6: Billing & Subscriptions (Week 8)
 
 **Add:**
 - Stripe integration
-- Tier enforcement
-- Usage limits
-- Webhook handling
+- Tier enforcement middleware
+- Usage limits (researches/month, chat messages/project)
+- Webhook handling with idempotency
+- Retention policy enforcement
 
-**Use:** Templates + `system_build_guide.md` Section 3.2.3
+**Use:** Templates + `system_build_guide.md` Section 3.2.3, 7.1.7, 8.3.2
+
+**Key Implementation Details:**
+- Webhook signature verification using `stripe-signature` header
+- Idempotency: check `stripe_events.stripe_event_id` before processing
+- Tier enforcement: check subscription tier, enforce limits, return 403 with upgrade prompt
+- On subscription change: revoke all refresh tokens to force re-auth
+- Retention periods: Free (7d), Basic (6mo), Premium (2y), Enterprise (custom)
 
 ---
 
-#### 3.6: Chat (RAG) & Monitoring (Week 9)
+#### 3.7: Chat (RAG) & Monitoring (Week 9)
 
 **Add:**
 - Pinecone integration
-- Embedding generation
+- Embedding generation worker
 - RAG chat endpoint
 - Monitoring workers
 - Alert system
+- Weekly digests
 
-**Use:** Templates + `system_build_guide.md` Section 4.1.8, 4.1.12
+**Use:** Templates + `system_build_guide.md` Section 4.1.8, 4.1.12, 5.4, 7.1.5, 7.1.6, 8.1.3
+
+**Key Implementation Details:**
+- Chunking: section-based, 1000 tokens max, 50 token overlap
+- Embedding: OpenAI `text-embedding-3-small` (1536 dimensions)
+- Retrieval: top-k=3-5, cosine similarity
+- Chat: GPT-4 with temperature 0.3 (for factual accuracy)
+- Monitoring: Playwright for dynamic sites, Cheerio for static
+- Store chunk metadata in `mrp_chunks` table, vectors in Pinecone
+- Weekly digests: schedule `digests:weekly` job (cron: every Monday)
+
+**New Job Queues:**
+- `embeddings:generate` - Chunk and embed MRP content
+- `monitoring:scrape` - Web scraping tasks
+- `digests:weekly` - Weekly alert digests
+- `notifications:email` - Email delivery
 
 ---
 
-#### 3.7: Frontend Polish (Week 10+)
+#### 3.8: Retention Cleanup System
+
+**Add:**
+- Retention cleanup worker
+- Scheduled cleanup jobs
+- Per-user deletion support
+
+**Use:** BullMQ Worker Template + `system_build_guide.md` Section 7.3.4, 8.3.2
+
+**Key Implementation Details:**
+- `retention:cleanup` queue supports two modes:
+  - Mode 1: Per-user deletion (triggered by `DELETE /users/me`)
+  - Mode 2: Batch cleanup (daily cron, one job per tier)
+- Delete expired projects and associated data (DB rows, S3 artifacts, Pinecone vectors)
+- Retention periods enforced per tier
+
+**New Job Queue:**
+- `retention:cleanup` - Data retention enforcement
+
+---
+
+#### 3.9: Frontend Polish (Week 10+)
 
 **Add:**
 - shadcn/ui components
 - Better UX
-- Charts and visualizations
+- Charts and visualizations (Recharts for benchmark scores)
 - Mobile responsiveness
+- WebSocket client integration
 
-**Use:** Frontend Page Template + `system_build_guide.md` Section 6.1.1
+**Use:** Frontend Page Template + `system_build_guide.md` Section 6.1.1, 7.2
 
 ---
 
@@ -492,17 +655,24 @@ Return structured task list matching research_tasks schema.
 ### When to Use Detailed Prompts
 
 **Use detailed prompts ONLY for:**
+- LLM Adapter Service (complex fallback logic)
 - Project Manager AI (complex orchestration)
 - Expert AI Agent Framework (complex base class)
-- Integration AI Service (complex synthesis)
-- LLM Adapter Service (complex fallback logic)
+- Integration AI Service (complex synthesis with benchmark scores)
+- Refinement Flow (delta updates, vector cleanup)
+- Export Functionality (multi-format generation)
 - PDF Generation Worker (complex Puppeteer setup)
+- Retention Cleanup Worker (multi-mode deletion logic)
 
 **Use templates for everything else:**
 - CRUD services
 - REST controllers
 - Simple workers
 - Frontend pages
+- Files/Uploads service
+- Collaboration services
+- Billing services
+- Monitoring services
 
 ---
 
@@ -630,6 +800,10 @@ cp templates/bullmq-worker.template.ts workers/[worker]/[processor].processor.ts
 - [ ] Each feature tested before next
 - [ ] No major refactoring needed
 - [ ] System remains stable
+- [ ] All MVP endpoints implemented
+- [ ] All job queues operational
+- [ ] Vector cleanup works on version updates
+- [ ] Retention policy enforced
 
 ---
 
@@ -641,6 +815,32 @@ cp templates/bullmq-worker.template.ts workers/[worker]/[processor].processor.ts
 4. **Test integration early**
 5. **Fix architecture issues immediately**
 6. **Learn from each component**
+
+---
+
+---
+
+## Alignment with Implementation Architecture
+
+This strategy document provides **high-level guidance** for AI-assisted development. For **detailed step-by-step instructions**, refer to `Implementation_Architecture.md`.
+
+**Mapping:**
+- **Phase 1 (Skeleton)** → `Implementation_Architecture.md` Phase 2 (Steps 7-11)
+- **Phase 2 (Templates)** → `Implementation_Architecture.md` Phase 3 (Step 12)
+- **Phase 3 (Features)** → `Implementation_Architecture.md` Phase 4 (Steps 13-19)
+  - 3.1 (Real Auth) → Step 13
+  - 3.2 (AI Orchestration) → Step 14
+  - 3.3 (Files/Uploads) → Step 14.5
+  - 3.4 (Remaining Agents) → Step 15
+  - 3.5 (Collaboration) → Step 16
+  - 3.6 (Billing) → Step 17
+  - 3.7 (Chat & Monitoring) → Step 18
+  - 3.8 (Retention Cleanup) → Step 19 (Retention Cleanup System)
+  - 3.9 (Frontend Polish) → Step 19 (Frontend Polish - can be done in parallel)
+
+**When to use which document:**
+- **AI_BUILD_STRATEGY.md**: High-level approach, AI prompt templates, when to use templates vs detailed prompts
+- **Implementation_Architecture.md**: Detailed step-by-step instructions, verification checklists, exact API endpoints, job queues, dependencies
 
 ---
 
