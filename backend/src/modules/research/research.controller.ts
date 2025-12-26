@@ -11,7 +11,7 @@ import {
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
 import { ResearchService } from './research.service';
 import { SubmitResearchDto } from './dto/submit-research.dto';
-import { ResearchProjectResponseDto, ResearchStatusResponseDto } from './dto/research-response.dto';
+import { ResearchProjectResponseDto, ResearchStatusResponseDto, ResearchListResponseDto } from './dto/research-response.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { S3Service } from '../../common/s3/s3.service';
@@ -41,6 +41,20 @@ export class ResearchController {
     @Body() dto: SubmitResearchDto,
   ): Promise<ResearchProjectResponseDto> {
     return this.researchService.submitResearch(userId, dto);
+  }
+
+  @Get('list')
+  @ApiOperation({ summary: 'Get list of research projects for current user' })
+  @ApiResponse({
+    status: 200,
+    description: 'List of research projects',
+    type: ResearchListResponseDto,
+  })
+  async listResearch(
+    @CurrentUser('sub') userId: string,
+  ): Promise<ResearchListResponseDto> {
+    const projects = await this.researchService.listResearchProjects(userId);
+    return { projects };
   }
 
   @Get(':id')

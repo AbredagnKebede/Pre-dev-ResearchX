@@ -28,3 +28,8 @@ export class ResearchStatusResponseDto {
   current_stage?: string;
 }
 
+export class ResearchListResponseDto {
+  @ApiProperty({ type: [ResearchProjectResponseDto], description: 'List of research projects' })
+  projects!: ResearchProjectResponseDto[];
+}
+

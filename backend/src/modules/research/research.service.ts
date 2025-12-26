@@ -52,6 +52,33 @@ export class ResearchService {
   }
 
   /**
+   * Get list of research projects for a user
+   */
+  async listResearchProjects(userId: string) {
+    const projects = await this.prisma.researchProject.findMany({
+      where: {
+        ownerId: userId,
+      },
+      select: {
+        id: true,
+        title: true,
+        status: true,
+        createdAt: true,
+      },
+      orderBy: {
+        createdAt: 'desc',
+      },
+    });
+
+    return projects.map((project) => ({
+      id: project.id,
+      title: project.title,
+      status: project.status,
+      created_at: project.createdAt,
+    }));
+  }
+
+  /**
    * Get research project by ID
    */
   async getResearchById(researchId: string, userId: string) {
