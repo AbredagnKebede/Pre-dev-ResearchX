@@ -740,8 +740,8 @@ DELETE /api/v1/users/me
 
 **Status:**
 - [ ] To-Do
-- [x] In Progress
-- [ ] Done
+- [ ] In Progress
+- [x] Done
 
 ---
 
