@@ -1,0 +1,81 @@
+import { Injectable, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
+import IORedis from 'ioredis';
+
+@Injectable()
+export class RedisService implements OnModuleInit, OnModuleDestroy {
+  private client: IORedis;
+
+  constructor() {
+    const redisUrl = process.env.REDIS_URL;
+    if (redisUrl) {
+      this.client = new IORedis(redisUrl, {
+        maxRetriesPerRequest: null,
+      });
+    } else {
+      this.client = new IORedis({
+        host: process.env.REDIS_HOST || 'localhost',
+        port: parseInt(process.env.REDIS_PORT || '6379', 10),
+        password: process.env.BULLMQ_REDIS_PASSWORD || process.env.REDIS_PASSWORD,
+        maxRetriesPerRequest: null,
+      });
+    }
+  }
+
+  async onModuleInit() {
+    console.log('Redis service initialized');
+  }
+
+  async onModuleDestroy() {
+    await this.client.quit();
+  }
+
+  /**
+   * Get value from Redis
+   */
+  async get(key: string): Promise<string | null> {
+    return this.client.get(key);
+  }
+
+  /**
+   * Set value in Redis with optional TTL
+   */
+  async set(key: string, value: string, ttlSeconds?: number): Promise<void> {
+    if (ttlSeconds) {
+      await this.client.setex(key, ttlSeconds, value);
+    } else {
+      await this.client.set(key, value);
+    }
+  }
+
+  /**
+   * Increment counter and return new value
+   */
+  async increment(key: string, ttlSeconds?: number): Promise<number> {
+    const value = await this.client.incr(key);
+    if (ttlSeconds && value === 1) {
+      await this.client.expire(key, ttlSeconds);
+    }
+    return value;
+  }
+
+  /**
+   * Delete key from Redis
+   */
+  async delete(key: string): Promise<void> {
+    await this.client.del(key);
+  }
+
+  /**
+   * Check rate limit
+   * Returns true if limit is exceeded, false otherwise
+   */
+  async checkRateLimit(
+    key: string,
+    maxRequests: number,
+    windowSeconds: number,
+  ): Promise<boolean> {
+    const count = await this.increment(key, windowSeconds);
+    return count > maxRequests;
+  }
+}
+
