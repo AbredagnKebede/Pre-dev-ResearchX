@@ -2,9 +2,11 @@ import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { AppController } from './app.controller';
 import { PrismaModule } from './common/prisma/prisma.module';
+import { RedisModule } from './common/redis/redis.module';
 import { HealthModule } from './modules/health/health.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { ResearchModule } from './modules/research/research.module';
+import { UsersModule } from './modules/users/users.module';
 
 @Module({
   imports: [
@@ -14,9 +16,11 @@ import { ResearchModule } from './modules/research/research.module';
       expandVariables: true,
     }),
     PrismaModule,
+    RedisModule,
     HealthModule,
     AuthModule,
     ResearchModule,
+    UsersModule,
   ],
   controllers: [AppController],
   providers: [],
