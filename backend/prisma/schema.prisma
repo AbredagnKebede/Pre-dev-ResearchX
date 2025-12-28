@@ -25,6 +25,7 @@ model User {
   lastLogin     DateTime? @map("last_login") @db.Timestamp(6)
   emailVerified Boolean   @default(false) @map("email_verified")
   status        String    @default("active") @db.VarChar(20)
+  deletedAt     DateTime? @map("deleted_at") @db.Timestamp(6)
   // Status transitions: 'active' → 'suspended' → 'active', 'active' → 'deleted'
 
   // Relations
