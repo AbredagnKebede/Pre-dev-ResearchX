@@ -5,7 +5,12 @@ import { PassportModule } from '@nestjs/passport';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { JwtStrategy } from './strategies/jwt.strategy';
+import { GoogleStrategy } from './strategies/google.strategy';
+import { GitHubStrategy } from './strategies/github.strategy';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
+import { RolesGuard } from './guards/roles.guard';
+import { NotificationQueue } from '../../common/queues/notification.queue';
+import { RedisModule } from '../../common/redis/redis.module';
 import jwtConfig from '../../config/jwt.config';
 
 @Module({
@@ -28,10 +33,19 @@ import jwtConfig from '../../config/jwt.config';
       },
     }),
     ConfigModule.forFeature(jwtConfig),
+    RedisModule,
   ],
   controllers: [AuthController],
-  providers: [AuthService, JwtStrategy, JwtAuthGuard],
-  exports: [AuthService, JwtAuthGuard],
+  providers: [
+    AuthService,
+    JwtStrategy,
+    GoogleStrategy,
+    GitHubStrategy,
+    JwtAuthGuard,
+    RolesGuard,
+    NotificationQueue,
+  ],
+  exports: [AuthService, JwtAuthGuard, RolesGuard],
 })
 export class AuthModule {}
 

@@ -2,6 +2,7 @@ import {
   Controller,
   Post,
   Get,
+  Put,
   Body,
   HttpCode,
   HttpStatus,
@@ -18,9 +19,15 @@ import {
   ApiBody,
 } from '@nestjs/swagger';
 import { Request, Response } from 'express';
+import { AuthGuard } from '@nestjs/passport';
 import { AuthService } from './auth.service';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
+import { ForgotPasswordDto } from './dto/forgot-password.dto';
+import { ResetPasswordDto } from './dto/reset-password.dto';
+import { VerifyEmailDto } from './dto/verify-email.dto';
+import { ResendVerificationDto } from './dto/resend-verification.dto';
+import { ChangePasswordDto } from './dto/change-password.dto';
 import { AuthResponseDto, RefreshResponseDto } from './dto/auth-response.dto';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { CurrentUser } from './decorators/current-user.decorator';
@@ -138,6 +145,162 @@ export class AuthController {
   @ApiResponse({ status: 401, description: 'Unauthorized' })
   async getCurrentUser(@CurrentUser() user: User) {
     return this.authService.getCurrentUser(user.id);
+  }
+
+  @Get('oauth/google')
+  @UseGuards(AuthGuard('google'))
+  @ApiOperation({ summary: 'Initiate Google OAuth login' })
+  @ApiResponse({ status: 302, description: 'Redirects to Google OAuth' })
+  async googleLogin() {
+    // This will be handled by Passport Google strategy
+  }
+
+  @Get('oauth/google/callback')
+  @UseGuards(AuthGuard('google'))
+  @ApiOperation({ summary: 'Google OAuth callback handler' })
+  @ApiResponse({
+    status: 200,
+    description: 'Google OAuth login successful',
+    type: AuthResponseDto,
+  })
+  @ApiResponse({ status: 401, description: 'OAuth authentication failed' })
+  async googleCallback(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    const profile = req.user as any;
+    const result = await this.authService.handleOAuthCallback(
+      'google',
+      profile,
+      req,
+    );
+
+    return this.setRefreshTokenCookie(result, res);
+  }
+
+  @Get('oauth/github')
+  @UseGuards(AuthGuard('github'))
+  @ApiOperation({ summary: 'Initiate GitHub OAuth login' })
+  @ApiResponse({ status: 302, description: 'Redirects to GitHub OAuth' })
+  async githubLogin() {
+    // This will be handled by Passport GitHub strategy
+  }
+
+  @Get('oauth/github/callback')
+  @UseGuards(AuthGuard('github'))
+  @ApiOperation({ summary: 'GitHub OAuth callback handler' })
+  @ApiResponse({
+    status: 200,
+    description: 'GitHub OAuth login successful',
+    type: AuthResponseDto,
+  })
+  @ApiResponse({ status: 401, description: 'OAuth authentication failed' })
+  async githubCallback(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    const profile = req.user as any;
+    const result = await this.authService.handleOAuthCallback(
+      'github',
+      profile,
+      req,
+    );
+
+    return this.setRefreshTokenCookie(result, res);
+  }
+
+  @Post('forgot-password')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Request password reset' })
+  @ApiBody({ type: ForgotPasswordDto })
+  @ApiResponse({
+    status: 200,
+    description: 'Password reset email sent (if email exists)',
+  })
+  @ApiResponse({ status: 429, description: 'Too many requests' })
+  async forgotPassword(@Body() forgotPasswordDto: ForgotPasswordDto) {
+    return this.authService.forgotPassword(forgotPasswordDto.email);
+  }
+
+  @Post('reset-password')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Reset password using token' })
+  @ApiBody({ type: ResetPasswordDto })
+  @ApiResponse({
+    status: 200,
+    description: 'Password reset successfully',
+  })
+  @ApiResponse({ status: 400, description: 'Invalid or expired token' })
+  async resetPassword(@Body() resetPasswordDto: ResetPasswordDto) {
+    return this.authService.resetPassword(
+      resetPasswordDto.token,
+      resetPasswordDto.new_password,
+    );
+  }
+
+  @Post('verify-email')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Verify email using token' })
+  @ApiBody({ type: VerifyEmailDto })
+  @ApiResponse({
+    status: 200,
+    description: 'Email verified successfully',
+  })
+  @ApiResponse({ status: 400, description: 'Invalid or expired token' })
+  async verifyEmail(@Body() verifyEmailDto: VerifyEmailDto) {
+    return this.authService.verifyEmail(verifyEmailDto.token);
+  }
+
+  @Post('resend-verification')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Resend email verification' })
+  @ApiBody({ type: ResendVerificationDto })
+  @ApiResponse({
+    status: 200,
+    description: 'Verification email sent (if email exists and not verified)',
+  })
+  @ApiResponse({ status: 429, description: 'Too many requests' })
+  async resendVerification(@Body() resendVerificationDto: ResendVerificationDto) {
+    return this.authService.resendVerificationEmail(resendVerificationDto.email);
+  }
+
+  @Put('password')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Change password' })
+  @ApiBody({ type: ChangePasswordDto })
+  @ApiResponse({
+    status: 200,
+    description: 'Password changed successfully',
+  })
+  @ApiResponse({ status: 401, description: 'Unauthorized or incorrect current password' })
+  @ApiResponse({ status: 400, description: 'Validation error' })
+  async changePassword(
+    @CurrentUser() user: User,
+    @Body() changePasswordDto: ChangePasswordDto,
+  ) {
+    return this.authService.changePassword(
+      user.id,
+      changePasswordDto.current_password,
+      changePasswordDto.new_password,
+    );
+  }
+
+  /**
+   * Helper method to set refresh token cookie and return response
+   */
+  private setRefreshTokenCookie(result: any, res: Response) {
+    const jwtConfig = this.configService.get('jwt');
+    const cookieName = jwtConfig?.refreshCookieName || 'refresh_token';
+    const refreshExpiresIn = jwtConfig?.refreshExpiresIn || '30d';
+    const maxAge = this.parseExpiresInToSeconds(refreshExpiresIn);
+
+    res.cookie(cookieName, result.refresh_token, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax',
+      path: '/api/v1/auth/refresh',
+      maxAge: maxAge * 1000,
+    });
+
+    // Remove refresh_token from response body
+    const { refresh_token, ...response } = result;
+    return response;
   }
 
   /**
