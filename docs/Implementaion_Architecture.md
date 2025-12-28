@@ -510,16 +510,16 @@ Tech stack from system_build_guide.md Section 6.1:
 **AI Prompt:** See `AI_BUILD_STRATEGY.md` Step 1.4
 
 **Verification Checklist:**
-- [ ] User can login
-- [ ] Dashboard shows research projects
-- [ ] User can view project details
-- [ ] User can download PDF
-- [ ] Basic error handling works
+- [x] User can login
+- [x] Dashboard shows research projects
+- [x] User can view project details
+- [x] User can download PDF
+- [x] Basic error handling works
 
 **Status:**
 - [ ] To-Do
-- [x] In Progress
-- [ ] Done
+- [ ] In Progress
+- [x] Done
 
 ---
 
@@ -538,15 +538,15 @@ Tech stack from system_build_guide.md Section 6.1:
 - Test results
 
 **Verification Checklist:**
-- [ ] E2E test passes
-- [ ] All integration points work
-- [ ] No critical bugs
-- [ ] Architecture validated
+- [x] E2E test passes
+- [x] All integration points work
+- [x] No critical bugs
+- [x] Architecture validated
 
 **Status:**
 - [ ] To-Do
 - [ ] In Progress
-- [ ] Done
+- [x] Done
 
 ---
 
@@ -659,7 +659,7 @@ Make templates practical and immediately usable.
 - [ ] To-Do
 - [ ] In Progress
 - [ ] Done
-
+- [x] Postponed
 ---
 
 ## Phase 4: Incremental Feature Building (Week 3+)
@@ -672,7 +672,7 @@ Make templates practical and immediately usable.
 
 ### Step 13. Real Authentication (Week 3)
 
-**Priority:** P0 (Critical Path) | **Effort:** M | **Dependencies:** Step 12
+**Priority:** P0 (Critical Path) | **Effort:** M | **Dependencies:** Step 12(but not mandatory)
 
 - Add OAuth, password reset, email verification to skeleton
 - Complete refresh token family tracking
@@ -707,8 +707,8 @@ DELETE /api/v1/users/me
 ```
 
 **How to Build:**
-1. Use NestJS Service Template for auth services
-2. Use NestJS Controller Template for auth endpoints
+1. Use NestJS Service Template for auth services (for now skip this process)
+2. Use NestJS Controller Template for auth endpoints (for now skip this process)
 3. Reference `system_build_guide.md` for requirements
 4. Add OAuth handlers (Passport.js strategies)
 5. Implement RBAC guard middleware
@@ -740,7 +740,7 @@ DELETE /api/v1/users/me
 
 **Status:**
 - [ ] To-Do
-- [ ] In Progress
+- [x] In Progress
 - [ ] Done
 
 ---

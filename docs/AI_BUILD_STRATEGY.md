@@ -383,6 +383,61 @@ Keep it simple - functional, not beautiful.
 - Account deletion: soft-delete with 30-day grace period, triggers retention cleanup
 - On subscription tier change: revoke all refresh tokens to force re-auth
 
+**AI Prompt Template:**
+```
+I'm implementing real authentication features for ResearchX.
+
+Reference: docs/system_build_guide.md Section 3.2.1, 7.1.1, 9.1.2, 9.1.3
+
+Build:
+1. OAuth Integration (POST /api/v1/auth/oauth/{provider})
+   - Support providers: 'google', 'github'
+   - Use Passport.js with GoogleStrategy and GitHubStrategy
+   - Handle OAuth callback flow
+   - Create or link oauth_accounts record
+   - If new user: create user record, set email_verified=true
+   - If existing user: link OAuth account to existing user
+   - Return JWT access token and set refresh token in httpOnly cookie
+
+2. Password Reset Flow
+   - POST /api/v1/auth/forgot-password: Generate secure token (32 bytes), hash with bcrypt (cost 12), store in password_reset_tokens, set expires_at = now() + 1 hour, send email, rate limit 3 per hour
+   - POST /api/v1/auth/reset-password: Validate token hash, check expiration, validate new password (min 12 chars), update password, delete token, revoke all refresh tokens
+
+3. Email Verification
+   - POST /api/v1/auth/verify-email: Validate token hash, check expiration (24 hours), set email_verified=true, delete token
+   - POST /api/v1/auth/resend-verification: Rate limit 1 per 60 seconds, generate new token, send email
+   - Auto-generate verification token on user registration
+
+4. Password Change (PUT /api/v1/auth/password)
+   - Require JWT authentication
+   - Verify current_password against users.password_hash
+   - Validate new_password (min 12 chars, different from current)
+   - Hash new password, update users.password_hash
+   - Revoke all refresh tokens (force re-login on all devices)
+
+5. Account Deletion (DELETE /api/v1/users/me)
+   - Require JWT authentication
+   - Soft-delete: set users.status = 'deleted', anonymize PII (email = 'deleted_{user_id}@deleted.local', name = 'Deleted User'), set deleted_at
+   - Revoke all refresh tokens
+   - Enqueue retention:cleanup job with mode: "user", hard_delete: false
+   - Retention cleanup worker: 30-day grace period, then hard-delete all user data (DB, S3, Pinecone)
+
+6. Refresh Token Family Tracking
+   - Store refresh tokens as hashes (bcrypt, cost 12) in refresh_tokens table
+   - Add family_id column (UUID), all tokens from same login share same family_id
+   - POST /api/v1/auth/refresh: Rotate token (revoke old, issue new with same family_id)
+   - If revoked token reused: revoke entire family (sign-out everywhere)
+   - On subscription tier change: revoke all refresh tokens for user
+
+7. RBAC Middleware
+   - Create @Roles(...roles) decorator and RolesGuard (implements CanActivate)
+   - Create @RequirePermission(permission) decorator
+   - Role hierarchy: Enterprise > Premium > Basic > Free
+   - Use @UseGuards(JwtAuthGuard, RolesGuard) on controllers
+
+Security: All tokens stored as hashes only. Never store plaintext tokens. Single-use tokens deleted after use.
+```
+
 ---
 
 #### 3.2: Real AI Orchestration (Week 4-5)
