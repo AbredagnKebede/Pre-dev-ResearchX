@@ -1,0 +1,70 @@
+export type LLMProviderName = 'openai' | 'anthropic' | 'google';
+
+export type MessageRole = 'system' | 'user' | 'assistant';
+
+export interface ChatMessage {
+  role: MessageRole;
+  content: string;
+}
+
+export interface ChatParams {
+  messages: ChatMessage[];
+  model?: string;
+  temperature?: number;
+  max_tokens?: number;
+  response_format?: { type: 'json_object' } | { type: 'text' };
+  userId?: string;
+  useUserApiKey?: boolean;
+}
+
+export interface TokenUsage {
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+}
+
+export interface ChatResponse {
+  content: string;
+  usage: TokenUsage;
+  model: string;
+  provider: LLMProviderName;
+}
+
+export interface EmbedParams {
+  input: string | string[];
+  model?: string;
+  userId?: string;
+  useUserApiKey?: boolean;
+}
+
+export interface EmbedResponse {
+  embeddings: number[][];
+  usage: { total_tokens: number };
+  model: string;
+  provider: LLMProviderName;
+}
+
+export interface ProviderConfig {
+  enabled: boolean;
+  apiKey: string;
+  defaultChatModel: string;
+  defaultEmbedModel?: string;
+  timeout: number;
+  maxRetries: number;
+}
+
+export interface ProviderHealth {
+  provider: LLMProviderName;
+  status: 'healthy' | 'degraded' | 'down';
+  lastChecked: Date;
+  responseTimeMs?: number;
+  error?: string;
+}
+
+export interface RetryOptions {
+  maxRetries: number;
+  baseDelayMs: number;
+  maxDelayMs: number;
+  retryablePredicate: (error: Error) => boolean;
+}
+

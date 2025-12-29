@@ -1,0 +1,15 @@
+import {
+  ChatParams,
+  ChatResponse,
+  EmbedParams,
+  EmbedResponse,
+  LLMProviderName,
+} from '../types/llm.types';
+
+export interface LLMProvider {
+  chat(params: ChatParams): Promise<ChatResponse>;
+  embed(params: EmbedParams): Promise<EmbedResponse>;
+  getProviderName(): LLMProviderName;
+  checkHealth(): Promise<{ healthy: boolean; responseTimeMs?: number; error?: string }>;
+}
+
