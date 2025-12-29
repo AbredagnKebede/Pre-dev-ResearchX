@@ -25,6 +25,8 @@
     "db:studio": "dotenv -e ../.env -- prisma studio"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^0.71.2",
+    "@google/generative-ai": "^0.24.1",
     "@nestjs/common": "^10.3.0",
     "@nestjs/config": "^3.1.1",
     "@nestjs/core": "^10.3.0",
@@ -42,6 +44,7 @@
     "cookie-parser": "^1.4.7",
     "handlebars": "^4.0.2",
     "ioredis": "^5.8.2",
+    "openai": "^6.15.0",
     "passport": "^0.7.0",
     "passport-github2": "^0.1.12",
     "passport-google-oauth20": "^2.0.0",

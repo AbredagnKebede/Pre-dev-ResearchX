@@ -13,8 +13,6 @@ export interface ChatParams {
   temperature?: number;
   max_tokens?: number;
   response_format?: { type: 'json_object' } | { type: 'text' };
-  userId?: string;
-  useUserApiKey?: boolean;
 }
 
 export interface TokenUsage {
@@ -33,8 +31,6 @@ export interface ChatResponse {
 export interface EmbedParams {
   input: string | string[];
   model?: string;
-  userId?: string;
-  useUserApiKey?: boolean;
 }
 
 export interface EmbedResponse {

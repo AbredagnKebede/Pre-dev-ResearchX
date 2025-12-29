@@ -1,5 +1,4 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { OpenAIProvider } from '../providers/openai.provider';
 import { AnthropicProvider } from '../providers/anthropic.provider';
 import { GeminiProvider } from '../providers/gemini.provider';
@@ -16,14 +15,9 @@ import {
   isRetryableError,
   shouldFailover,
   LLMAllProvidersFailedError,
-  LLMProviderError,
-  LLMValidationError,
 } from '../errors/llm.errors';
 import { retryWithBackoff } from '../utils/retry.util';
-import { UserApiKeyService } from './user-api-key.service';
 import { TokenUsageService } from './token-usage.service';
-import { ProviderFactoryService } from './provider-factory.service';
-import { ModelConfigService } from './model-config.service';
 
 @Injectable()
 export class LLMAdapterService {
@@ -35,14 +29,10 @@ export class LLMAdapterService {
   private readonly maxDelayMs = 10000;
 
   constructor(
-    private configService: ConfigService,
     openaiProvider: OpenAIProvider,
     anthropicProvider: AnthropicProvider,
     geminiProvider: GeminiProvider,
-    private userApiKeyService: UserApiKeyService,
     private tokenUsageService: TokenUsageService,
-    private providerFactory: ProviderFactoryService,
-    private modelConfigService: ModelConfigService,
   ) {
     this.providers = new Map();
     this.providers.set('openai', openaiProvider);
@@ -64,36 +54,27 @@ export class LLMAdapterService {
       }
 
       try {
-        const apiKey = await this.getApiKeyForProvider(params.userId, providerName, params.useUserApiKey);
-        const providerToUse = apiKey
-          ? this.providerFactory.createProvider(providerName, apiKey)
-          : provider;
-
-        if (!providerToUse) {
-          throw new LLMProviderError(`Provider ${providerName} not available`, providerName);
-        }
-
-        if (apiKey && params.userId) {
-          await this.userApiKeyService.updateLastUsed(params.userId, providerName);
-        }
-
-        const model = await this.modelConfigService.getChatModel(
-          providerName,
-          params.model,
-          params.userId,
+        const response = await retryWithBackoff(
+          () => provider.chat(params),
+          {
+            maxRetries: this.maxRetries,
+            baseDelayMs: this.baseDelayMs,
+            maxDelayMs: this.maxDelayMs,
+            retryablePredicate: isRetryableError,
+          },
         );
-
-        const response = await this.tryChatWithFallback(
-          providerToUse,
-          { ...params, model },
-          providerName,
-        );
-
-        await this.recordTokenUsage(params.userId, response, 'chat', !!apiKey);
 
         if (providerName !== primaryProvider) {
           this.logger.warn(`Used fallback provider ${providerName} instead of ${primaryProvider}`);
         }
+
+        await this.tokenUsageService.recordUsage({
+          provider: response.provider,
+          model: response.model,
+          operation: 'embed',
+          promptTokens: response.usage.total_tokens,
+          totalTokens: response.usage.total_tokens,
+        });
 
         return response;
       } catch (error) {
@@ -132,27 +113,8 @@ export class LLMAdapterService {
           continue;
         }
 
-        const apiKey = await this.getApiKeyForProvider(params.userId, providerName, params.useUserApiKey);
-        const providerToUse = apiKey
-          ? this.providerFactory.createProvider(providerName, apiKey)
-          : provider;
-
-        if (!providerToUse) {
-          throw new LLMProviderError(`Provider ${providerName} not available`, providerName);
-        }
-
-        if (apiKey && params.userId) {
-          await this.userApiKeyService.updateLastUsed(params.userId, providerName);
-        }
-
-        const model = await this.modelConfigService.getEmbedModel(
-          providerName,
-          params.model,
-          params.userId,
-        );
-
         const response = await retryWithBackoff(
-          () => providerToUse.embed({ ...params, model }),
+          () => provider.embed(params),
           {
             maxRetries: this.maxRetries,
             baseDelayMs: this.baseDelayMs,
@@ -161,11 +123,17 @@ export class LLMAdapterService {
           },
         );
 
-        await this.recordTokenUsage(params.userId, response, 'embed', !!apiKey);
-
         if (providerName !== primaryProvider) {
           this.logger.warn(`Used fallback provider ${providerName} instead of ${primaryProvider}`);
         }
+
+        await this.tokenUsageService.recordUsage({
+          provider: response.provider,
+          model: response.model,
+          operation: 'embed',
+          promptTokens: response.usage.total_tokens,
+          totalTokens: response.usage.total_tokens,
+        });
 
         return response;
       } catch (error) {
@@ -211,56 +179,7 @@ export class LLMAdapterService {
     return healthChecks;
   }
 
-
-  private async getApiKeyForProvider(
-    userId: string | undefined,
-    provider: LLMProviderName,
-    useUserApiKey?: boolean,
-  ): Promise<string | null> {
-    if (!userId || !useUserApiKey) {
-      return null;
-    }
-
-    return this.userApiKeyService.getApiKey(userId, provider);
-  }
-
-  private async recordTokenUsage(
-    userId: string | undefined,
-    response: ChatResponse | EmbedResponse,
-    operation: 'chat' | 'embed',
-    usedUserApiKey: boolean,
-  ): Promise<void> {
-    if (operation === 'chat') {
-      const chatResponse = response as ChatResponse;
-      await this.tokenUsageService.recordUsage({
-        userId,
-        provider: chatResponse.provider,
-        model: chatResponse.model,
-        operation: 'chat',
-        promptTokens: chatResponse.usage.prompt_tokens,
-        completionTokens: chatResponse.usage.completion_tokens,
-        totalTokens: chatResponse.usage.total_tokens,
-        usedUserApiKey,
-      });
-    } else {
-      const embedResponse = response as EmbedResponse;
-      await this.tokenUsageService.recordUsage({
-        userId,
-        provider: embedResponse.provider,
-        model: embedResponse.model,
-        operation: 'embed',
-        promptTokens: embedResponse.usage.total_tokens,
-        totalTokens: embedResponse.usage.total_tokens,
-        usedUserApiKey,
-      });
-    }
-  }
-
   private getPrimaryProvider(): LLMProviderName {
-    const configured = this.configService.get<string>('LLM_PRIMARY_PROVIDER');
-    if (configured && ['openai', 'anthropic', 'google'].includes(configured)) {
-      return configured as LLMProviderName;
-    }
     return 'openai';
   }
 
@@ -275,47 +194,4 @@ export class LLMAdapterService {
 
     return chain;
   }
-
-  private async tryChatWithFallback(
-    provider: LLMProvider,
-    params: ChatParams,
-    providerName: LLMProviderName,
-  ): Promise<ChatResponse> {
-    const modelsToTry = [params.model!];
-    const fallbackModels = this.modelConfigService.getFallbackModels(providerName);
-    modelsToTry.push(...fallbackModels);
-
-    let lastError: Error | undefined;
-
-    for (const model of modelsToTry) {
-      try {
-        return await retryWithBackoff(
-          () => provider.chat({ ...params, model }),
-          {
-            maxRetries: this.maxRetries,
-            baseDelayMs: this.baseDelayMs,
-            maxDelayMs: this.maxDelayMs,
-            retryablePredicate: isRetryableError,
-          },
-        );
-      } catch (error) {
-        const err = error instanceof Error ? error : new Error(String(error));
-        lastError = err;
-
-        if (err instanceof LLMValidationError && err.statusCode === 404) {
-          this.logger.warn(`Model ${model} not available, trying fallback`);
-          continue;
-        }
-
-        if (!shouldFailover(err)) {
-          throw err;
-        }
-
-        continue;
-      }
-    }
-
-    throw lastError || new LLMProviderError('All models failed', providerName);
-  }
 }
-

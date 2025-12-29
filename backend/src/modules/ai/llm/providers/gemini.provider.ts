@@ -21,17 +21,18 @@ import {
 export class GeminiProvider implements LLMProvider {
   private readonly logger = new Logger(GeminiProvider.name);
   private client: GoogleGenerativeAI | null = null;
-  private readonly defaultChatModel = 'gemini-2.5-flash';
+  private readonly defaultChatModel!: string;
   private readonly defaultEmbedModel = 'models/embedding-001';
   private readonly timeout = 30000;
 
   constructor(private configService: ConfigService) {
-    const apiKey = this.configService.get<string>('GEMINI_API_KEY') || 
-                   this.configService.get<string>('GOOGLE_API_KEY');
+    const apiKey = this.configService.get<string>('GEMINI_API_KEY');
     if (!apiKey) {
-      this.logger.warn('GEMINI_API_KEY or GOOGLE_API_KEY not configured. Gemini provider will be disabled.');
+      this.logger.warn('GEMINI_API_KEY not configured. Gemini provider will be disabled.');
       return;
     }
+
+    this.defaultChatModel = this.configService.get<string>('GEMINI_MODEL') || 'gemini-2.5-flash';
 
     this.client = new GoogleGenerativeAI(apiKey);
   }

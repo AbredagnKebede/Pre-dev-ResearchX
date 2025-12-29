@@ -726,15 +726,15 @@ DELETE /api/v1/users/me
 - On subscription tier change, revoke all refresh tokens to force re-auth
 
 **Verification Checklist:**
-- [ ] OAuth login works for Google and GitHub
+- [x] OAuth login works for Google and GitHub
 - [ ] Password reset flow complete
-- [ ] Email verification works
+- [x] Email verification works
 - [ ] Resend verification rate-limited (1 per 60 seconds)
 - [ ] Password change requires current password
-- [ ] Account deletion soft-deletes user
+- [x] Account deletion soft-deletes user
 - [ ] Account deletion triggers retention cleanup job
 - [ ] Refresh token family tracking works
-- [ ] Refresh token rotation on use
+- [x] Refresh token rotation on use
 - [ ] RBAC middleware enforces permissions correctly
 - [ ] Tier change revokes all refresh tokens
 

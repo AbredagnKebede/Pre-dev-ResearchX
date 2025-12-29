@@ -21,7 +21,7 @@ import {
 export class OpenAIProvider implements LLMProvider {
   private readonly logger = new Logger(OpenAIProvider.name);
   private client?: OpenAI;
-  private readonly defaultChatModel = 'gpt-4-turbo';
+  private readonly defaultChatModel!: string;
   private readonly defaultEmbedModel = 'text-embedding-3-small';
   private readonly timeout = 30000;
 
@@ -31,6 +31,8 @@ export class OpenAIProvider implements LLMProvider {
       this.logger.warn('OPENAI_API_KEY not configured. OpenAI provider will be disabled.');
       return;
     }
+
+    this.defaultChatModel = this.configService.get<string>('OPENAI_MODEL') || 'gpt-4-turbo';
 
     this.client = new OpenAI({
       apiKey,

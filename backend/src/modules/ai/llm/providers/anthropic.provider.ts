@@ -21,7 +21,7 @@ import {
 export class AnthropicProvider implements LLMProvider {
   private readonly logger = new Logger(AnthropicProvider.name);
   private client?: Anthropic;
-  private readonly defaultChatModel = 'claude-sonnet-3.5';
+  private readonly defaultChatModel!: string;
   private readonly timeout = 30000;
 
   constructor(private configService: ConfigService) {
@@ -30,6 +30,8 @@ export class AnthropicProvider implements LLMProvider {
       this.logger.warn('ANTHROPIC_API_KEY not configured. Anthropic provider will be disabled.');
       return;
     }
+
+    this.defaultChatModel = this.configService.get<string>('ANTHROPIC_MODEL') || 'claude-sonnet-3.5';
 
     this.client = new Anthropic({
       apiKey,

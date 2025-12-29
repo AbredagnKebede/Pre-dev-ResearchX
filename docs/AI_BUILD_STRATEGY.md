@@ -494,7 +494,7 @@ Requirements:
 5. Create dependency graph
 6. Estimate completion time per task
 
-Use LLM Adapter Service with OpenAI GPT-4.
+Use LLM Adapter Service.
 Return structured task list matching research_tasks schema.
 ```
 
