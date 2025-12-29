@@ -29,21 +29,23 @@ model User {
   // Status transitions: 'active' → 'suspended' → 'active', 'active' → 'deleted'
 
   // Relations
-  subscriptions            Subscription[]
-  oauthAccounts            OAuthAccount[]
-  refreshTokens            RefreshToken[]
-  emailVerificationTokens  EmailVerificationToken[]
-  passwordResetTokens      PasswordResetToken[]
-  ownedResearchProjects    ResearchProject[] @relation("ProjectOwner")
-  attachments              Attachment[]
-  reportVersions           ReportVersion[]
-  teamMembers              TeamMember[]
-  teamMemberInvites        TeamMember[] @relation("TeamMemberInvitedBy")
-  projectInvitesSent       ProjectInvite[] @relation("ProjectInviteSentBy")
-  comments                 Comment[]
-  activityLogs             ActivityLog[]
-  notifications            Notification[]
-  chatMessages             ChatMessage[]
+  subscriptions           Subscription[]
+  oauthAccounts           OAuthAccount[]
+  refreshTokens           RefreshToken[]
+  emailVerificationTokens EmailVerificationToken[]
+  passwordResetTokens     PasswordResetToken[]
+  ownedResearchProjects   ResearchProject[]        @relation("ProjectOwner")
+  attachments             Attachment[]
+  reportVersions          ReportVersion[]
+  teamMembers             TeamMember[]
+  teamMemberInvites       TeamMember[]             @relation("TeamMemberInvitedBy")
+  projectInvitesSent      ProjectInvite[]          @relation("ProjectInviteSentBy")
+  comments                Comment[]
+  activityLogs            ActivityLog[]
+  notifications           Notification[]
+  chatMessages            ChatMessage[]
+  userApiKeys             UserApiKey[]
+  llmTokenUsage           LLMTokenUsage[]
 
   @@index([email], name: "idx_users_email")
   @@map("users")
@@ -127,12 +129,12 @@ model PasswordResetToken {
 }
 
 model OAuthAccount {
-  id               String   @id @default(uuid()) @db.Uuid
-  userId           String   @map("user_id") @db.Uuid
-  provider         String   @db.VarChar(50) // google, github
-  providerAccountId String  @map("provider_account_id") @db.VarChar(255)
-  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamp(6)
-  updatedAt        DateTime @updatedAt @map("updated_at") @db.Timestamp(6)
+  id                String   @id @default(uuid()) @db.Uuid
+  userId            String   @map("user_id") @db.Uuid
+  provider          String   @db.VarChar(50) // google, github
+  providerAccountId String   @map("provider_account_id") @db.VarChar(255)
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamp(6)
+  updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamp(6)
 
   // Relations
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -147,39 +149,39 @@ model OAuthAccount {
 // ============================================
 
 model ResearchProject {
-  id                 String    @id @default(uuid()) @db.Uuid
-  ownerId            String    @map("owner_id") @db.Uuid
-  title              String    @db.VarChar(500)
-  description        String    @db.Text
-  industry           String?   @db.VarChar(100)
-  targetLocations    String[]  @map("target_locations") @db.Text
-  implementationIntent String? @map("implementation_intent") @db.VarChar(50)
-  budgetRange        String?   @map("budget_range") @db.VarChar(50)
-  timelineGoal       String?   @map("timeline_goal") @db.VarChar(50)
-  constraints        String[]  @db.Text
-  status             String    @db.VarChar(50) // submitted, queued, processing, refining, completed, failed
-  version            Int       @default(1)
-  parentVersionId    String?   @map("parent_version_id") @db.Uuid
-  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
-  updatedAt          DateTime  @updatedAt @map("updated_at") @db.Timestamp(6)
-  completedAt        DateTime? @map("completed_at") @db.Timestamp(6)
+  id                   String    @id @default(uuid()) @db.Uuid
+  ownerId              String    @map("owner_id") @db.Uuid
+  title                String    @db.VarChar(500)
+  description          String    @db.Text
+  industry             String?   @db.VarChar(100)
+  targetLocations      String[]  @map("target_locations") @db.Text
+  implementationIntent String?   @map("implementation_intent") @db.VarChar(50)
+  budgetRange          String?   @map("budget_range") @db.VarChar(50)
+  timelineGoal         String?   @map("timeline_goal") @db.VarChar(50)
+  constraints          String[]  @db.Text
+  status               String    @db.VarChar(50) // submitted, queued, processing, refining, completed, failed
+  version              Int       @default(1)
+  parentVersionId      String?   @map("parent_version_id") @db.Uuid
+  createdAt            DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
+  updatedAt            DateTime  @updatedAt @map("updated_at") @db.Timestamp(6)
+  completedAt          DateTime? @map("completed_at") @db.Timestamp(6)
 
   // Relations
-  owner              User              @relation("ProjectOwner", fields: [ownerId], references: [id], onDelete: Cascade)
-  parentVersion      ResearchProject?  @relation("ProjectParent", fields: [parentVersionId], references: [id])
-  childVersions      ResearchProject[] @relation("ProjectParent")
-  attachments        Attachment[]
-  reportVersions     ReportVersion[]
-  researchTasks      ResearchTask[]
-  benchmarkScores    BenchmarkScore[]
-  teamMembers        TeamMember[]
-  projectInvites     ProjectInvite[]
-  comments           Comment[]
-  activityLogs       ActivityLog[]
-  monitoringConfigs  MonitoringConfig[]
-  monitoringAlerts   MonitoringAlert[]
-  chatMessages       ChatMessage[]
-  mrpChunks          MrpChunk[]
+  owner             User               @relation("ProjectOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  parentVersion     ResearchProject?   @relation("ProjectParent", fields: [parentVersionId], references: [id])
+  childVersions     ResearchProject[]  @relation("ProjectParent")
+  attachments       Attachment[]
+  reportVersions    ReportVersion[]
+  researchTasks     ResearchTask[]
+  benchmarkScores   BenchmarkScore[]
+  teamMembers       TeamMember[]
+  projectInvites    ProjectInvite[]
+  comments          Comment[]
+  activityLogs      ActivityLog[]
+  monitoringConfigs MonitoringConfig[]
+  monitoringAlerts  MonitoringAlert[]
+  chatMessages      ChatMessage[]
+  mrpChunks         MrpChunk[]
 
   @@index([ownerId], name: "idx_research_owner")
   @@index([status], name: "idx_research_status")
@@ -188,19 +190,19 @@ model ResearchProject {
 }
 
 model ResearchTask {
-  id              String    @id @default(uuid()) @db.Uuid
-  researchProjectId String  @map("research_project_id") @db.Uuid
-  taskId          String    @map("task_id") @db.VarChar(50) // ST-001, ST-002, etc.
-  taskName        String    @map("task_name") @db.VarChar(255)
-  assignedAgent   String    @map("assigned_agent") @db.VarChar(100)
-  status          String    @db.VarChar(50) // pending, processing, completed, failed
-  startedAt       DateTime? @map("started_at") @db.Timestamp(6)
-  completedAt     DateTime? @map("completed_at") @db.Timestamp(6)
-  executionTimeMs Int?      @map("execution_time_ms")
-  resultData      Json?     @map("result_data") @db.JsonB
-  markdownReport  String?   @map("markdown_report") @db.Text
-  errorMessage    String?   @map("error_message") @db.Text
-  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
+  id                String    @id @default(uuid()) @db.Uuid
+  researchProjectId String    @map("research_project_id") @db.Uuid
+  taskId            String    @map("task_id") @db.VarChar(50) // ST-001, ST-002, etc.
+  taskName          String    @map("task_name") @db.VarChar(255)
+  assignedAgent     String    @map("assigned_agent") @db.VarChar(100)
+  status            String    @db.VarChar(50) // pending, processing, completed, failed
+  startedAt         DateTime? @map("started_at") @db.Timestamp(6)
+  completedAt       DateTime? @map("completed_at") @db.Timestamp(6)
+  executionTimeMs   Int?      @map("execution_time_ms")
+  resultData        Json?     @map("result_data") @db.JsonB
+  markdownReport    String?   @map("markdown_report") @db.Text
+  errorMessage      String?   @map("error_message") @db.Text
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
 
   // Relations
   researchProject ResearchProject @relation(fields: [researchProjectId], references: [id], onDelete: Cascade)
@@ -211,18 +213,18 @@ model ResearchTask {
 }
 
 model BenchmarkScore {
-  id                      String    @id @default(uuid()) @db.Uuid
-  researchProjectId       String    @map("research_project_id") @db.Uuid
+  id                        String   @id @default(uuid()) @db.Uuid
+  researchProjectId         String   @map("research_project_id") @db.Uuid
   // Note: All score fields must be between 1 and 10 (inclusive) per build guide specification.
   // CHECK constraints are added via raw SQL migration (see add_benchmark_score_checks.sql)
   // Application-level validation should also enforce these constraints.
-  marketViability         Decimal?  @map("market_viability") @db.Decimal(3, 1)
-  implementationDifficulty Decimal? @map("implementation_difficulty") @db.Decimal(3, 1)
-  competitiveAdvantage    Decimal?  @map("competitive_advantage") @db.Decimal(3, 1)
-  financialFeasibility    Decimal?  @map("financial_feasibility") @db.Decimal(3, 1)
+  marketViability           Decimal? @map("market_viability") @db.Decimal(3, 1)
+  implementationDifficulty  Decimal? @map("implementation_difficulty") @db.Decimal(3, 1)
+  competitiveAdvantage      Decimal? @map("competitive_advantage") @db.Decimal(3, 1)
+  financialFeasibility      Decimal? @map("financial_feasibility") @db.Decimal(3, 1)
   overallSuccessProbability Decimal? @map("overall_success_probability") @db.Decimal(3, 1)
-  reasoning               Json?     @db.JsonB
-  createdAt               DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
+  reasoning                 Json?    @db.JsonB
+  createdAt                 DateTime @default(now()) @map("created_at") @db.Timestamp(6)
 
   // Relations
   researchProject ResearchProject @relation(fields: [researchProjectId], references: [id], onDelete: Cascade)
@@ -232,20 +234,20 @@ model BenchmarkScore {
 }
 
 model Attachment {
-  id               String    @id @default(uuid()) @db.Uuid
+  id                String   @id @default(uuid()) @db.Uuid
   researchProjectId String   @map("research_project_id") @db.Uuid
-  uploadedBy       String?   @map("uploaded_by") @db.Uuid
-  kind             String    @db.VarChar(50) // user_upload, generated_report, export
-  fileName         String    @map("file_name") @db.VarChar(500)
-  contentType      String?   @map("content_type") @db.VarChar(200)
-  sizeBytes        BigInt?   @map("size_bytes")
-  checksumSha256   String?   @map("checksum_sha256") @db.VarChar(64)
-  s3Key            String    @map("s3_key") @db.Text
-  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
+  uploadedBy        String?  @map("uploaded_by") @db.Uuid
+  kind              String   @db.VarChar(50) // user_upload, generated_report, export
+  fileName          String   @map("file_name") @db.VarChar(500)
+  contentType       String?  @map("content_type") @db.VarChar(200)
+  sizeBytes         BigInt?  @map("size_bytes")
+  checksumSha256    String?  @map("checksum_sha256") @db.VarChar(64)
+  s3Key             String   @map("s3_key") @db.Text
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamp(6)
 
   // Relations
   researchProject ResearchProject @relation(fields: [researchProjectId], references: [id], onDelete: Cascade)
-  uploadedByUser  User?          @relation(fields: [uploadedBy], references: [id], onDelete: SetNull)
+  uploadedByUser  User?           @relation(fields: [uploadedBy], references: [id], onDelete: SetNull)
   reportVersions  ReportVersion[]
 
   @@index([researchProjectId], name: "idx_attachments_project")
@@ -253,25 +255,25 @@ model Attachment {
 }
 
 model ReportVersion {
-  id                    String    @id @default(uuid()) @db.Uuid
-  researchProjectId     String    @map("research_project_id") @db.Uuid
-  versionNumber         Int       @map("version_number")
-  status                String    @db.VarChar(20) // generating, ready, failed
-  createdAt             DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
-  createdBy             String?   @map("created_by") @db.Uuid
-  parentReportVersionId String?   @map("parent_report_version_id") @db.Uuid
-  notes                 String?   @db.Text
-  mrpPdfAttachmentId   String?   @map("mrp_pdf_attachment_id") @db.Uuid
+  id                    String   @id @default(uuid()) @db.Uuid
+  researchProjectId     String   @map("research_project_id") @db.Uuid
+  versionNumber         Int      @map("version_number")
+  status                String   @db.VarChar(20) // generating, ready, failed
+  createdAt             DateTime @default(now()) @map("created_at") @db.Timestamp(6)
+  createdBy             String?  @map("created_by") @db.Uuid
+  parentReportVersionId String?  @map("parent_report_version_id") @db.Uuid
+  notes                 String?  @db.Text
+  mrpPdfAttachmentId    String?  @map("mrp_pdf_attachment_id") @db.Uuid
   pageCount             Int?
-  fileSizeBytes         BigInt?   @map("file_size_bytes")
+  fileSizeBytes         BigInt?  @map("file_size_bytes")
 
   // Relations
-  researchProject      ResearchProject @relation(fields: [researchProjectId], references: [id], onDelete: Cascade)
-  createdByUser        User?          @relation(fields: [createdBy], references: [id], onDelete: SetNull)
-  parentReportVersion   ReportVersion? @relation("ReportVersionParent", fields: [parentReportVersionId], references: [id])
-  childReportVersions   ReportVersion[] @relation("ReportVersionParent")
-  mrpPdfAttachment     Attachment?    @relation(fields: [mrpPdfAttachmentId], references: [id])
-  mrpChunks            MrpChunk[]
+  researchProject     ResearchProject @relation(fields: [researchProjectId], references: [id], onDelete: Cascade)
+  createdByUser       User?           @relation(fields: [createdBy], references: [id], onDelete: SetNull)
+  parentReportVersion ReportVersion?  @relation("ReportVersionParent", fields: [parentReportVersionId], references: [id])
+  childReportVersions ReportVersion[] @relation("ReportVersionParent")
+  mrpPdfAttachment    Attachment?     @relation(fields: [mrpPdfAttachmentId], references: [id])
+  mrpChunks           MrpChunk[]
 
   @@unique([researchProjectId, versionNumber])
   @@index([researchProjectId], name: "idx_report_versions_project")
@@ -279,14 +281,14 @@ model ReportVersion {
 }
 
 model MrpChunk {
-  id              String   @id @default(uuid()) @db.Uuid
-  researchProjectId String @map("research_project_id") @db.Uuid
-  reportVersionId String   @map("report_version_id") @db.Uuid
-  sectionName     String   @map("section_name") @db.VarChar(255)
-  chunkIndex      Int      @map("chunk_index")
-  content         String   @db.Text
-  pineconeVectorId String  @map("pinecone_vector_id") @db.VarChar(255)
-  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamp(6)
+  id                String   @id @default(uuid()) @db.Uuid
+  researchProjectId String   @map("research_project_id") @db.Uuid
+  reportVersionId   String   @map("report_version_id") @db.Uuid
+  sectionName       String   @map("section_name") @db.VarChar(255)
+  chunkIndex        Int      @map("chunk_index")
+  content           String   @db.Text
+  pineconeVectorId  String   @map("pinecone_vector_id") @db.VarChar(255)
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamp(6)
 
   // Relations
   researchProject ResearchProject @relation(fields: [researchProjectId], references: [id], onDelete: Cascade)
@@ -302,13 +304,13 @@ model MrpChunk {
 // ============================================
 
 model TeamMember {
-  id              String   @id @default(uuid()) @db.Uuid
-  researchProjectId String @map("research_project_id") @db.Uuid
-  userId          String   @map("user_id") @db.Uuid
-  role            String   @db.VarChar(50) // owner, editor, viewer, commenter
-  invitedBy       String?  @map("invited_by") @db.Uuid
-  joinedAt        DateTime @default(now()) @map("joined_at") @db.Timestamp(6)
-  status          String   @default("active") @db.VarChar(20) // active, removed
+  id                String   @id @default(uuid()) @db.Uuid
+  researchProjectId String   @map("research_project_id") @db.Uuid
+  userId            String   @map("user_id") @db.Uuid
+  role              String   @db.VarChar(50) // owner, editor, viewer, commenter
+  invitedBy         String?  @map("invited_by") @db.Uuid
+  joinedAt          DateTime @default(now()) @map("joined_at") @db.Timestamp(6)
+  status            String   @default("active") @db.VarChar(20) // active, removed
 
   // Relations
   researchProject ResearchProject @relation(fields: [researchProjectId], references: [id], onDelete: Cascade)
@@ -322,16 +324,16 @@ model TeamMember {
 }
 
 model ProjectInvite {
-  id              String    @id @default(uuid()) @db.Uuid
-  researchProjectId String  @map("research_project_id") @db.Uuid
-  email           String    @db.VarChar(255)
-  role            String    @db.VarChar(50) // owner is not allowed via invite in MVP
-  invitedBy       String?   @map("invited_by") @db.Uuid
-  tokenHash       String    @map("token_hash") @db.VarChar(255)
-  status          String    @default("pending") @db.VarChar(20) // pending, accepted, revoked, expired
-  expiresAt       DateTime  @map("expires_at") @db.Timestamp(6)
-  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
-  acceptedAt      DateTime? @map("accepted_at") @db.Timestamp(6)
+  id                String    @id @default(uuid()) @db.Uuid
+  researchProjectId String    @map("research_project_id") @db.Uuid
+  email             String    @db.VarChar(255)
+  role              String    @db.VarChar(50) // owner is not allowed via invite in MVP
+  invitedBy         String?   @map("invited_by") @db.Uuid
+  tokenHash         String    @map("token_hash") @db.VarChar(255)
+  status            String    @default("pending") @db.VarChar(20) // pending, accepted, revoked, expired
+  expiresAt         DateTime  @map("expires_at") @db.Timestamp(6)
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
+  acceptedAt        DateTime? @map("accepted_at") @db.Timestamp(6)
 
   // Relations
   researchProject ResearchProject @relation(fields: [researchProjectId], references: [id], onDelete: Cascade)
@@ -344,16 +346,16 @@ model ProjectInvite {
 }
 
 model Comment {
-  id              String    @id @default(uuid()) @db.Uuid
-  researchProjectId String  @map("research_project_id") @db.Uuid
-  userId          String    @map("user_id") @db.Uuid
-  parentCommentId String?   @map("parent_comment_id") @db.Uuid
-  sectionName     String?   @map("section_name") @db.VarChar(255)
-  content         String    @db.Text
-  isResolved      Boolean   @default(false) @map("is_resolved")
-  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
-  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamp(6)
-  deletedAt       DateTime? @map("deleted_at") @db.Timestamp(6)
+  id                String    @id @default(uuid()) @db.Uuid
+  researchProjectId String    @map("research_project_id") @db.Uuid
+  userId            String    @map("user_id") @db.Uuid
+  parentCommentId   String?   @map("parent_comment_id") @db.Uuid
+  sectionName       String?   @map("section_name") @db.VarChar(255)
+  content           String    @db.Text
+  isResolved        Boolean   @default(false) @map("is_resolved")
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
+  updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamp(6)
+  deletedAt         DateTime? @map("deleted_at") @db.Timestamp(6)
 
   // Relations
   researchProject ResearchProject @relation(fields: [researchProjectId], references: [id], onDelete: Cascade)
@@ -367,12 +369,12 @@ model Comment {
 }
 
 model ActivityLog {
-  id              String    @id @default(uuid()) @db.Uuid
-  researchProjectId String  @map("research_project_id") @db.Uuid
-  userId          String?   @map("user_id") @db.Uuid
-  action          String    @db.VarChar(100) // created, refined, commented, invited, etc.
-  details         Json?     @db.JsonB
-  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
+  id                String   @id @default(uuid()) @db.Uuid
+  researchProjectId String   @map("research_project_id") @db.Uuid
+  userId            String?  @map("user_id") @db.Uuid
+  action            String   @db.VarChar(100) // created, refined, commented, invited, etc.
+  details           Json?    @db.JsonB
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamp(6)
 
   // Relations
   researchProject ResearchProject @relation(fields: [researchProjectId], references: [id], onDelete: Cascade)
@@ -388,12 +390,12 @@ model ActivityLog {
 // ============================================
 
 model MonitoringConfig {
-  id              String   @id @default(uuid()) @db.Uuid
-  researchProjectId String @map("research_project_id") @db.Uuid
-  enabled         Boolean  @default(true)
-  config          Json     @default("{}") @db.JsonB
-  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamp(6)
-  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamp(6)
+  id                String   @id @default(uuid()) @db.Uuid
+  researchProjectId String   @map("research_project_id") @db.Uuid
+  enabled           Boolean  @default(true)
+  config            Json     @default("{}") @db.JsonB
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamp(6)
+  updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamp(6)
 
   // Relations
   researchProject ResearchProject @relation(fields: [researchProjectId], references: [id], onDelete: Cascade)
@@ -404,15 +406,15 @@ model MonitoringConfig {
 }
 
 model MonitoringAlert {
-  id              String   @id @default(uuid()) @db.Uuid
-  researchProjectId String @map("research_project_id") @db.Uuid
-  alertType       String   @map("alert_type") @db.VarChar(100)
-  title           String   @db.VarChar(500)
-  description     String?  @db.Text
-  sourceUrl       String?  @map("source_url") @db.Text
-  severity        String   @default("medium") @db.VarChar(20) // low, medium, high, critical
-  isRead          Boolean  @default(false) @map("is_read")
-  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamp(6)
+  id                String   @id @default(uuid()) @db.Uuid
+  researchProjectId String   @map("research_project_id") @db.Uuid
+  alertType         String   @map("alert_type") @db.VarChar(100)
+  title             String   @db.VarChar(500)
+  description       String?  @db.Text
+  sourceUrl         String?  @map("source_url") @db.Text
+  severity          String   @default("medium") @db.VarChar(20) // low, medium, high, critical
+  isRead            Boolean  @default(false) @map("is_read")
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamp(6)
 
   // Relations
   researchProject ResearchProject @relation(fields: [researchProjectId], references: [id], onDelete: Cascade)
@@ -445,13 +447,13 @@ model Notification {
 }
 
 model ChatMessage {
-  id              String   @id @default(uuid()) @db.Uuid
-  researchProjectId String @map("research_project_id") @db.Uuid
-  userId          String   @map("user_id") @db.Uuid
-  role            String   @db.VarChar(20) // user, assistant
-  content         String   @db.Text
-  tokensUsed      Int?     @map("tokens_used")
-  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamp(6)
+  id                String   @id @default(uuid()) @db.Uuid
+  researchProjectId String   @map("research_project_id") @db.Uuid
+  userId            String   @map("user_id") @db.Uuid
+  role              String   @db.VarChar(20) // user, assistant
+  content           String   @db.Text
+  tokensUsed        Int?     @map("tokens_used")
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamp(6)
 
   // Relations
   researchProject ResearchProject @relation(fields: [researchProjectId], references: [id], onDelete: Cascade)
@@ -472,4 +474,50 @@ model StripeEvent {
 
   @@index([type], name: "idx_stripe_events_type")
   @@map("stripe_events")
+}
+
+// ============================================
+// LLM Models
+// ============================================
+
+model UserApiKey {
+  id                String    @id @default(uuid()) @db.Uuid
+  userId            String    @map("user_id") @db.Uuid
+  provider          String    @db.VarChar(50) // openai, anthropic, google
+  apiKeyEncrypted   String    @map("api_key_encrypted") @db.Text
+  defaultChatModel  String?   @map("default_chat_model") @db.VarChar(100)
+  defaultEmbedModel String?   @map("default_embed_model") @db.VarChar(100)
+  isActive          Boolean   @default(true) @map("is_active")
+  lastUsedAt        DateTime? @map("last_used_at") @db.Timestamp(6)
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
+  updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamp(6)
+
+  // Relations
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, provider], name: "ux_user_api_keys_user_provider")
+  @@index([userId], name: "idx_user_api_keys_user")
+  @@index([provider], name: "idx_user_api_keys_provider")
+  @@map("user_api_keys")
+}
+
+model LLMTokenUsage {
+  id               String   @id @default(uuid()) @db.Uuid
+  userId           String?  @map("user_id") @db.Uuid
+  provider         String   @db.VarChar(50) // openai, anthropic, google
+  model            String   @db.VarChar(100)
+  operation        String   @db.VarChar(50) // chat, embed
+  promptTokens     Int      @map("prompt_tokens")
+  completionTokens Int?     @map("completion_tokens")
+  totalTokens      Int      @map("total_tokens")
+  usedUserApiKey   Boolean  @default(false) @map("used_user_api_key")
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamp(6)
+
+  // Relations
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId], name: "idx_llm_token_usage_user")
+  @@index([provider], name: "idx_llm_token_usage_provider")
+  @@index([createdAt], name: "idx_llm_token_usage_created")
+  @@map("llm_token_usage")
 }
