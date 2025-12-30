@@ -498,6 +498,101 @@ Use LLM Adapter Service.
 Return structured task list matching research_tasks schema.
 ```
 
+**AI Prompt for Expert AI Agent Framework:**
+```
+I'm implementing the Expert AI Agent Framework for ResearchX.
+
+Reference: docs/system_build_guide.md Section 3.1.2, docs/Implementation_Architecture.md Step 14.3
+
+This is a complex component - create a base framework that all expert agents will use.
+
+Requirements:
+1. Base class/interface with common execution logic
+2. Use LLM Adapter Service for all LLM calls (provider-agnostic with fallback)
+3. Execute domain-specific research independently
+4. Return structured output: JSON (result_data) + Markdown report
+5. Error handling and retries with exponential backoff
+6. Result storage pattern for research_tasks table (result_data JSONB + markdown_report TEXT)
+7. Support for isolated sub-task context execution
+8. Logging for debugging and monitoring
+9. Token usage tracking (automatic via LLM Adapter)
+
+Base Structure:
+- Abstract base class or interface defining executeTask method
+- Common prompt building utilities
+- Response parsing and validation
+- Error handling wrapper
+- Result formatting (JSON + Markdown)
+
+Template Location: backend/src/modules/ai/services/expert-agent.service.ts (current mock implementation)
+
+The framework should be extensible so individual agents can:
+- Override domain-specific prompt templates
+- Customize response structure
+- Add domain-specific validation
+```
+
+**AI Prompt for Expert AI Agents (Market Intelligence, Finance, Engineering):**
+```
+I'm implementing [Agent Name] Expert AI Agent for ResearchX.
+
+Reference: docs/system_build_guide.md Section 3.1.2, docs/Implementation_Architecture.md Step 14.4
+
+This agent should use the Expert AI Agent Framework as base.
+
+Agent: [market_intelligence_ai | finance_ai | engineering_ai]
+
+Requirements:
+1. Extend/implement Expert AI Agent Framework
+2. Use LLM Adapter Service (already integrated in framework)
+3. Receive task context: task_id, task_name, assigned_agent, research_project_id
+4. Fetch research project details from database for full context
+5. Execute domain-specific research using LLM
+6. Return structured output matching schema:
+   - result_data: JSON object with domain-specific fields
+   - markdown_report: Professional Markdown formatted report
+
+Domain-Specific Requirements:
+
+**Market Intelligence AI:**
+- Knowledge Sources: Crunchbase, industry reports, news articles (simulated via LLM knowledge)
+- Output: Competitive analysis, market sizing, SWOT analysis
+- Structured Data: competitors[], market_size, growth_rate, market_gaps[], trends[]
+- Markdown Sections: Executive Summary, Competitive Landscape, Market Size & Growth, Market Opportunities, SWOT Analysis
+
+**Finance AI:**
+- Knowledge Sources: Industry benchmarks, funding databases, financial reports (simulated via LLM knowledge)
+- Output: Startup costs, revenue projections, funding options
+- Structured Data: startup_costs{}, revenue_projections{}, funding_options[], profitability_timeline, break_even_analysis{}
+- Markdown Sections: Startup Costs, Revenue Projections, Funding Options, Break-Even Analysis, Profitability Timeline
+
+**Engineering AI:**
+- Knowledge Sources: Technical documentation, Stack Overflow, GitHub (simulated via LLM knowledge)
+- Output: Tech stack recommendations, development timeline, architecture suggestions
+- Structured Data: tech_stack{}, development_timeline{}, team_requirements{}, technical_risks[], architecture_recommendations{}
+- Markdown Sections: Recommended Tech Stack, Development Timeline, Team Requirements, Architecture Recommendations, Technical Risks
+
+Prompt Engineering:
+1. System prompt: Define agent role, domain expertise, output format requirements
+2. User prompt: Include task context, research project details (title, description, industry, etc.), specific research questions
+3. Use structured JSON output mode (response_format: { type: 'json_object' })
+4. Temperature: 0.3 for consistency
+5. Max tokens: 4000-6000 depending on domain complexity
+
+Error Handling:
+- LLM failures: Retry with exponential backoff (handled by framework)
+- Invalid JSON: Parse error handling, fallback to minimal structure
+- Missing fields: Validation with warnings, use defaults where appropriate
+
+Testing:
+- Test with various task types
+- Verify structured output matches expected schema
+- Ensure Markdown is well-formatted and professional
+- Test error scenarios (LLM failure, invalid response)
+
+Use the current mock implementation as reference for expected output structure.
+```
+
 **AI Prompt for Integration AI:**
 ```
 I'm implementing the Integration AI service.
