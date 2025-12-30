@@ -1,8 +1,50 @@
-import { ProjectManagerAIService } from '../services/project-manager-ai.service';
+// Load .env if not already loaded (for workers)
+import { config } from 'dotenv';
+import { resolve } from 'path';
+if (!process.env.DATABASE_URL) {
+  // Try to load from root .env file
+  config({ path: resolve(__dirname, '../../../../.env') });
+}
 
-// Create service instance (for workers to use)
-// In a real system, these would be injected via DI, but for workers we create instances
-const projectManagerService = new ProjectManagerAIService();
+import { ConfigService } from '@nestjs/config';
+import { ProjectManagerAIService } from '../services/project-manager-ai.service';
+import { LLMAdapterService } from '../llm/services/llm-adapter.service';
+import { OpenAIProvider } from '../llm/providers/openai.provider';
+import { AnthropicProvider } from '../llm/providers/anthropic.provider';
+import { GeminiProvider } from '../llm/providers/gemini.provider';
+import { TokenUsageService } from '../llm/services/token-usage.service';
+import { PrismaService } from '../../../common/prisma/prisma.service';
+
+let projectManagerService: ProjectManagerAIService | null = null;
+
+/**
+ * Initialize Project Manager AI Service with all dependencies
+ * This factory function is used by workers that don't have DI container
+ */
+function getProjectManagerService(): ProjectManagerAIService {
+  if (projectManagerService) {
+    return projectManagerService;
+  }
+
+  const configService = new ConfigService();
+  const prismaService = new PrismaService();
+
+  const tokenUsageService = new TokenUsageService(prismaService);
+  const openaiProvider = new OpenAIProvider(configService);
+  const anthropicProvider = new AnthropicProvider(configService);
+  const geminiProvider = new GeminiProvider(configService);
+
+  const llmAdapterService = new LLMAdapterService(
+    openaiProvider,
+    anthropicProvider,
+    geminiProvider,
+    tokenUsageService,
+  );
+
+  projectManagerService = new ProjectManagerAIService(llmAdapterService);
+
+  return projectManagerService;
+}
 
 /**
  * Client for workers to call Project Manager AI Service
@@ -17,6 +59,7 @@ export async function callProjectManagerAI(idea: {
   task_name: string;
   assigned_agent: string;
 }>> {
-  return await projectManagerService.decomposeIntoTasks(idea);
+  const service = getProjectManagerService();
+  return await service.decomposeIntoTasks(idea);
 }
 
