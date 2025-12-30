@@ -1,7 +1,34 @@
-import { ExpertAgentService } from '../services/expert-agent.service';
+// Load .env if not already loaded (for workers)
+import { config } from 'dotenv';
+import { resolve } from 'path';
+if (!process.env.DATABASE_URL) {
+  // Try to load from root .env file
+  config({ path: resolve(__dirname, '../../../../.env') });
+}
 
-// Create service instance (for workers to use)
-const expertAgentService = new ExpertAgentService();
+import { ExpertAgentService } from '../services/expert-agent.service';
+import { AgentRegistry } from '../agents/agent.registry';
+import { AgentInitializerService } from '../agents/agent-initializer.service';
+
+let expertAgentService: ExpertAgentService | null = null;
+
+/**
+ * Initialize Expert Agent Service with all dependencies
+ * This factory function is used by workers that don't have DI container
+ */
+function getExpertAgentService(): ExpertAgentService {
+  if (expertAgentService) {
+    return expertAgentService;
+  }
+
+  const agentRegistry = new AgentRegistry();
+  const agentInitializer = new AgentInitializerService(agentRegistry);
+  agentInitializer.onModuleInit();
+
+  expertAgentService = new ExpertAgentService(agentRegistry);
+
+  return expertAgentService;
+}
 
 /**
  * Client for workers to call Expert Agent Service
@@ -16,6 +43,7 @@ export async function callExpertAgent(task: {
   result_data: Record<string, any>;
   markdown_report: string;
 }> {
-  return await expertAgentService.executeTask(task);
+  const service = getExpertAgentService();
+  return await service.executeTask(task);
 }
 

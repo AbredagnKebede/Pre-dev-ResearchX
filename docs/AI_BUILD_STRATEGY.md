@@ -532,15 +532,28 @@ The framework should be extensible so individual agents can:
 - Add domain-specific validation
 ```
 
-**AI Prompt for Expert AI Agents (Market Intelligence, Finance, Engineering):**
+**AI Prompt for Expert AI Agents (Template for All Agents):**
 ```
 I'm implementing [Agent Name] Expert AI Agent for ResearchX.
 
 Reference: docs/system_build_guide.md Section 3.1.2, docs/Implementation_Architecture.md Step 14.4
 
+This is a REUSABLE TEMPLATE - replace [Agent Name] and agent-specific details for each agent.
+
 This agent should use the Expert AI Agent Framework as base.
 
-Agent: [market_intelligence_ai | finance_ai | engineering_ai]
+Available Agents (8+ total, MVP starts with 2-3):
+1. market_intelligence_ai (MVP Priority)
+2. finance_ai (MVP Priority)
+3. engineering_ai (MVP Priority)
+4. consumer_psychology_ai
+5. legal_policy_ai
+6. marketing_ai
+7. risk_analysis_ai
+8. osint_ai (Premium+)
+
+For MVP: Implement Market Intelligence, Finance, and Engineering agents first.
+For Phase 2+: Use this same template to implement remaining agents.
 
 Requirements:
 1. Extend/implement Expert AI Agent Framework
@@ -552,25 +565,55 @@ Requirements:
    - result_data: JSON object with domain-specific fields
    - markdown_report: Professional Markdown formatted report
 
-Domain-Specific Requirements:
+Domain-Specific Requirements (Customize for each agent):
 
-**Market Intelligence AI:**
+**Market Intelligence AI (MVP):**
 - Knowledge Sources: Crunchbase, industry reports, news articles (simulated via LLM knowledge)
 - Output: Competitive analysis, market sizing, SWOT analysis
 - Structured Data: competitors[], market_size, growth_rate, market_gaps[], trends[]
 - Markdown Sections: Executive Summary, Competitive Landscape, Market Size & Growth, Market Opportunities, SWOT Analysis
 
-**Finance AI:**
+**Finance AI (MVP):**
 - Knowledge Sources: Industry benchmarks, funding databases, financial reports (simulated via LLM knowledge)
 - Output: Startup costs, revenue projections, funding options
 - Structured Data: startup_costs{}, revenue_projections{}, funding_options[], profitability_timeline, break_even_analysis{}
 - Markdown Sections: Startup Costs, Revenue Projections, Funding Options, Break-Even Analysis, Profitability Timeline
 
-**Engineering AI:**
+**Engineering AI (MVP):**
 - Knowledge Sources: Technical documentation, Stack Overflow, GitHub (simulated via LLM knowledge)
 - Output: Tech stack recommendations, development timeline, architecture suggestions
 - Structured Data: tech_stack{}, development_timeline{}, team_requirements{}, technical_risks[], architecture_recommendations{}
 - Markdown Sections: Recommended Tech Stack, Development Timeline, Team Requirements, Architecture Recommendations, Technical Risks
+
+**Consumer Psychology AI:**
+- Knowledge Sources: Academic papers, consumer research, social sentiment (simulated via LLM knowledge)
+- Output: Target audience profiles, pain points, psychographics
+- Structured Data: target_audience{}, pain_points[], psychographics{}, behavior_patterns[], user_personas[]
+- Markdown Sections: Target Audience Analysis, Pain Points, Psychographics, Behavior Patterns, User Personas
+
+**Legal/Policy AI:**
+- Knowledge Sources: Government databases, legal documents, compliance guides (simulated via LLM knowledge)
+- Output: Regulatory requirements, compliance checklist, risk assessment
+- Structured Data: regulatory_requirements[], compliance_checklist[], legal_risks[], permits_licenses[], data_privacy_requirements[]
+- Markdown Sections: Regulatory Requirements, Compliance Checklist, Legal Risks, Permits & Licenses, Data Privacy Requirements
+
+**Marketing AI:**
+- Knowledge Sources: Marketing case studies, growth hacking resources (simulated via LLM knowledge)
+- Output: Go-to-market strategy, channels, messaging, growth tactics
+- Structured Data: go_to_market_strategy{}, marketing_channels[], messaging_framework{}, growth_tactics[], budget_allocation{}
+- Markdown Sections: Go-to-Market Strategy, Marketing Channels, Messaging Framework, Growth Tactics, Budget Allocation
+
+**Risk Analysis AI:**
+- Knowledge Sources: Industry risk databases, failure case studies (simulated via LLM knowledge)
+- Output: Risk identification, mitigation strategies, probability assessment
+- Structured Data: identified_risks[], risk_probability{}, mitigation_strategies[], contingency_plans[], risk_matrix{}
+- Markdown Sections: Identified Risks, Risk Probability Assessment, Mitigation Strategies, Contingency Plans, Risk Matrix
+
+**OSINT AI (Premium+):**
+- Knowledge Sources: Patent databases, grant databases, job boards, social media (simulated via LLM knowledge)
+- Output: IP analysis, funding opportunities, hiring signals, sentiment analysis
+- Structured Data: ip_analysis{}, funding_opportunities[], hiring_signals{}, sentiment_analysis{}, competitive_intelligence{}
+- Markdown Sections: IP Analysis, Funding Opportunities, Hiring Signals, Sentiment Analysis, Competitive Intelligence
 
 Prompt Engineering:
 1. System prompt: Define agent role, domain expertise, output format requirements
