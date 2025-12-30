@@ -71,8 +71,9 @@ export class LLMAdapterService {
         await this.tokenUsageService.recordUsage({
           provider: response.provider,
           model: response.model,
-          operation: 'embed',
-          promptTokens: response.usage.total_tokens,
+          operation: 'chat',
+          promptTokens: response.usage.prompt_tokens,
+          completionTokens: response.usage.completion_tokens,
           totalTokens: response.usage.total_tokens,
         });
 
@@ -84,9 +85,11 @@ export class LLMAdapterService {
         this.logger.warn(`Provider ${providerName} failed: ${err.message}`);
 
         if (!shouldFailover(err)) {
+          this.logger.debug(`Error from ${providerName} is not failover-able, throwing immediately`);
           throw err;
         }
 
+        this.logger.debug(`Attempting failover to next provider after ${providerName} failure`);
         continue;
       }
     }
@@ -143,9 +146,11 @@ export class LLMAdapterService {
         this.logger.warn(`Provider ${providerName} failed: ${err.message}`);
 
         if (!shouldFailover(err)) {
+          this.logger.debug(`Error from ${providerName} is not failover-able, throwing immediately`);
           throw err;
         }
 
+        this.logger.debug(`Attempting failover to next provider after ${providerName} failure`);
         continue;
       }
     }

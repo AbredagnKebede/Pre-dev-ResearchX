@@ -69,6 +69,10 @@ export class GeminiProvider implements LLMProvider {
       if (params.max_tokens) {
         generationConfig.maxOutputTokens = params.max_tokens;
       }
+      // Handle JSON response format for Gemini
+      if (params.response_format?.type === 'json_object') {
+        generationConfig.responseMimeType = 'application/json';
+      }
 
       const result = await Promise.race([
         genModel.generateContent({
@@ -80,21 +84,96 @@ export class GeminiProvider implements LLMProvider {
         ),
       ]) as any;
 
+      if (!result || !result.response) {
+        throw new LLMProviderError('Invalid response from Gemini API', 'google');
+      }
+
       const response = result.response;
-      const content = response.text() || '';
-      const usageMetadata = response.usageMetadata();
+      
+      // Extract content directly from response structure to avoid potential SDK issues
+      let content = '';
+      try {
+        // Try extracting from candidates first (most reliable)
+        const candidates = response.candidates || [];
+        if (candidates.length > 0 && candidates[0]?.content?.parts) {
+          const parts = candidates[0].content.parts || [];
+          content = parts.map((p: any) => p.text || '').join('');
+        }
+        // Fallback to text() method if candidates extraction fails
+        if (!content && typeof response.text === 'function') {
+          content = response.text() || '';
+        } else if (!content && typeof response.text === 'string') {
+          content = response.text;
+        }
+      } catch (err: any) {
+        this.logger.warn(`Error extracting content: ${err.message}`);
+        // Last resort: try text() method
+        try {
+          if (response.text && typeof response.text === 'function') {
+            content = response.text();
+          }
+        } catch (textErr) {
+          content = '';
+        }
+      }
+      
+      // Safely extract usage metadata - it's a property, not a function
+      let usageMetadata: any = null;
+      try {
+        // Check result.usageMetadata first (might be at top level)
+        if (result.usageMetadata && typeof result.usageMetadata !== 'function') {
+          usageMetadata = result.usageMetadata;
+        }
+        // Then check response.usageMetadata
+        else if (response.usageMetadata && typeof response.usageMetadata !== 'function') {
+          usageMetadata = response.usageMetadata;
+        }
+        // Try accessing via getter if it exists
+        else if (response && 'usageMetadata' in response) {
+          const um = (response as any).usageMetadata;
+          if (um && typeof um !== 'function') {
+            usageMetadata = um;
+          }
+        }
+      } catch (err: any) {
+        this.logger.debug(`Could not extract usage metadata: ${err.message}, using defaults`);
+      }
+
+      // Extract model name safely
+      let modelName = model;
+      try {
+        if (response.model) {
+          modelName = response.model;
+        } else if (result.model) {
+          modelName = result.model;
+        }
+      } catch (err) {
+        // Use default model
+      }
 
       return {
         content,
         usage: {
-          prompt_tokens: usageMetadata?.promptTokenCount || 0,
-          completion_tokens: usageMetadata?.candidatesTokenCount || 0,
-          total_tokens: usageMetadata?.totalTokenCount || 0,
+          prompt_tokens: usageMetadata?.promptTokenCount || usageMetadata?.promptTokens || 0,
+          completion_tokens: usageMetadata?.candidatesTokenCount || usageMetadata?.completionTokens || 0,
+          total_tokens: usageMetadata?.totalTokenCount || usageMetadata?.totalTokens || 0,
         },
-        model: response.model || model,
+        model: modelName,
         provider: 'google',
       };
     } catch (error: any) {
+      // Log detailed error information to help diagnose the issue
+      if (error.message?.includes('usageMetadata')) {
+        this.logger.error(
+          `UsageMetadata error details: ${JSON.stringify({
+            message: error.message,
+            stack: error.stack,
+            errorType: error.constructor?.name,
+            hasResponse: !!error.response,
+            errorKeys: error ? Object.keys(error) : [],
+          })}`,
+        );
+      }
       throw this.handleError(error);
     }
   }

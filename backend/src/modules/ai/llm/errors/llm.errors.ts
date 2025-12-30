@@ -82,6 +82,11 @@ export function isRetryableError(error: Error): boolean {
 
 export function shouldFailover(error: Error): boolean {
   if (error instanceof LLMValidationError) {
+    const statusCode = error.statusCode;
+    if (statusCode === 401 || statusCode === 403) {
+      return true;
+    }
+    // Other validation errors (400, 422, etc.) shouldn't failover
     return false;
   }
   if (error instanceof LLMProviderError && error.statusCode) {

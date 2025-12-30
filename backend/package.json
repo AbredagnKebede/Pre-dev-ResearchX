@@ -4,6 +4,8 @@
   "private": true,
   "scripts": {
     "build": "nest build",
+    "clean": "node -e \"const fs = require('fs'); const path = require('path'); function rmDir(dir) { if (fs.existsSync(dir)) { fs.readdirSync(dir).forEach(f => { const p = path.join(dir, f); const stat = fs.statSync(p); if (stat.isDirectory()) rmDir(p); else fs.unlinkSync(p); }); fs.rmdirSync(dir); } } rmDir('dist'); if (fs.existsSync('tsconfig.tsbuildinfo')) fs.unlinkSync('tsconfig.tsbuildinfo'); if (fs.existsSync('dist/tsconfig.tsbuildinfo')) fs.unlinkSync('dist/tsconfig.tsbuildinfo'); console.log('✓ Cleared build cache');\"",
+    "clean:rebuild": "npm run clean && npm run build",
     "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
     "format:check": "prettier --check \"src/**/*.ts\" \"test/**/*.ts\"",
     "start": "nest start",
