@@ -14,6 +14,8 @@ import { AnthropicProvider } from '../llm/providers/anthropic.provider';
 import { GeminiProvider } from '../llm/providers/gemini.provider';
 import { TokenUsageService } from '../llm/services/token-usage.service';
 import { PrismaService } from '../../../common/prisma/prisma.service';
+import { AgentRegistry } from '../agents/agent.registry';
+import { AgentInitializerService } from '../agents/agent-initializer.service';
 
 let projectManagerService: ProjectManagerAIService | null = null;
 
@@ -41,7 +43,11 @@ function getProjectManagerService(): ProjectManagerAIService {
     tokenUsageService,
   );
 
-  projectManagerService = new ProjectManagerAIService(llmAdapterService);
+  const agentRegistry = new AgentRegistry();
+  const agentInitializer = new AgentInitializerService(agentRegistry);
+  agentInitializer.onModuleInit();
+
+  projectManagerService = new ProjectManagerAIService(llmAdapterService, agentRegistry);
 
   return projectManagerService;
 }

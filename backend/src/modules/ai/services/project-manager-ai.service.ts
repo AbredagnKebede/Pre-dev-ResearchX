@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { LLMAdapterService } from '../llm/services/llm-adapter.service';
 import { ChatMessage } from '../llm/types/llm.types';
+import { AgentRegistry } from '../agents/agent.registry';
 
 interface IdeaInput {
   title: string;
@@ -41,17 +42,6 @@ interface TaskDecompositionResponse {
   execution_order?: string[];
 }
 
-const VALID_AGENTS = [
-  'market_intelligence_ai',
-  'consumer_psychology_ai',
-  'engineering_ai',
-  'legal_policy_ai',
-  'finance_ai',
-  'marketing_ai',
-  'risk_analysis_ai',
-  'osint_ai',
-] as const;
-
 @Injectable()
 export class ProjectManagerAIService {
   private readonly logger = new Logger(ProjectManagerAIService.name);
@@ -61,7 +51,10 @@ export class ProjectManagerAIService {
   private readonly DEFAULT_TEMPERATURE = 0.3;
   private readonly DEFAULT_MAX_TOKENS = 8000;
 
-  constructor(private readonly llmAdapter: LLMAdapterService) {}
+  constructor(
+    private readonly llmAdapter: LLMAdapterService,
+    private readonly agentRegistry: AgentRegistry,
+  ) {}
 
   /**
    * Analyze idea and decompose into specialized research tasks
@@ -118,6 +111,14 @@ export class ProjectManagerAIService {
   }
 
   private buildSystemPrompt(): string {
+    const agents = this.agentRegistry.getAllMetadata();
+    const agentList = agents
+      .map(
+        (agent) =>
+          `- ${agent.id}: ${agent.description} (Capabilities: ${agent.capabilities.join(', ')})`,
+      )
+      .join('\n');
+
     return `You are an expert research project manager specializing in business idea analysis and research task decomposition.
 
 Your role:
@@ -128,14 +129,7 @@ Your role:
 5. Estimate completion times
 
 Available Expert Agents:
-- market_intelligence_ai: Competitive analysis, market sizing, SWOT analysis, industry trends
-- consumer_psychology_ai: Target audience profiles, behavior analysis, psychographics, pain points
-- engineering_ai: Tech stack recommendations, architecture design, development timeline, technical feasibility
-- legal_policy_ai: Regulatory requirements, compliance checklist, legal risk assessment, policy analysis
-- finance_ai: Startup costs, revenue projections, funding options, financial modeling
-- marketing_ai: Go-to-market strategy, marketing channels, messaging, growth tactics
-- risk_analysis_ai: Risk identification, mitigation strategies, probability assessment, failure analysis
-- osint_ai: IP analysis, funding opportunities, hiring signals, sentiment analysis, open-source intelligence
+${agentList}
 
 Task ID Format: ST-001, ST-002, ST-003, etc. (you will provide task names, IDs will be generated sequentially)
 
@@ -261,7 +255,7 @@ Always return valid JSON matching this structure:
           throw new Error('Task missing required fields: task_name, assigned_agent');
         }
 
-        if (!VALID_AGENTS.includes(task.assigned_agent as any)) {
+        if (!this.agentRegistry.validateAgent(task.assigned_agent)) {
           this.logger.warn(
             `Invalid agent "${task.assigned_agent}", mapping to market_intelligence_ai`,
           );
