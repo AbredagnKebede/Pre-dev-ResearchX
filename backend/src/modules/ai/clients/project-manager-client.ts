@@ -44,7 +44,10 @@ function getProjectManagerService(): ProjectManagerAIService {
   );
 
   const agentRegistry = new AgentRegistry();
-  const agentInitializer = new AgentInitializerService(agentRegistry);
+  const agentInitializer = new AgentInitializerService(
+    agentRegistry,
+    llmAdapterService,
+  );
   agentInitializer.onModuleInit();
 
   projectManagerService = new ProjectManagerAIService(llmAdapterService, agentRegistry);
