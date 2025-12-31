@@ -3,6 +3,8 @@ import { AgentRegistry } from './agent.registry';
 import { ExpertAgent, TaskContext, AgentResult } from './agent.interface';
 import { LLMAdapterService } from '../llm/services/llm-adapter.service';
 import { MarketIntelligenceAgent } from './implementations/market-intelligence-agent';
+import { FinanceAgent } from './implementations/finance-agent';
+import { EngineeringAgent } from './implementations/engineering-agent';
 import {
   ALL_AGENT_DEFINITIONS,
 } from './agent.definitions';
@@ -29,16 +31,25 @@ export class AgentInitializerService implements OnModuleInit {
 
     const agents: ExpertAgent[] = [];
 
-    // Initialize Market Intelligence Agent (real implementation)
+    // Initialize real agent implementations
     const marketIntelligenceAgent = new MarketIntelligenceAgent(
       this.llmAdapter,
     );
     agents.push(marketIntelligenceAgent);
 
-    // For other agents, create mock implementations temporarily
-    // TODO: Replace with real implementations as they are developed
+    const financeAgent = new FinanceAgent(this.llmAdapter);
+    agents.push(financeAgent);
+
+    const engineeringAgent = new EngineeringAgent(this.llmAdapter);
+    agents.push(engineeringAgent);
+
+    // For remaining agents, create mock implementations temporarily
+    // TODO: Replace with real implementations in later phases
     const remainingAgentDefs = ALL_AGENT_DEFINITIONS.filter(
-      (def) => def.id !== 'market_intelligence_ai',
+      (def) =>
+        def.id !== 'market_intelligence_ai' &&
+        def.id !== 'finance_ai' &&
+        def.id !== 'engineering_ai',
     );
 
     const mockAgents: ExpertAgent[] = remainingAgentDefs.map((def) => ({
@@ -50,8 +61,9 @@ export class AgentInitializerService implements OnModuleInit {
 
     this.agentRegistry.registerAll(agents);
 
+    const realAgentCount = agents.length - mockAgents.length;
     this.logger.log(
-      `Initialized ${this.agentRegistry.getCount()} expert agents (${agents.length - mockAgents.length} real, ${mockAgents.length} mock)`,
+      `Initialized ${this.agentRegistry.getCount()} expert agents (${realAgentCount} real, ${mockAgents.length} mock)`,
     );
   }
 
