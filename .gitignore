@@ -60,3 +60,6 @@ docs/explanation_only/
 storage/
 
 Feature_Arichtecture/
+
+# Secret Prompts
+integration-ai-prompts.ts
