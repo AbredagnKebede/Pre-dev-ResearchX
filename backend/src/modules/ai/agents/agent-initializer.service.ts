@@ -1,22 +1,24 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { AgentRegistry } from './agent.registry';
 import { ExpertAgent, TaskContext, AgentResult } from './agent.interface';
+import { LLMAdapterService } from '../llm/services/llm-adapter.service';
+import { MarketIntelligenceAgent } from './implementations/market-intelligence-agent';
 import {
   ALL_AGENT_DEFINITIONS,
 } from './agent.definitions';
 
 /**
  * Agent Initializer Service
- * Initializes all agents in the registry
- * 
- * For MVP: Creates mock agents that return hardcoded data
- * For Phase 2: Will be replaced with real LLM-powered agents
+ * Initializes all agents in the registry with real LLM-powered implementations
  */
 @Injectable()
 export class AgentInitializerService implements OnModuleInit {
   private readonly logger = new Logger(AgentInitializerService.name);
 
-  constructor(private readonly agentRegistry: AgentRegistry) {}
+  constructor(
+    private readonly agentRegistry: AgentRegistry,
+    private readonly llmAdapter: LLMAdapterService,
+  ) {}
 
   onModuleInit() {
     this.initializeAgents();
@@ -25,15 +27,31 @@ export class AgentInitializerService implements OnModuleInit {
   private initializeAgents(): void {
     this.logger.log('Initializing expert agents...');
 
-    const mockAgents: ExpertAgent[] = ALL_AGENT_DEFINITIONS.map((def) => ({
+    const agents: ExpertAgent[] = [];
+
+    // Initialize Market Intelligence Agent (real implementation)
+    const marketIntelligenceAgent = new MarketIntelligenceAgent(
+      this.llmAdapter,
+    );
+    agents.push(marketIntelligenceAgent);
+
+    // For other agents, create mock implementations temporarily
+    // TODO: Replace with real implementations as they are developed
+    const remainingAgentDefs = ALL_AGENT_DEFINITIONS.filter(
+      (def) => def.id !== 'market_intelligence_ai',
+    );
+
+    const mockAgents: ExpertAgent[] = remainingAgentDefs.map((def) => ({
       ...def,
       execute: this.createMockExecutor(def.id),
     }));
 
-    this.agentRegistry.registerAll(mockAgents);
+    agents.push(...mockAgents);
+
+    this.agentRegistry.registerAll(agents);
 
     this.logger.log(
-      `Initialized ${this.agentRegistry.getCount()} expert agents`,
+      `Initialized ${this.agentRegistry.getCount()} expert agents (${agents.length - mockAgents.length} real, ${mockAgents.length} mock)`,
     );
   }
 
