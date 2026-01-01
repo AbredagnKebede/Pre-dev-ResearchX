@@ -9,8 +9,8 @@ if (!process.env.DATABASE_URL) {
 import { ConfigService } from '@nestjs/config';
 import { IntegrationAIService } from '../services/integration-ai.service';
 import { LLMAdapterService } from '../llm/services/llm-adapter.service';
-import { OpenAIProvider } from '../llm/providers/openai.provider';
-import { AnthropicProvider } from '../llm/providers/anthropic.provider';
+//import { OpenAIProvider } from '../llm/providers/openai.provider';
+//import { AnthropicProvider } from '../llm/providers/anthropic.provider';
 import { GeminiProvider } from '../llm/providers/gemini.provider';
 import { TokenUsageService } from '../llm/services/token-usage.service';
 import { PrismaService } from '../../../common/prisma/prisma.service';
@@ -30,13 +30,13 @@ function getIntegrationService(): IntegrationAIService {
   const prismaService = new PrismaService();
 
   const tokenUsageService = new TokenUsageService(prismaService);
-  const openaiProvider = new OpenAIProvider(configService);
-  const anthropicProvider = new AnthropicProvider(configService);
+  //const openaiProvider = new OpenAIProvider(configService);
+  //const anthropicProvider = new AnthropicProvider(configService);
   const geminiProvider = new GeminiProvider(configService);
 
   const llmAdapterService = new LLMAdapterService(
-    openaiProvider,
-    anthropicProvider,
+    //openaiProvider,
+    //anthropicProvider,
     geminiProvider,
     tokenUsageService,
   );

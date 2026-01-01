@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { OpenAIProvider } from '../providers/openai.provider';
-import { AnthropicProvider } from '../providers/anthropic.provider';
+//import { OpenAIProvider } from '../providers/openai.provider';
+//import { AnthropicProvider } from '../providers/anthropic.provider';
 import { GeminiProvider } from '../providers/gemini.provider';
 import { LLMProvider } from '../interfaces/llm-provider.interface';
 import {
@@ -23,20 +23,20 @@ import { TokenUsageService } from './token-usage.service';
 export class LLMAdapterService {
   private readonly logger = new Logger(LLMAdapterService.name);
   private providers: Map<LLMProviderName, LLMProvider>;
-  private readonly fallbackChain: LLMProviderName[] = ['openai', 'anthropic', 'google'];
+  //private readonly fallbackChain: LLMProviderName[] = ['openai', 'anthropic', 'google'];
   private readonly maxRetries = 3;
   private readonly baseDelayMs = 1000;
   private readonly maxDelayMs = 10000;
 
   constructor(
-    openaiProvider: OpenAIProvider,
-    anthropicProvider: AnthropicProvider,
+    //openaiProvider: OpenAIProvider,
+    //anthropicProvider: AnthropicProvider,
     geminiProvider: GeminiProvider,
     private tokenUsageService: TokenUsageService,
   ) {
     this.providers = new Map();
-    this.providers.set('openai', openaiProvider);
-    this.providers.set('anthropic', anthropicProvider);
+    //this.providers.set('openai', openaiProvider);
+    //this.providers.set('anthropic', anthropicProvider);
     this.providers.set('google', geminiProvider);
   }
 
@@ -99,8 +99,8 @@ export class LLMAdapterService {
 
   async embed(params: EmbedParams): Promise<EmbedResponse> {
     const primaryProvider = this.getPrimaryProvider();
-    const providersToTry = this.buildProviderChain(primaryProvider, true);
-
+    //const providersToTry = this.buildProviderChain(primaryProvider, true);
+    const providersToTry = this.buildProviderChain(primaryProvider);
     const errors: Array<{ provider: string; error: Error }> = [];
 
     for (const providerName of providersToTry) {
@@ -111,10 +111,11 @@ export class LLMAdapterService {
       }
 
       try {
+        /*
         if (providerName === 'anthropic') {
           this.logger.warn('Anthropic does not support embeddings, skipping');
           continue;
-        }
+        } */
 
         const response = await retryWithBackoff(
           () => provider.embed(params),
@@ -185,18 +186,10 @@ export class LLMAdapterService {
   }
 
   private getPrimaryProvider(): LLMProviderName {
-    return 'openai';
+    return 'google';
   }
 
-  private buildProviderChain(primary: LLMProviderName, forEmbeddings = false): LLMProviderName[] {
-    const chain: LLMProviderName[] = [primary];
-
-    for (const provider of this.fallbackChain) {
-      if (provider !== primary && (!forEmbeddings || provider !== 'anthropic')) {
-        chain.push(provider);
-      }
-    }
-
-    return chain;
+  private buildProviderChain(primary: LLMProviderName): LLMProviderName[] {
+    return [primary];
   }
 }
