@@ -59,6 +59,13 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * Decrement counter and return new value
+   */
+  async decrement(key: string): Promise<number> {
+    return this.client.decr(key);
+  }
+
+  /**
    * Delete key from Redis
    */
   async delete(key: string): Promise<void> {

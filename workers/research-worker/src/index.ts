@@ -11,6 +11,37 @@ import { processSynthesis } from './processors/synthesis.processor';
 
 const connection = createConnection();
 
+// Determine Gemini tier and configure concurrency accordingly
+// Tier-based concurrency prevents rate limit exhaustion
+const geminiTier = process.env.GEMINI_TIER || 'free';
+const geminiRpmLimit = parseInt(process.env.GEMINI_RPM_LIMIT || '0', 10);
+
+// Auto-detect tier from RPM limit if tier not explicitly set
+let detectedTier = geminiTier;
+if (geminiTier === 'free' && geminiRpmLimit > 0) {
+  if (geminiRpmLimit >= 800) detectedTier = 'tier2';
+  else if (geminiRpmLimit >= 240) detectedTier = 'tier1';
+}
+
+// Configure concurrency based on tier
+// Free tier: 1 concurrent task (4 RPM available, 1 call per task)
+// Tier 1: 2 concurrent tasks (240 RPM available)
+// Tier 2: 5+ concurrent tasks (800 RPM available)
+const getConcurrency = (tier: string): { tasks: number; submissions: number; synthesis: number } => {
+  switch (tier) {
+    case 'tier2':
+      return { tasks: 5, submissions: 3, synthesis: 2 };
+    case 'tier1':
+      return { tasks: 2, submissions: 2, synthesis: 1 };
+    case 'free':
+    default:
+      return { tasks: 1, submissions: 1, synthesis: 1 };
+  }
+};
+
+const concurrency = getConcurrency(detectedTier);
+console.log(`[Worker Config] Gemini tier: ${detectedTier}, Concurrency: tasks=${concurrency.tasks}, submissions=${concurrency.submissions}, synthesis=${concurrency.synthesis}`);
+
 // Create queues for enqueueing jobs
 const tasksQueue = new Queue('research-tasks', { connection });
 
@@ -45,7 +76,7 @@ const submissionsWorker = new Worker(
   },
   {
     connection,
-    concurrency: 3,
+    concurrency: concurrency.submissions,
   },
 );
 
@@ -58,7 +89,7 @@ const tasksWorker = new Worker(
   },
   {
     connection,
-    concurrency: 5,
+    concurrency: concurrency.tasks,
   },
 );
 
@@ -71,7 +102,7 @@ const synthesisWorker = new Worker(
   },
   {
     connection,
-    concurrency: 2,
+    concurrency: concurrency.synthesis,
   },
 );
 
