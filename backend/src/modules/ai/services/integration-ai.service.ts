@@ -54,19 +54,21 @@ export class IntegrationAIService {
 
       this.logger.log(`Loaded ${tasksData.length} completed tasks`);
 
-      // Step 2: Perform holistic analysis
-      const holisticAnalysis = await this.performHolisticAnalysis(projectData, tasksData);
+      // Step 2-3: Perform holistic analysis and generate executive summary in parallel
+      // These two calls are independent and can run concurrently to reduce total time
+      this.logger.log('Starting parallel execution: holistic analysis and executive summary');
+      const [holisticAnalysis, executiveSummary] = await Promise.all([
+        this.performHolisticAnalysis(projectData, tasksData),
+        this.generateExecutiveSummary(projectData, tasksData),
+      ]);
 
-      // Step 3: Generate executive summary
-      const executiveSummary = await this.generateExecutiveSummary(projectData, tasksData);
-
-      // Step 4: Calculate benchmark scores
+      // Step 4: Calculate benchmark scores (depends on task data, can run after parallel calls)
       const benchmarkScores = await this.calculateBenchmarkScores(projectData, tasksData);
 
       // Step 5: Store benchmark scores
       await this.storeBenchmarkScores(researchProjectId, benchmarkScores);
 
-      // Step 6: Generate next steps
+      // Step 6: Generate next steps (depends on benchmark scores)
       const nextSteps = await this.generateNextSteps(
         projectData,
         tasksData,

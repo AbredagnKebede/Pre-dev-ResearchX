@@ -18,6 +18,7 @@ import {
 } from '../errors/llm.errors';
 import { retryWithBackoff } from '../utils/retry.util';
 import { TokenUsageService } from './token-usage.service';
+import { RateLimiterService } from './rate-limiter.service';
 
 @Injectable()
 export class LLMAdapterService {
@@ -33,6 +34,7 @@ export class LLMAdapterService {
     //anthropicProvider: AnthropicProvider,
     geminiProvider: GeminiProvider,
     private tokenUsageService: TokenUsageService,
+    private rateLimiter: RateLimiterService,
   ) {
     this.providers = new Map();
     //this.providers.set('openai', openaiProvider);
@@ -54,6 +56,9 @@ export class LLMAdapterService {
       }
 
       try {
+        // Acquire rate limit permission before making request
+        await this.rateLimiter.acquire(providerName);
+        
         const response = await retryWithBackoff(
           () => provider.chat(params),
           {
@@ -83,6 +88,12 @@ export class LLMAdapterService {
         errors.push({ provider: providerName, error: err });
 
         this.logger.warn(`Provider ${providerName} failed: ${err.message}`);
+
+        // If it's a rate limit error, record it for cooldown
+        if (err.name === 'LLMRateLimitError' || err.message.includes('Rate limit exceeded')) {
+          const retryAfter = (err as any).retryAfter;
+          await this.rateLimiter.recordRateLimitError(providerName, retryAfter);
+        }
 
         if (!shouldFailover(err)) {
           this.logger.debug(`Error from ${providerName} is not failover-able, throwing immediately`);
@@ -117,6 +128,9 @@ export class LLMAdapterService {
           continue;
         } */
 
+        // Acquire rate limit permission before making request
+        await this.rateLimiter.acquire(providerName);
+
         const response = await retryWithBackoff(
           () => provider.embed(params),
           {
@@ -145,6 +159,12 @@ export class LLMAdapterService {
         errors.push({ provider: providerName, error: err });
 
         this.logger.warn(`Provider ${providerName} failed: ${err.message}`);
+
+        // If it's a rate limit error, record it for cooldown
+        if (err.name === 'LLMRateLimitError' || err.message.includes('Rate limit exceeded')) {
+          const retryAfter = (err as any).retryAfter;
+          await this.rateLimiter.recordRateLimitError(providerName, retryAfter);
+        }
 
         if (!shouldFailover(err)) {
           this.logger.debug(`Error from ${providerName} is not failover-able, throwing immediately`);

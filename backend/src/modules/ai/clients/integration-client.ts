@@ -13,7 +13,9 @@ import { LLMAdapterService } from '../llm/services/llm-adapter.service';
 //import { AnthropicProvider } from '../llm/providers/anthropic.provider';
 import { GeminiProvider } from '../llm/providers/gemini.provider';
 import { TokenUsageService } from '../llm/services/token-usage.service';
+import { RateLimiterService } from '../llm/services/rate-limiter.service';
 import { PrismaService } from '../../../common/prisma/prisma.service';
+import { RedisService } from '../../../common/redis/redis.service';
 
 let integrationService: IntegrationAIService | null = null;
 
@@ -21,24 +23,30 @@ let integrationService: IntegrationAIService | null = null;
  * Initialize Integration AI Service with all dependencies
  * This factory function is used by workers that don't have DI container
  */
-function getIntegrationService(): IntegrationAIService {
+async function getIntegrationService(): Promise<IntegrationAIService> {
   if (integrationService) {
     return integrationService;
   }
 
   const configService = new ConfigService();
   const prismaService = new PrismaService();
+  const redisService = new RedisService();
+  
+  // Initialize Redis service (onModuleInit equivalent for standalone usage)
+  await redisService.onModuleInit();
 
   const tokenUsageService = new TokenUsageService(prismaService);
   //const openaiProvider = new OpenAIProvider(configService);
   //const anthropicProvider = new AnthropicProvider(configService);
   const geminiProvider = new GeminiProvider(configService);
+  const rateLimiter = new RateLimiterService(redisService, configService);
 
   const llmAdapterService = new LLMAdapterService(
     //openaiProvider,
     //anthropicProvider,
     geminiProvider,
     tokenUsageService,
+    rateLimiter,
   );
 
   integrationService = new IntegrationAIService(prismaService, llmAdapterService);
@@ -51,7 +59,7 @@ function getIntegrationService(): IntegrationAIService {
  * This allows workers to use backend services without code duplication
  */
 export async function callIntegrationAI(researchProjectId: string): Promise<string> {
-  const service = getIntegrationService();
+  const service = await getIntegrationService();
   return await service.synthesizeReport(researchProjectId);
 }
 
