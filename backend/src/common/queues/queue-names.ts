@@ -7,6 +7,8 @@ export const QUEUE_NAMES = {
   RESEARCH_TASKS: 'research-tasks',
   RESEARCH_SYNTHESIS: 'research-synthesis',
   PDF_GENERATION: 'pdf-generation',
+  RESEARCH_REFINEMENTS: 'research-refinements',
+  EMBEDDINGS_GENERATE: 'embeddings-generate',
   NOTIFICATIONS_EMAIL: 'notifications-email',
   RETENTION_CLEANUP: 'retention-cleanup',
 } as const;
