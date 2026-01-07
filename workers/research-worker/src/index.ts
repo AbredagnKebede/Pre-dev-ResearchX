@@ -8,6 +8,7 @@ import { createConnection } from '@workers/shared/redis';
 import { processSubmission } from './processors/submission.processor';
 import { processTask } from './processors/task.processor';
 import { processSynthesis } from './processors/synthesis.processor';
+import { processRefinement } from './processors/refinement.processor';
 
 const connection = createConnection();
 
@@ -106,6 +107,19 @@ const synthesisWorker = new Worker(
   },
 );
 
+// Worker for research-refinements queue
+const refinementsWorker = new Worker(
+  'research-refinements',
+  async (job) => {
+    console.log(`[Refinements Worker] Processing job ${job.id}`);
+    return await processRefinement(job);
+  },
+  {
+    connection,
+    concurrency: 1, // Refinements are less frequent, process one at a time
+  },
+);
+
 // Event handlers for submissions worker
 submissionsWorker.on('completed', (job) => {
   console.log(`[Submissions Worker] Job ${job.id} completed`);
@@ -133,7 +147,17 @@ synthesisWorker.on('failed', (job, err) => {
   console.error(`[Synthesis Worker] Job ${job?.id} failed:`, err);
 });
 
+// Event handlers for refinements worker
+refinementsWorker.on('completed', (job) => {
+  console.log(`[Refinements Worker] Job ${job.id} completed`);
+});
+
+refinementsWorker.on('failed', (job, err) => {
+  console.error(`[Refinements Worker] Job ${job?.id} failed:`, err);
+});
+
 console.log('Research workers started:');
 console.log('  - Submissions worker (research-submissions)');
 console.log('  - Tasks worker (research-tasks)');
 console.log('  - Synthesis worker (research-synthesis)');
+console.log('  - Refinements worker (research-refinements)');
