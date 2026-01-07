@@ -1,7 +1,9 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { ResearchQueue } from '../../common/queues/research.queue';
 import { SubmitResearchDto } from './dto/submit-research.dto';
+import { RefineResearchDto } from './dto/refine-research.dto';
+import { RefinementService } from './services/refinement.service';
 import { v4 as uuidv4 } from 'uuid';
 
 @Injectable()
@@ -9,6 +11,7 @@ export class ResearchService {
   constructor(
     private prisma: PrismaService,
     private researchQueue: ResearchQueue,
+    private refinementService: RefinementService,
   ) {}
 
   /**
@@ -141,6 +144,117 @@ export class ResearchService {
       status: project.status,
       progress,
       current_stage: this.getCurrentStage(project.status, project.researchTasks),
+    };
+  }
+
+  /**
+   * Refine specific sections of a research project
+   */
+  async refineResearch(userId: string, researchId: string, dto: RefineResearchDto) {
+    // 1. Validate research project exists and user has access
+    const project = await this.prisma.researchProject.findFirst({
+      where: {
+        id: researchId,
+        ownerId: userId,
+      },
+      include: {
+        reportVersions: {
+          orderBy: {
+            versionNumber: 'desc',
+          },
+          take: 1,
+        },
+      },
+    });
+
+    if (!project) {
+      throw new NotFoundException('Research project not found');
+    }
+
+    // 2. Get base report version (latest or specified)
+    const baseVersion = dto.base_version_number
+      ? await this.prisma.reportVersion.findFirst({
+          where: {
+            researchProjectId: researchId,
+            versionNumber: dto.base_version_number,
+          },
+        })
+      : project.reportVersions[0];
+
+    if (!baseVersion) {
+      throw new NotFoundException(
+        `Report version ${dto.base_version_number || 'latest'} not found for this research project`,
+      );
+    }
+
+    if (baseVersion.status !== 'ready') {
+      throw new BadRequestException(
+        `Cannot refine from version ${baseVersion.versionNumber} - it is not ready (status: ${baseVersion.status})`,
+      );
+    }
+
+    // 3. Identify affected tasks
+    const affectedTasks = await this.refinementService.identifyAffectedTasks(dto.sections, researchId);
+
+    if (affectedTasks.length === 0) {
+      throw new NotFoundException('No tasks found for the specified sections');
+    }
+
+    // 4. Calculate new version number
+    const newVersionNumber = (baseVersion.versionNumber || project.version) + 1;
+
+    // 5. Create new report version record with parent relationship
+    const newReportVersion = await this.prisma.reportVersion.create({
+      data: {
+        researchProjectId: researchId,
+        versionNumber: newVersionNumber,
+        parentReportVersionId: baseVersion.id,
+        status: 'generating',
+        createdBy: userId,
+        notes: dto.instructions,
+      },
+    });
+
+    // 6. Update research project status to 'refining'
+    await this.prisma.researchProject.update({
+      where: { id: researchId },
+      data: {
+        status: 'refining',
+        version: newVersionNumber,
+      },
+    });
+
+    // 7. Enqueue refinement job
+    const jobId = uuidv4();
+    await this.researchQueue.refinementsQueue.add(
+      'process-refinement',
+      {
+        job_id: jobId,
+        research_project_id: researchId,
+        report_version_id: newReportVersion.id,
+        base_report_version_id: baseVersion.id,
+        sections: dto.sections,
+        instructions: dto.instructions,
+        affected_tasks: affectedTasks.map((t) => ({
+          task_id: t.taskId,
+          task_name: t.taskName,
+          assigned_agent: t.assignedAgent,
+          original_task_id: t.originalTaskId,
+        })),
+      },
+      {
+        jobId: `refinement-${researchId}-v${newVersionNumber}`,
+      },
+    );
+
+    // 8. Return response
+    return {
+      refinement_id: jobId,
+      research_project_id: researchId,
+      status: 'queued' as const,
+      new_version_number: newVersionNumber,
+      affected_sections: affectedTasks.map((t) => t.taskName),
+      estimated_completion_seconds: affectedTasks.length * 60, // Rough estimate: 1 minute per section
     };
   }
 
