@@ -10,6 +10,7 @@ export class ResearchQueue implements OnModuleInit, OnModuleDestroy {
   public tasksQueue: Queue;
   public synthesisQueue: Queue;
   public pdfQueue: Queue;
+  public refinementsQueue: Queue;
 
   constructor() {
     // Create Redis connection - use REDIS_URL if available, otherwise construct from host/port
@@ -66,6 +67,14 @@ export class ResearchQueue implements OnModuleInit, OnModuleDestroy {
         },
       },
     });
+
+    this.refinementsQueue = new Queue(QUEUE_NAMES.RESEARCH_REFINEMENTS, {
+      connection: this.connection,
+      defaultJobOptions: {
+        ...defaultJobOptions,
+        attempts: 2, // Override for expensive LLM calls
+      },
+    });
   }
 
   async onModuleInit() {
@@ -80,6 +89,7 @@ export class ResearchQueue implements OnModuleInit, OnModuleDestroy {
       this.tasksQueue.close(),
       this.synthesisQueue.close(),
       this.pdfQueue.close(),
+      this.refinementsQueue.close(),
     ]);
     await this.connection.quit();
   }

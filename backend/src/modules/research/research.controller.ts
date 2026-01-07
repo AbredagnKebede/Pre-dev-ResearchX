@@ -11,6 +11,8 @@ import {
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
 import { ResearchService } from './research.service';
 import { SubmitResearchDto } from './dto/submit-research.dto';
+import { RefineResearchDto } from './dto/refine-research.dto';
+import { RefineResearchResponseDto } from './dto/refine-research-response.dto';
 import { ResearchProjectResponseDto, ResearchStatusResponseDto, ResearchListResponseDto } from './dto/research-response.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
@@ -136,6 +138,22 @@ export class ResearchController {
       expires_in: 86400,
       file_name: latestVersion.mrpPdfAttachment.fileName,
     };
+  }
+
+  @Post(':id/refine')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({ summary: 'Refine specific sections of a research report' })
+  @ApiResponse({
+    status: 202,
+    description: 'Refinement request queued successfully',
+    type: RefineResearchResponseDto,
+  })
+  async refineResearch(
+    @CurrentUser('sub') userId: string,
+    @Param('id') researchId: string,
+    @Body() dto: RefineResearchDto,
+  ): Promise<RefineResearchResponseDto> {
+    return this.researchService.refineResearch(userId, researchId, dto);
   }
 }
 
