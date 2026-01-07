@@ -37,6 +37,115 @@ export class IntegrationAIService {
   ) {}
 
   /**
+   * Synthesize report with partial updates (for refinement flow)
+   * Combines updated tasks with cached tasks and generates a new report
+   * @param researchProjectId Research project ID
+   * @param updatedTasks New/updated task data
+   * @param cachedTasks Cached task data from previous version
+   * @returns Synthesized markdown report
+   */
+  async synthesizeReportPartial(
+    researchProjectId: string,
+    updatedTasks: TaskData[],
+    cachedTasks: TaskData[],
+  ): Promise<string> {
+    this.logger.log(`Starting partial synthesis for research project: ${researchProjectId}`);
+
+    try {
+      // Step 1: Load research project data
+      const project = await this.prisma.researchProject.findUnique({
+        where: { id: researchProjectId },
+        select: {
+          id: true,
+          title: true,
+          description: true,
+          industry: true,
+          targetLocations: true,
+          constraints: true,
+          budgetRange: true,
+          timelineGoal: true,
+        },
+      });
+
+      if (!project) {
+        throw new Error(`Research project not found: ${researchProjectId}`);
+      }
+
+      const projectData: ResearchProjectData = {
+        id: project.id,
+        title: project.title,
+        description: project.description,
+        industry: project.industry,
+        targetLocations: project.targetLocations,
+        constraints: project.constraints,
+        budgetRange: project.budgetRange,
+        timelineGoal: project.timelineGoal,
+      };
+
+      // Step 2: Combine updated and cached tasks
+      // Updated tasks take precedence (they're the refined versions)
+      const taskMap = new Map<string, TaskData>();
+
+      // First, add cached tasks
+      for (const task of cachedTasks) {
+        taskMap.set(task.taskName, task);
+      }
+
+      // Then, overwrite with updated tasks
+      for (const task of updatedTasks) {
+        taskMap.set(task.taskName, task);
+      }
+
+      const allTasksData = Array.from(taskMap.values()).sort((a, b) => {
+        // Sort by taskId to maintain consistent order
+        const aNum = parseInt(a.taskId.replace('ST-', '')) || 0;
+        const bNum = parseInt(b.taskId.replace('ST-', '')) || 0;
+        return aNum - bNum;
+      });
+
+      if (allTasksData.length === 0) {
+        throw new Error('No tasks available for synthesis');
+      }
+
+      this.logger.log(`Combined ${allTasksData.length} tasks (${updatedTasks.length} updated, ${cachedTasks.length} cached)`);
+
+      // Step 3: Perform synthesis (recalculate everything since sections changed)
+      // This ensures executive summary and benchmark scores reflect the updated content
+      const [holisticAnalysis, executiveSummary] = await Promise.all([
+        this.performHolisticAnalysis(projectData, allTasksData),
+        this.generateExecutiveSummary(projectData, allTasksData),
+      ]);
+
+      // Step 4: Calculate benchmark scores
+      const benchmarkScores = await this.calculateBenchmarkScores(projectData, allTasksData);
+
+      // Step 5: Store benchmark scores
+      await this.storeBenchmarkScores(researchProjectId, benchmarkScores);
+
+      // Step 6: Generate next steps
+      const nextSteps = await this.generateNextSteps(projectData, allTasksData, benchmarkScores);
+
+      // Step 7: Assemble final report
+      const finalReport = this.assembleFinalReport(projectData, allTasksData, {
+        holisticAnalysis,
+        executiveSummary,
+        nextSteps,
+        benchmarkScores,
+      });
+
+      this.logger.log(`Successfully completed partial synthesis for project: ${researchProjectId}`);
+
+      return finalReport;
+    } catch (error) {
+      this.logger.error(
+        `Failed to synthesize report partially: ${error instanceof Error ? error.message : String(error)}`,
+        error instanceof Error ? error.stack : undefined,
+      );
+      throw error;
+    }
+  }
+
+  /**
    * Synthesize all task outputs into a complete Master Research Report
    * @param researchProjectId Research project ID
    * @returns Synthesized markdown report

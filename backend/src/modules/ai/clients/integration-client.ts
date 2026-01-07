@@ -63,3 +63,30 @@ export async function callIntegrationAI(researchProjectId: string): Promise<stri
   return await service.synthesizeReport(researchProjectId);
 }
 
+/**
+ * Client for workers to call Integration AI Service with partial updates
+ * Used in refinement flow to combine updated tasks with cached tasks
+ */
+export async function callIntegrationAIPartial(
+  researchProjectId: string,
+  updatedTasks: Array<{
+    id: string;
+    taskId: string;
+    taskName: string;
+    assignedAgent: string;
+    resultData: any;
+    markdownReport: string;
+  }>,
+  cachedTasks: Array<{
+    id: string;
+    taskId: string;
+    taskName: string;
+    assignedAgent: string;
+    resultData: any;
+    markdownReport: string;
+  }>,
+): Promise<string> {
+  const service = await getIntegrationService();
+  return await service.synthesizeReportPartial(researchProjectId, updatedTasks, cachedTasks);
+}
+
