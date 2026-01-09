@@ -1,4 +1,5 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { Pinecone } from '@pinecone-database/pinecone';
 
 @Injectable()
@@ -7,10 +8,11 @@ export class PineconeService implements OnModuleInit {
   private client: Pinecone | null = null;
   private indexName: string = 'researchx-mrp-embeddings';
 
+  constructor(private readonly configService: ConfigService) {}
+
   async onModuleInit() {
-    const apiKey = process.env.PINECONE_API_KEY;
-    const environment = process.env.PINECONE_ENVIRONMENT;
-    this.indexName = process.env.PINECONE_INDEX_NAME || 'researchx-mrp-embeddings';
+    const apiKey = this.configService.get<string>('PINECONE_API_KEY');
+    this.indexName = this.configService.get<string>('PINECONE_INDEX_NAME') || 'researchx-mrp-embeddings';
 
     if (!apiKey) {
       this.logger.warn('PINECONE_API_KEY not set - Pinecone service will not be available');
@@ -19,15 +21,23 @@ export class PineconeService implements OnModuleInit {
 
     try {
       this.client = new Pinecone({
-        apiKey,
-        ...(environment && { environment }),
+        apiKey: apiKey.trim(),
       });
 
-      // Verify connection by listing indexes
       const indexes = await this.client.listIndexes();
-      this.logger.log(`Pinecone initialized. Available indexes: ${indexes.indexes?.map(i => i.name).join(', ') || 'none'}`);
+      const indexNames = indexes.indexes?.map(i => i.name).join(', ') || 'none';
+      this.logger.log(`Pinecone initialized. Available indexes: ${indexNames}`);
+
+      const indexExists = indexes.indexes?.some(i => i.name === this.indexName);
+      if (!indexExists && indexNames !== 'none') {
+        this.logger.warn(
+          `Index "${this.indexName}" not found. Available indexes: ${indexNames}. Please create the index or update PINECONE_INDEX_NAME.`,
+        );
+      }
     } catch (error) {
-      this.logger.error(`Failed to initialize Pinecone: ${error instanceof Error ? error.message : String(error)}`);
+      this.logger.error(
+        `Failed to initialize Pinecone: ${error instanceof Error ? error.message : String(error)}`,
+      );
       this.client = null;
     }
   }
