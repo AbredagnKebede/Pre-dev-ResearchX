@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { ResearchQueue } from '../../common/queues/research.queue';
 import { SubmitResearchDto } from './dto/submit-research.dto';
@@ -334,6 +334,139 @@ export class ResearchService {
         completed_at: section.completedAt,
       })),
       total_available: availableSections.length,
+    };
+  }
+
+  /**
+   * Check if user has access to a research project via RBAC
+   * 
+   * User has access if:
+   * - They are the project owner, OR
+   * - They are an active team member with any role (owner, editor, viewer, commenter)
+   * 
+   * @param researchProjectId - The research project ID
+   * @param userId - The user ID to check access for
+   * @returns The research project if found and user has access
+   * @throws NotFoundException if project doesn't exist
+   * @throws ForbiddenException if user doesn't have access
+   */
+  private async checkProjectAccess(researchProjectId: string, userId: string) {
+    const project = await this.prisma.researchProject.findUnique({
+      where: { id: researchProjectId },
+      include: {
+        teamMembers: {
+          where: {
+            userId,
+            status: 'active',
+          },
+        },
+      },
+    });
+
+    if (!project) {
+      throw new NotFoundException('Research project not found');
+    }
+
+    // Check if user is owner
+    const isOwner = project.ownerId === userId;
+    
+    // Check if user is an active team member
+    const isTeamMember = project.teamMembers.length > 0;
+
+    if (!isOwner && !isTeamMember) {
+      throw new ForbiddenException('You do not have access to this research project');
+    }
+
+    return project;
+  }
+
+  /**
+   * Get version history for a research project
+   * 
+   * Returns paginated list of all report versions ordered by version number (newest first).
+   * User must have at least 'viewer' role (checked via RBAC).
+   * 
+   * @param researchProjectId - The research project ID
+   * @param userId - The user ID requesting the history
+   * @param page - Page number (1-indexed, default: 1)
+   * @param limit - Items per page (default: 20, max: 100)
+   * @returns Paginated version history
+   */
+  async getVersionHistory(
+    researchProjectId: string,
+    userId: string,
+    page: number = 1,
+    limit: number = 20,
+  ) {
+    // Validate pagination parameters
+    if (page < 1 || !Number.isInteger(page)) {
+      throw new BadRequestException('Page must be a positive integer');
+    }
+
+    if (limit < 1 || limit > 100 || !Number.isInteger(limit)) {
+      throw new BadRequestException('Limit must be an integer between 1 and 100');
+    }
+
+    // Check user has access to project (throws NotFoundException or ForbiddenException if not)
+    await this.checkProjectAccess(researchProjectId, userId);
+
+    // Calculate pagination
+    const skip = (page - 1) * limit;
+
+    // Fetch versions and total count in parallel for efficiency
+    const [versions, totalCount] = await Promise.all([
+      this.prisma.reportVersion.findMany({
+        where: {
+          researchProjectId,
+        },
+        orderBy: {
+          versionNumber: 'desc',
+        },
+        skip,
+        take: limit,
+        select: {
+          id: true,
+          versionNumber: true,
+          status: true,
+          createdAt: true,
+          createdBy: true,
+          parentReportVersionId: true,
+          notes: true,
+          pageCount: true,
+          fileSizeBytes: true,
+        },
+      }),
+      this.prisma.reportVersion.count({
+        where: {
+          researchProjectId,
+        },
+      }),
+    ]);
+
+    // Calculate pagination metadata
+    const totalPages = Math.ceil(totalCount / limit);
+
+    // Map to response DTO format
+    const data = versions.map((version) => ({
+      version_id: version.id,
+      version_number: version.versionNumber,
+      status: version.status,
+      created_at: version.createdAt,
+      created_by: version.createdBy,
+      parent_report_version_id: version.parentReportVersionId,
+      notes: version.notes,
+      page_count: version.pageCount,
+      file_size_bytes: version.fileSizeBytes ? Number(version.fileSizeBytes) : null,
+    }));
+
+    return {
+      data,
+      pagination: {
+        page,
+        limit,
+        total_count: totalCount,
+        total_pages: totalPages,
+      },
     };
   }
 
