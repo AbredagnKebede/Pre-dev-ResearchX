@@ -7,6 +7,7 @@ import {
   TaskData,
   HolisticAnalysisResult,
   BenchmarkScoresResponse,
+  BenchmarkScoreReasoning,
   SynthesisResults,
 } from './types/integration-ai.types';
 import {
@@ -30,6 +31,7 @@ export class IntegrationAIService {
   private readonly BENCHMARK_MAX_TOKENS = 4000;
   private readonly MAX_JSON_PARSE_RETRIES = 3;
   private readonly JSON_REPAIR_BASE_DELAY_MS = 1000;
+  private readonly NEXT_STEPS_TIMEOUT_MS = 60000; // 60 seconds for next steps generation
 
   constructor(
     private readonly prisma: PrismaService,
@@ -372,6 +374,7 @@ export class IntegrationAIService {
         temperature: this.DEFAULT_TEMPERATURE,
         max_tokens: this.DEFAULT_MAX_TOKENS,
         response_format: { type: 'text' },
+        timeout: this.NEXT_STEPS_TIMEOUT_MS, // Increased timeout for next steps generation
       });
 
       return response.content.trim();
@@ -385,7 +388,7 @@ export class IntegrationAIService {
 
   /**
    * Calculate benchmark scores with detailed reasoning
-   * Includes retry logic for malformed JSON responses
+   * Includes retry logic for malformed JSON responses and rate limit handling
    */
   private async calculateBenchmarkScores(
     projectData: ResearchProjectData,
@@ -435,6 +438,19 @@ export class IntegrationAIService {
           }
         }
       } catch (error) {
+        // Check if this is a rate limit or provider failure
+        const errorMessage = error instanceof Error ? error.message : String(error);
+        const isRateLimitError = errorMessage.includes('Rate limit') || errorMessage.includes('rate_limit');
+        const isProviderError = errorMessage.includes('All LLM providers failed');
+
+        if (isRateLimitError || isProviderError) {
+          // For rate limits or provider failures, use fallback immediately
+          this.logger.warn(
+            `LLM provider failure (${errorMessage}), using fallback benchmark scores`,
+          );
+          return this.getFallbackBenchmarkScores();
+        }
+
         if (error instanceof Error && error.message.includes('Invalid benchmark scores response')) {
           // This is a parse error, will be handled by retry logic above
           lastError = error;
@@ -445,11 +461,11 @@ export class IntegrationAIService {
           }
         }
         
-        // For non-parse errors, throw immediately
+        // For other non-parse errors, throw immediately
         this.logger.error(
-          `Benchmark score calculation failed: ${error instanceof Error ? error.message : String(error)}`,
+          `Benchmark score calculation failed: ${errorMessage}`,
         );
-        throw new Error(`Failed to calculate benchmark scores: ${error instanceof Error ? error.message : String(error)}`);
+        throw new Error(`Failed to calculate benchmark scores: ${errorMessage}`);
       }
     }
 
@@ -581,6 +597,7 @@ export class IntegrationAIService {
 
   /**
    * Format benchmark scores summary
+   * Handles malformed data gracefully with defensive checks
    */
   private formatBenchmarkScoresSummary(scores: BenchmarkScoresResponse): string {
     const summary = `## Benchmark Scores\n\n`;
@@ -594,10 +611,21 @@ export class IntegrationAIService {
 
 ### Detailed Analysis
 
-${Object.entries(scores.reasoning)
-  .map(
-    ([key, value]) => `#### ${this.formatDimensionName(key)}\n\n**Score: ${value.score}/10**\n\n**Key Factors:**\n${value.factors.map((f) => `- ${f}`).join('\n')}\n\n**Supporting Evidence:**\n${value.evidence.map((e) => `- ${e}`).join('\n')}\n\n${value.concerns.length > 0 ? `**Concerns:**\n${value.concerns.map((c) => `- ${c}`).join('\n')}\n\n` : ''}`,
-  )
+${Object.entries(scores.reasoning || {})
+  .map(([key, value]) => {
+    // Defensive checks for malformed data after JSON repair
+    if (!value || typeof value !== 'object') {
+      this.logger.warn(`Invalid reasoning structure for ${key}, using fallback`);
+      return `#### ${this.formatDimensionName(key)}\n\n**Score: N/A**\n\n*Reasoning data unavailable*\n\n`;
+    }
+
+    const score = typeof value.score === 'number' ? value.score : 'N/A';
+    const factors = Array.isArray(value.factors) ? value.factors : [];
+    const evidence = Array.isArray(value.evidence) ? value.evidence : [];
+    const concerns = Array.isArray(value.concerns) ? value.concerns : [];
+
+    return `#### ${this.formatDimensionName(key)}\n\n**Score: ${score}/10**\n\n**Key Factors:**\n${factors.length > 0 ? factors.map((f) => `- ${f}`).join('\n') : '*No factors available*'}\n\n**Supporting Evidence:**\n${evidence.length > 0 ? evidence.map((e) => `- ${e}`).join('\n') : '*No evidence available*'}\n\n${concerns.length > 0 ? `**Concerns:**\n${concerns.map((c) => `- ${c}`).join('\n')}\n\n` : ''}`;
+  })
   .join('\n')}
 `;
 
@@ -669,7 +697,9 @@ ${Object.entries(scores.reasoning)
         throw new Error('Invalid benchmark scores response structure');
       }
 
-      return parsed;
+      // Validate structure integrity after parsing
+      const validated = this.validateAndNormalizeBenchmarkScores(parsed);
+      return validated;
     } catch (error) {
       // Log detailed error information for debugging
       const errorMessage = error instanceof Error ? error.message : String(error);
@@ -698,6 +728,90 @@ ${Object.entries(scores.reasoning)
         throw new Error(`Invalid benchmark score: ${score}. Must be between 1 and 10.`);
       }
     }
+  }
+
+  /**
+   * Validate and normalize benchmark scores structure
+   * Ensures all required fields exist and are properly typed after JSON repair
+   */
+  private validateAndNormalizeBenchmarkScores(
+    scores: Partial<BenchmarkScoresResponse>,
+  ): BenchmarkScoresResponse {
+    const requiredDimensions = [
+      'market_viability',
+      'implementation_difficulty',
+      'competitive_advantage',
+      'financial_feasibility',
+      'overall_success_probability',
+    ];
+
+    // Ensure scores object exists
+    const normalizedScores: BenchmarkScoresResponse['scores'] = {
+      market_viability: 5,
+      implementation_difficulty: 5,
+      competitive_advantage: 5,
+      financial_feasibility: 5,
+      overall_success_probability: 5,
+    };
+
+    // Normalize scores
+    if (scores.scores) {
+      for (const dimension of requiredDimensions) {
+        const score = scores.scores[dimension as keyof typeof scores.scores];
+        if (typeof score === 'number' && score >= 1 && score <= 10) {
+          normalizedScores[dimension as keyof typeof normalizedScores] = score;
+        }
+      }
+    }
+
+    // Normalize reasoning
+    const normalizedReasoning: BenchmarkScoresResponse['reasoning'] = {
+      market_viability: this.normalizeReasoningEntry(scores.reasoning?.market_viability),
+      implementation_difficulty: this.normalizeReasoningEntry(
+        scores.reasoning?.implementation_difficulty,
+      ),
+      competitive_advantage: this.normalizeReasoningEntry(scores.reasoning?.competitive_advantage),
+      financial_feasibility: this.normalizeReasoningEntry(scores.reasoning?.financial_feasibility),
+      overall_success_probability: this.normalizeReasoningEntry(
+        scores.reasoning?.overall_success_probability,
+      ),
+    };
+
+    return {
+      scores: normalizedScores,
+      reasoning: normalizedReasoning,
+    };
+  }
+
+  /**
+   * Normalize a single reasoning entry, ensuring all required fields exist
+   */
+  private normalizeReasoningEntry(
+    entry: any,
+  ): BenchmarkScoreReasoning {
+    if (!entry || typeof entry !== 'object') {
+      return {
+        score: 5,
+        factors: ['Reasoning data unavailable'],
+        evidence: ['Data structure was incomplete'],
+        concerns: ['Unable to parse complete reasoning'],
+      };
+    }
+
+    return {
+      score: typeof entry.score === 'number' && entry.score >= 1 && entry.score <= 10
+        ? entry.score
+        : 5,
+      factors: Array.isArray(entry.factors)
+        ? entry.factors.filter((f: any) => typeof f === 'string')
+        : [],
+      evidence: Array.isArray(entry.evidence)
+        ? entry.evidence.filter((e: any) => typeof e === 'string')
+        : [],
+      concerns: Array.isArray(entry.concerns)
+        ? entry.concerns.filter((c: any) => typeof c === 'string')
+        : [],
+    };
   }
 
   private cleanJsonResponse(content: string): string {
