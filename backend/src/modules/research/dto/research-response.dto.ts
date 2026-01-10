@@ -58,3 +58,54 @@ export class AvailableSectionsResponseDto {
   total_available!: number;
 }
 
+export class VersionHistoryItemDto {
+  @ApiProperty({ description: 'Version ID (UUID)' })
+  version_id!: string;
+
+  @ApiProperty({ description: 'Version number' })
+  version_number!: number;
+
+  @ApiProperty({ description: 'Version status', enum: ['generating', 'ready', 'failed'] })
+  status!: string;
+
+  @ApiProperty({ description: 'Creation timestamp' })
+  created_at!: Date;
+
+  @ApiProperty({ description: 'User ID who created this version', required: false, nullable: true })
+  created_by!: string | null;
+
+  @ApiProperty({ description: 'Parent version ID (null for root version)', required: false, nullable: true })
+  parent_report_version_id!: string | null;
+
+  @ApiProperty({ description: 'Version notes/description', required: false, nullable: true })
+  notes!: string | null;
+
+  @ApiProperty({ description: 'Number of pages in the report', required: false, nullable: true })
+  page_count!: number | null;
+
+  @ApiProperty({ description: 'File size in bytes', required: false, nullable: true })
+  file_size_bytes!: bigint | number | null;
+}
+
+export class PaginationMetaDto {
+  @ApiProperty({ description: 'Current page number' })
+  page!: number;
+
+  @ApiProperty({ description: 'Number of items per page' })
+  limit!: number;
+
+  @ApiProperty({ description: 'Total number of items' })
+  total_count!: number;
+
+  @ApiProperty({ description: 'Total number of pages' })
+  total_pages!: number;
+}
+
+export class VersionHistoryResponseDto {
+  @ApiProperty({ type: [VersionHistoryItemDto], description: 'List of report versions' })
+  data!: VersionHistoryItemDto[];
+
+  @ApiProperty({ type: PaginationMetaDto, description: 'Pagination metadata' })
+  pagination!: PaginationMetaDto;
+}
+
