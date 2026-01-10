@@ -28,6 +28,60 @@ export class RefinementService {
   ) {}
 
   /**
+   * Get all available completed sections/tasks that can be refined
+   * @param researchProjectId Research project ID
+   * @returns List of available sections with their details
+   */
+  async getAvailableSections(researchProjectId: string): Promise<Array<{
+    taskName: string;
+    taskId: string;
+    assignedAgent: string;
+    completedAt: Date | null;
+  }>> {
+    this.logger.log(`Retrieving available sections for research project: ${researchProjectId}`);
+
+    const tasks = await this.prisma.researchTask.findMany({
+      where: {
+        researchProjectId,
+        status: 'completed',
+      },
+      select: {
+        id: true,
+        taskId: true,
+        taskName: true,
+        assignedAgent: true,
+        completedAt: true,
+      },
+      orderBy: {
+        createdAt: 'desc',
+      },
+    });
+
+    // Deduplicate by taskName, keeping the most recent
+    const taskMap = new Map<string, {
+      taskName: string;
+      taskId: string;
+      assignedAgent: string;
+      completedAt: Date | null;
+    }>();
+
+    for (const task of tasks) {
+      if (!taskMap.has(task.taskName) || (task.completedAt && (!taskMap.get(task.taskName)?.completedAt || task.completedAt > taskMap.get(task.taskName)!.completedAt!))) {
+        taskMap.set(task.taskName, {
+          taskName: task.taskName,
+          taskId: task.taskId,
+          assignedAgent: task.assignedAgent,
+          completedAt: task.completedAt,
+        });
+      }
+    }
+
+    const availableSections = Array.from(taskMap.values());
+    this.logger.log(`Found ${availableSections.length} available sections for refinement`);
+    return availableSections;
+  }
+
+  /**
    * Identify affected agents/tasks for the requested sections
    * @param sections Section names to refine
    * @param researchProjectId Research project ID
@@ -58,8 +112,14 @@ export class RefinementService {
     });
 
     if (tasks.length === 0) {
+      // Get available sections to provide helpful error message
+      const availableSections = await this.getAvailableSections(researchProjectId);
+      const availableSectionNames = availableSections.map(s => s.taskName);
+      
       throw new NotFoundException(
-        `No completed tasks found for sections: ${sections.join(', ')}. Please ensure the sections exist and are completed.`,
+        `No completed tasks found for sections: ${sections.join(', ')}. ` +
+        `Available sections for refinement: ${availableSectionNames.length > 0 ? availableSectionNames.join(', ') : 'None'}. ` +
+        `Please ensure the section names match exactly and are completed.`,
       );
     }
 
@@ -68,8 +128,16 @@ export class RefinementService {
     const missingSections = sections.filter(s => !foundSections.has(s));
 
     if (missingSections.length > 0) {
+      // Get available sections to provide helpful error message
+      const availableSections = await this.getAvailableSections(researchProjectId);
+      const availableSectionNames = availableSections.map(s => s.taskName);
+      
       this.logger.warn(`Some sections not found: ${missingSections.join(', ')}`);
-      // Continue with found sections - user might have typos, but we'll refine what we can
+      throw new NotFoundException(
+        `Sections not found: ${missingSections.join(', ')}. ` +
+        `Available sections for refinement: ${availableSectionNames.length > 0 ? availableSectionNames.join(', ') : 'None'}. ` +
+        `Please ensure the section names match exactly.`,
+      );
     }
 
     const affectedTasks: AffectedTask[] = tasks.map(task => ({
