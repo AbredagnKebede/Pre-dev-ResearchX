@@ -1,9 +1,10 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { ResearchQueue } from '../../common/queues/research.queue';
 import { SubmitResearchDto } from './dto/submit-research.dto';
 import { RefineResearchDto } from './dto/refine-research.dto';
 import { RefinementService } from './services/refinement.service';
+import { PrismaClientKnownRequestError } from '@prisma/client/runtime/library';
 import { v4 as uuidv4 } from 'uuid';
 
 @Injectable()
@@ -149,6 +150,9 @@ export class ResearchService {
 
   /**
    * Refine specific sections of a research project
+   * 
+   * Uses a transaction to prevent race conditions when creating new report versions.
+   * Ensures atomic version number calculation and creation.
    */
   async refineResearch(userId: string, researchId: string, dto: RefineResearchDto) {
     // 1. Validate research project exists and user has access
@@ -157,82 +161,126 @@ export class ResearchService {
         id: researchId,
         ownerId: userId,
       },
-      include: {
-        reportVersions: {
-          orderBy: {
-            versionNumber: 'desc',
-          },
-          take: 1,
-        },
-      },
     });
 
     if (!project) {
       throw new NotFoundException('Research project not found');
     }
 
-    // 2. Get base report version (latest or specified)
-    const baseVersion = dto.base_version_number
-      ? await this.prisma.reportVersion.findFirst({
-          where: {
-            researchProjectId: researchId,
-            versionNumber: dto.base_version_number,
-          },
-        })
-      : project.reportVersions[0];
-
-    if (!baseVersion) {
-      throw new NotFoundException(
-        `Report version ${dto.base_version_number || 'latest'} not found for this research project`,
-      );
-    }
-
-    if (baseVersion.status !== 'ready') {
-      throw new BadRequestException(
-        `Cannot refine from version ${baseVersion.versionNumber} - it is not ready (status: ${baseVersion.status})`,
-      );
-    }
-
-    // 3. Identify affected tasks
+    // 2. Identify affected tasks (before transaction to fail fast if invalid)
     const affectedTasks = await this.refinementService.identifyAffectedTasks(dto.sections, researchId);
 
     if (affectedTasks.length === 0) {
       throw new NotFoundException('No tasks found for the specified sections');
     }
 
-    // 4. Calculate new version number
-    const newVersionNumber = (baseVersion.versionNumber || project.version) + 1;
+    // 3. Use transaction to atomically calculate and create new version
+    // This prevents race conditions when multiple refine requests come in simultaneously
+    let result;
+    try {
+      result = await this.prisma.$transaction(async (tx) => {
+        // Get base report version (latest or specified) within transaction
+        const baseVersion = dto.base_version_number
+          ? await tx.reportVersion.findFirst({
+              where: {
+                researchProjectId: researchId,
+                versionNumber: dto.base_version_number,
+              },
+            })
+          : await tx.reportVersion.findFirst({
+              where: {
+                researchProjectId: researchId,
+              },
+              orderBy: {
+                versionNumber: 'desc',
+              },
+            });
 
-    // 5. Create new report version record with parent relationship
-    const newReportVersion = await this.prisma.reportVersion.create({
-      data: {
-        researchProjectId: researchId,
-        versionNumber: newVersionNumber,
-        parentReportVersionId: baseVersion.id,
-        status: 'generating',
-        createdBy: userId,
-        notes: dto.instructions,
-      },
-    });
+        if (!baseVersion) {
+          throw new NotFoundException(
+            `Report version ${dto.base_version_number || 'latest'} not found for this research project`,
+          );
+        }
 
-    // 6. Update research project status to 'refining'
-    await this.prisma.researchProject.update({
-      where: { id: researchId },
-      data: {
-        status: 'refining',
-        version: newVersionNumber,
-      },
-    });
+        if (baseVersion.status !== 'ready') {
+          throw new BadRequestException(
+            `Cannot refine from version ${baseVersion.versionNumber} - it is not ready (status: ${baseVersion.status})`,
+          );
+        }
 
-    // 7. Enqueue refinement job
+        // Get maximum version number atomically to prevent race conditions
+        const maxVersion = await tx.reportVersion.aggregate({
+          where: {
+            researchProjectId: researchId,
+          },
+          _max: {
+            versionNumber: true,
+          },
+        });
+
+        // Calculate new version number: use max version or project version, whichever is higher
+        const currentMaxVersion = maxVersion._max.versionNumber ?? project.version ?? 0;
+        const newVersionNumber = Math.max(currentMaxVersion, baseVersion.versionNumber) + 1;
+
+        // Create new report version record with parent relationship
+        // If unique constraint fails, transaction will rollback automatically
+        const newReportVersion = await tx.reportVersion.create({
+          data: {
+            researchProjectId: researchId,
+            versionNumber: newVersionNumber,
+            parentReportVersionId: baseVersion.id,
+            status: 'generating',
+            createdBy: userId,
+            notes: dto.instructions,
+          },
+        });
+
+        // Update research project status to 'refining'
+        await tx.researchProject.update({
+          where: { id: researchId },
+          data: {
+            status: 'refining',
+            version: newVersionNumber,
+          },
+        });
+
+        return {
+          newReportVersion,
+          baseVersion,
+          newVersionNumber,
+        };
+      });
+    } catch (error) {
+      // Handle unique constraint violation (P2002) as a safety net
+      // This should be extremely rare with proper transaction isolation
+      if (
+        error instanceof PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        const target = error.meta?.target;
+        const isVersionNumberConstraint = 
+          Array.isArray(target) && target.includes('version_number') ||
+          (typeof target === 'string' && target.includes('version_number'));
+        
+        if (isVersionNumberConstraint) {
+          throw new ConflictException(
+            'A refinement is already in progress for this research project. Please wait for it to complete before requesting another refinement.',
+          );
+        }
+      }
+      // Re-throw other errors (including NotFoundException and BadRequestException from transaction)
+      throw error;
+    }
+
+    // 4. Enqueue refinement job (outside transaction to avoid long-running operations)
     const jobId = uuidv4();
     await this.researchQueue.refinementsQueue.add(
       'process-refinement',
       {
         job_id: jobId,
         research_project_id: researchId,
-        report_version_id: newReportVersion.id,
-        base_report_version_id: baseVersion.id,
+        report_version_id: result.newReportVersion.id,
+        base_report_version_id: result.baseVersion.id,
         sections: dto.sections,
         instructions: dto.instructions,
         affected_tasks: affectedTasks.map((t) => ({
@@ -243,18 +291,49 @@ export class ResearchService {
         })),
       },
       {
-        jobId: `refinement-${researchId}-v${newVersionNumber}`,
+        jobId: `refinement-${researchId}-v${result.newVersionNumber}`,
       },
     );
 
-    // 8. Return response
+    // 5. Return response
     return {
       refinement_id: jobId,
       research_project_id: researchId,
       status: 'queued' as const,
-      new_version_number: newVersionNumber,
+      new_version_number: result.newVersionNumber,
       affected_sections: affectedTasks.map((t) => t.taskName),
       estimated_completion_seconds: affectedTasks.length * 60, // Rough estimate: 1 minute per section
+    };
+  }
+
+  /**
+   * Get available sections/tasks that can be refined for a research project
+   */
+  async getAvailableSectionsForRefinement(researchId: string, userId: string) {
+    // Validate research project exists and user has access
+    const project = await this.prisma.researchProject.findFirst({
+      where: {
+        id: researchId,
+        ownerId: userId,
+      },
+    });
+
+    if (!project) {
+      throw new NotFoundException('Research project not found');
+    }
+
+    // Get available sections from refinement service
+    const availableSections = await this.refinementService.getAvailableSections(researchId);
+
+    return {
+      research_project_id: researchId,
+      available_sections: availableSections.map(section => ({
+        section_name: section.taskName,
+        task_id: section.taskId,
+        assigned_agent: section.assignedAgent,
+        completed_at: section.completedAt,
+      })),
+      total_available: availableSections.length,
     };
   }
 
