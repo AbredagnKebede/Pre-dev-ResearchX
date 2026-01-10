@@ -13,7 +13,7 @@ import { ResearchService } from './research.service';
 import { SubmitResearchDto } from './dto/submit-research.dto';
 import { RefineResearchDto } from './dto/refine-research.dto';
 import { RefineResearchResponseDto } from './dto/refine-research-response.dto';
-import { ResearchProjectResponseDto, ResearchStatusResponseDto, ResearchListResponseDto } from './dto/research-response.dto';
+import { ResearchProjectResponseDto, ResearchStatusResponseDto, ResearchListResponseDto, AvailableSectionsResponseDto } from './dto/research-response.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { S3Service } from '../../common/s3/s3.service';
@@ -138,6 +138,20 @@ export class ResearchController {
       expires_in: 86400,
       file_name: latestVersion.mrpPdfAttachment.fileName,
     };
+  }
+
+  @Get(':id/available-sections')
+  @ApiOperation({ summary: 'Get available sections/tasks that can be refined' })
+  @ApiResponse({
+    status: 200,
+    description: 'List of available sections for refinement',
+    type: AvailableSectionsResponseDto,
+  })
+  async getAvailableSections(
+    @CurrentUser('sub') userId: string,
+    @Param('id') researchId: string,
+  ): Promise<AvailableSectionsResponseDto> {
+    return this.researchService.getAvailableSectionsForRefinement(researchId, userId);
   }
 
   @Post(':id/refine')
