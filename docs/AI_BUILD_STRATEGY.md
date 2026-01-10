@@ -692,6 +692,278 @@ Build:
 Use docx library for DOCX generation, markdown for MD, HTML template for HTML.
 ```
 
+**AI Prompt for Version History:**
+```
+I'm implementing version history tracking for ResearchX.
+
+Reference: docs/system_build_guide.md Section 3.3.3, 7.1.2, 8.1.1 (report_versions table), docs/explanation_only/step_14_implementation_order.md Section 1.1
+
+This is a straightforward component - use NestJS Controller Template as base.
+
+Requirements:
+1. Endpoint: GET /api/v1/research/{id}/versions
+2. Query report_versions table filtered by research_project_id
+3. Order by version_number DESC (newest first)
+4. Include metadata in response:
+   - version_id (UUID)
+   - version_number (integer)
+   - status (generating, ready, failed)
+   - created_at (timestamp)
+   - created_by (user UUID, nullable)
+   - parent_report_version_id (UUID, nullable for root version)
+   - notes (text, nullable)
+   - page_count (integer, nullable)
+   - file_size_bytes (bigint, nullable)
+5. Enforce RBAC: User must have at least 'viewer' role on research project
+6. Return paginated results (default limit: 20, max: 100)
+7. Response format:
+   {
+     "data": [
+       {
+         "version_id": "uuid",
+         "version_number": 3,
+         "status": "ready",
+         "created_at": "2024-01-15T10:30:00Z",
+         "created_by": "user_uuid",
+         "parent_report_version_id": "uuid",
+         "notes": "Refined market analysis section",
+         "page_count": 45,
+         "file_size_bytes": 2048576
+       }
+     ],
+     "pagination": {
+       "page": 1,
+       "limit": 20,
+       "total_count": 3,
+       "total_pages": 1
+     }
+   }
+
+Files to create/modify:
+- backend/src/modules/research/research.controller.ts - Add GET /research/{id}/versions endpoint
+- backend/src/modules/research/research.service.ts - Add getVersionHistory(researchProjectId: string, userId: string, page: number, limit: number) method
+
+Error Handling:
+- 404 if research project not found
+- 403 if user doesn't have access to project
+- 400 if pagination parameters invalid
+
+Use Prisma to query report_versions with proper joins if needed for user information.
+```
+
+**AI Prompt for Rollback Functionality:**
+```
+I'm implementing rollback functionality for ResearchX.
+
+Reference: docs/system_build_guide.md Section 3.3.3, 7.1.2, 8.1.1 (report_versions table), docs/explanation_only/step_14_implementation_order.md Section 1.2
+
+This is a complex component requiring careful version management.
+
+Requirements:
+1. Endpoint: POST /api/v1/research/{id}/rollback
+2. Request body: { target_version_number: number } or { target_version_id: string }
+3. Validate user is project owner (only owners can rollback - check team_members.role = 'owner')
+4. Find target version in report_versions table
+5. Validate target version exists and belongs to research project
+6. Create new version based on target version:
+   - Copy report content from target version (get from report_versions.mrp_pdf_attachment_id → attachments → S3)
+   - Get latest version_number for project, increment by 1
+   - Create new report_versions row with:
+     * research_project_id (same as target)
+     * version_number (incremented)
+     * status = 'ready' (or 'generating' if PDF needs regeneration)
+     * parent_report_version_id = target_version_id
+     * created_by = current user ID
+     * Copy other metadata (page_count, file_size_bytes) if available
+7. Update research_projects.current_report_version_id (if column exists) to new version
+8. Trigger vector cleanup for previous version (see Vector Cleanup prompt)
+9. Trigger embeddings:generate queue for new version
+10. Return new version details
+
+Files to create/modify:
+- backend/src/modules/research/research.controller.ts - Add POST /research/{id}/rollback endpoint
+- backend/src/modules/research/research.service.ts - Add rollbackToVersion(researchProjectId: string, targetVersionNumber: number, userId: string) method
+- Use VectorCleanupService (see Vector Cleanup prompt) for cleanup
+
+Error Handling:
+- 404 if research project or target version not found
+- 403 if user is not project owner
+- 400 if target version is invalid (e.g., trying to rollback to current version)
+- 500 if S3 file retrieval fails
+
+Critical Rules:
+- Only project owners can rollback (not editors or viewers)
+- Rollback creates a NEW version (doesn't modify existing versions)
+- Must trigger vector cleanup to prevent stale RAG context
+- Must regenerate embeddings for new version
+```
+
+**AI Prompt for Vector Cleanup on Version Updates:**
+```
+I'm implementing vector cleanup functionality for ResearchX version management.
+
+Reference: docs/system_build_guide.md Section 8.1.3 (Pinecone), Section 8.1.1 (mrp_chunks table), docs/explanation_only/step_14_implementation_order.md Section 1.3
+
+This is a critical component to prevent stale RAG context when versions change.
+
+Requirements:
+1. Create utility service: backend/src/modules/research/services/vector-cleanup.service.ts
+2. Method: cleanupVectorsForVersion(reportVersionId: string): Promise<void>
+3. Implementation steps:
+   a. Query mrp_chunks table for all rows where report_version_id = reportVersionId
+   b. Extract pinecone_vector_id from each chunk
+   c. Delete vectors from Pinecone using vector IDs (batch delete if possible)
+   d. Delete mrp_chunks rows from PostgreSQL where report_version_id = reportVersionId
+   e. Log cleanup operation (number of vectors deleted, number of chunks deleted)
+4. Error handling:
+   - If Pinecone deletion fails, log error but continue with PostgreSQL cleanup
+   - If PostgreSQL deletion fails, throw error (transactional integrity)
+   - Handle partial failures gracefully (log warnings)
+
+Integration Points:
+- Call from refinement.service.ts when creating new version
+- Call from research.service.ts when rolling back to version
+- Call before generating new embeddings for new version
+
+Files to create/modify:
+- backend/src/modules/research/services/vector-cleanup.service.ts - New service
+- backend/src/modules/research/services/refinement.service.ts - Add cleanup call after version creation
+- backend/src/modules/research/research.service.ts - Add cleanup call in rollbackToVersion method
+
+Dependencies:
+- Pinecone client (already configured in project)
+- Prisma client for database operations
+- Logger for operation tracking
+
+Critical Rules:
+- Always cleanup old vectors BEFORE generating new embeddings
+- Cleanup must be idempotent (safe to call multiple times)
+- Log all cleanup operations for audit trail
+- Handle Pinecone API errors gracefully (don't fail entire operation if Pinecone is down)
+```
+
+**AI Prompt for Enhanced Export Functionality:**
+```
+I'm implementing comprehensive export functionality for ResearchX.
+
+Reference: docs/system_build_guide.md Section 4.1.6, 7.1.2, 8.1.4 (S3), docs/explanation_only/step_14_implementation_order.md Section 3.1-3.2
+
+This is a complex component requiring multi-format generation and S3 integration.
+
+Requirements:
+1. Endpoint: POST /api/v1/research/{id}/export
+   - Request body: { format: 'docx' | 'md' | 'html', version_number?: number }
+   - Default to latest version if version_number not specified
+   - Enforce RBAC (user must have at least 'viewer' role)
+   - Queue job to exports:generation queue
+   - Return: { export_id: string, status: 'queued', estimated_completion_seconds: number }
+
+2. Worker: exports:generation queue processor
+   - Location: workers/export-worker/src/processors/export-generation.processor.ts
+   - Job payload: { research_project_id: string, report_version_id: string, format: string, requested_by: string }
+   - Implementation:
+     a. Fetch report content from report_versions table
+     b. Get markdown content (from report_versions or research_tasks aggregation)
+     c. Generate export based on format:
+        - DOCX: Use 'docx' library (npm install docx)
+          * Create Document with proper styling
+          * Convert markdown to DOCX structure
+          * Include sections, headers, lists, tables
+          * Add page numbers, table of contents if possible
+        - MD: Use markdown directly (may need formatting cleanup)
+        - HTML: Convert markdown to HTML using 'marked' or 'markdown-it'
+          * Apply CSS styling for professional appearance
+          * Include proper document structure (<html>, <head>, <body>)
+          * Add ResearchX branding/header if configured
+     d. Generate unique S3 key: exports/{research_project_id}/{export_id}.{ext}
+     e. Upload file to S3 using S3Service
+     f. Create attachments row:
+        * kind = 'export'
+        * research_project_id = research_project_id
+        * fileName = `research_report_v{version_number}.{ext}`
+        * contentType = application/vnd.openxmlformats-officedocument.wordprocessingml.document (DOCX) or text/markdown (MD) or text/html (HTML)
+        * s3Key = S3 key (without bucket prefix)
+        * sizeBytes = file size
+        * status = 'completed'
+     g. Update job status to completed
+     h. Handle errors: Update status to 'failed', log error details
+
+3. Download Endpoint: GET /api/v1/research/{id}/exports/{exportId}/download
+   - Find attachment by export_id (attachment ID)
+   - Validate user has access to research project
+   - Generate presigned GET URL using S3Service.getPresignedUrl()
+   - Return: { download_url: string, expires_in: number }
+
+Files to create/modify:
+- backend/src/modules/research/research.controller.ts - Add POST /research/{id}/export and GET /research/{id}/exports/{exportId}/download endpoints
+- backend/src/modules/research/research.service.ts - Add requestExport() and getExportDownloadUrl() methods
+- workers/export-worker/src/processors/export-generation.processor.ts - Create worker processor
+- workers/export-worker/src/index.ts - Register processor with queue
+
+Dependencies:
+- docx library for DOCX generation
+- marked or markdown-it for HTML conversion
+- S3Service for file storage
+- Prisma for database operations
+
+Error Handling:
+- 404 if research project or version not found
+- 403 if user doesn't have access
+- 400 if format is invalid
+- 500 if export generation fails (queue job will handle retries)
+- 404 if export not found when downloading
+
+Critical Rules:
+- Exports are async (queue-based) - return job ID immediately
+- Support all three formats: DOCX, MD, HTML
+- Store exports in S3 with proper organization
+- Presigned URLs expire after 15 minutes (default)
+- Export files should be readable and professionally formatted
+```
+
+**AI Prompt for S3 Presigned URL Enhancement:**
+```
+I'm enhancing the S3 service to support presigned PUT URLs for uploads and ensure GET URLs work for exports.
+
+Reference: docs/system_build_guide.md Section 8.1.4 (AWS S3), docs/explanation_only/step_14_implementation_order.md Section 2.1-2.2
+
+This is a foundational component needed for both Step 14 exports and Step 14.5 uploads.
+
+Requirements:
+1. Enhance S3Service: backend/src/common/s3/s3.service.ts
+2. Add method: generatePresignedUploadUrl(key: string, contentType: string, expiresIn: number = 900): Promise<string>
+   - For mock mode: Return mock URL or local path (for development)
+   - For production: Use AWS SDK S3Client.getSignedUrl() with PutObjectCommand
+   - Set Content-Type header in presigned URL
+   - Set expiration (default 15 minutes = 900 seconds)
+   - Validate content-type if needed (security)
+3. Verify existing method: getPresignedUrl(key: string, expiresIn: number = 3600): Promise<string>
+   - Should use GetObjectCommand
+   - Default expiration: 1 hour (3600 seconds)
+   - Works for export downloads
+4. Both methods should:
+   - Support mock mode (local development without S3)
+   - Handle AWS credentials properly
+   - Log operations for debugging
+   - Throw descriptive errors if S3 configuration invalid
+
+Files to modify:
+- backend/src/common/s3/s3.service.ts - Add generatePresignedUploadUrl() method, verify getPresignedUrl()
+
+Testing:
+- Test presigned PUT URL generation
+- Test presigned GET URL generation
+- Test URL expiration
+- Test mock mode (if applicable)
+- Test error handling (invalid credentials, missing bucket, etc.)
+
+Critical Rules:
+- Presigned PUT URLs expire in 15 minutes (for uploads)
+- Presigned GET URLs expire in 1 hour (for downloads)
+- Content-Type validation prevents malicious file uploads
+- Mock mode should work seamlessly for local development
+```
+
 ---
 
 #### 3.3: Files & Uploads Service
