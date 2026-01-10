@@ -16,6 +16,10 @@ import { TokenUsageService } from '../llm/services/token-usage.service';
 import { RateLimiterService } from '../llm/services/rate-limiter.service';
 import { PrismaService } from '../../../common/prisma/prisma.service';
 import { RedisService } from '../../../common/redis/redis.service';
+import { ResearchDataRepository } from '../services/repositories/research-data.repository';
+import { SynthesisOrchestrator } from '../services/orchestrators/synthesis.orchestrator';
+import { BenchmarkScoreService } from '../services/services/benchmark-score.service';
+import { ReportFormatter } from '../services/formatters/report.formatter';
 
 let integrationService: IntegrationAIService | null = null;
 
@@ -49,7 +53,18 @@ async function getIntegrationService(): Promise<IntegrationAIService> {
     rateLimiter,
   );
 
-  integrationService = new IntegrationAIService(prismaService, llmAdapterService);
+  // Initialize all dependencies for IntegrationAIService
+  const dataRepository = new ResearchDataRepository(prismaService);
+  const synthesisOrchestrator = new SynthesisOrchestrator(llmAdapterService);
+  const benchmarkScoreService = new BenchmarkScoreService(prismaService, llmAdapterService);
+  const reportFormatter = new ReportFormatter();
+
+  integrationService = new IntegrationAIService(
+    dataRepository,
+    synthesisOrchestrator,
+    benchmarkScoreService,
+    reportFormatter,
+  );
 
   return integrationService;
 }
