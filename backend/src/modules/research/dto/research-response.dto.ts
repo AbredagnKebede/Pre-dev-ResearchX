@@ -33,3 +33,28 @@ export class ResearchListResponseDto {
   projects!: ResearchProjectResponseDto[];
 }
 
+export class AvailableSectionDto {
+  @ApiProperty({ description: 'Section name (task name)' })
+  section_name!: string;
+
+  @ApiProperty({ description: 'Task ID (e.g., ST-001)' })
+  task_id!: string;
+
+  @ApiProperty({ description: 'Assigned agent for this section' })
+  assigned_agent!: string;
+
+  @ApiProperty({ description: 'Completion timestamp', required: false })
+  completed_at!: Date | null;
+}
+
+export class AvailableSectionsResponseDto {
+  @ApiProperty({ description: 'Research project ID' })
+  research_project_id!: string;
+
+  @ApiProperty({ type: [AvailableSectionDto], description: 'List of available sections for refinement' })
+  available_sections!: AvailableSectionDto[];
+
+  @ApiProperty({ description: 'Total number of available sections' })
+  total_available!: number;
+}
+
