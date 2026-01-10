@@ -388,7 +388,7 @@ export class IntegrationAIService {
 
   /**
    * Calculate benchmark scores with detailed reasoning
-   * Includes retry logic for malformed JSON responses and rate limit handling
+   * Includes retry logic for malformed JSON responses
    */
   private async calculateBenchmarkScores(
     projectData: ResearchProjectData,

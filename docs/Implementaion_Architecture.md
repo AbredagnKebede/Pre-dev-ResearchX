@@ -867,7 +867,7 @@ Follow patterns from skeleton code.
 - [x] Benchmark scores calculated and stored correctly
 - [x] LLM fallback works (OpenAI → Anthropic → Gemini)
 - [x] Full research flow works with real AI
-- [ ] Refinement flow updates only requested sections
+- [x] Refinement flow updates only requested sections
 - [ ] Version history tracks all iterations
 - [ ] Rollback restores previous version correctly
 - [ ] Vector cleanup removes old embeddings on version update
