@@ -46,6 +46,8 @@ export class GeminiProvider implements LLMProvider {
       throw new LLMProviderError('Gemini client not initialized', 'google');
     }
 
+    const timeout = params.timeout || this.timeout;
+
     try {
       const model = params.model || this.defaultChatModel;
       const genModel = this.client.getGenerativeModel({ model });
@@ -73,14 +75,13 @@ export class GeminiProvider implements LLMProvider {
       if (params.response_format?.type === 'json_object') {
         generationConfig.responseMimeType = 'application/json';
       }
-
       const result = await Promise.race([
         genModel.generateContent({
           contents: [{ role: 'user', parts: [{ text: prompt }] }],
           generationConfig,
         }),
         new Promise((_, reject) =>
-          setTimeout(() => reject(new Error('Request timeout')), this.timeout),
+          setTimeout(() => reject(new Error('Request timeout')), timeout),
         ),
       ]) as any;
 
@@ -174,7 +175,7 @@ export class GeminiProvider implements LLMProvider {
           })}`,
         );
       }
-      throw this.handleError(error);
+      throw this.handleError(error, timeout);
     }
   }
 
@@ -192,10 +193,11 @@ export class GeminiProvider implements LLMProvider {
       let totalTokens = 0;
 
       for (const input of inputs) {
+        const timeout = this.timeout; // Embed doesn't have params, use default
         const result = await Promise.race([
           embedModel.embedContent({ content: { parts: [{ text: input }], role: 'user' } }),
           new Promise((_, reject) =>
-            setTimeout(() => reject(new Error('Request timeout')), this.timeout),
+            setTimeout(() => reject(new Error('Request timeout')), timeout),
           ),
         ]) as any;
 
@@ -239,9 +241,10 @@ export class GeminiProvider implements LLMProvider {
     }
   }
 
-  private handleError(error: any): Error {
+  private handleError(error: any, timeout?: number): Error {
+    const effectiveTimeout = timeout || this.timeout;
     if (error.code === 'ECONNABORTED' || error.message?.includes('timeout')) {
-      return new LLMTimeoutError('google', this.timeout, error);
+      return new LLMTimeoutError('google', effectiveTimeout, error);
     }
 
     if (error.status === 429) {

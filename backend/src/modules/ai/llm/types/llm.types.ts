@@ -13,6 +13,7 @@ export interface ChatParams {
   temperature?: number;
   max_tokens?: number;
   response_format?: { type: 'json_object' } | { type: 'text' };
+  timeout?: number; // Optional timeout in milliseconds (overrides provider default)
 }
 
 export interface TokenUsage {

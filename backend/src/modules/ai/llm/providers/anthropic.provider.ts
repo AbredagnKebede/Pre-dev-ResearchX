@@ -51,19 +51,33 @@ export class AnthropicProvider implements LLMProvider {
 
     try {
       const model = params.model || this.defaultChatModel;
+      const timeout = params.timeout || this.timeout;
       const systemMessage = params.messages.find((msg) => msg.role === 'system');
       const userMessages = params.messages.filter((msg) => msg.role !== 'system');
 
-      const response = await this.client.messages.create({
-        model,
-        max_tokens: params.max_tokens || 4096,
-        temperature: params.temperature,
-        system: systemMessage?.content,
-        messages: userMessages.map((msg) => ({
-          role: msg.role === 'assistant' ? 'assistant' : 'user',
-          content: msg.content,
-        })),
-      });
+      // Use AbortController for per-request timeout if custom timeout is provided
+      const controller = params.timeout ? new AbortController() : undefined;
+      const timeoutId = params.timeout 
+        ? setTimeout(() => controller?.abort(), timeout)
+        : undefined;
+
+      const response = await this.client.messages.create(
+        {
+          model,
+          max_tokens: params.max_tokens || 4096,
+          temperature: params.temperature,
+          system: systemMessage?.content,
+          messages: userMessages.map((msg) => ({
+            role: msg.role === 'assistant' ? 'assistant' : 'user',
+            content: msg.content,
+          })),
+        },
+        { signal: controller?.signal },
+      );
+
+      if (timeoutId) {
+        clearTimeout(timeoutId);
+      }
 
       const content = response.content[0]?.type === 'text' ? response.content[0].text : '';
       const usage = response.usage;
@@ -79,7 +93,7 @@ export class AnthropicProvider implements LLMProvider {
         provider: 'anthropic',
       };
     } catch (error: any) {
-      throw this.handleError(error);
+      throw this.handleError(error, params.timeout);
     }
   }
 
@@ -115,9 +129,10 @@ export class AnthropicProvider implements LLMProvider {
     }
   }
 
-  private handleError(error: any): Error {
-    if (error.code === 'ECONNABORTED' || error.message?.includes('timeout')) {
-      return new LLMTimeoutError('anthropic', this.timeout, error);
+  private handleError(error: any, timeout?: number): Error {
+    const effectiveTimeout = timeout || this.timeout;
+    if (error.code === 'ECONNABORTED' || error.message?.includes('timeout') || error.name === 'AbortError') {
+      return new LLMTimeoutError('anthropic', effectiveTimeout, error);
     }
 
     if (error.status === 429) {

@@ -52,16 +52,31 @@ export class OpenAIProvider implements LLMProvider {
 
     try {
       const model = params.model || this.defaultChatModel;
-      const response = await this.client.chat.completions.create({
-        model,
-        messages: params.messages.map((msg) => ({
-          role: msg.role,
-          content: msg.content,
-        })),
-        temperature: params.temperature,
-        max_tokens: params.max_tokens,
-        response_format: params.response_format,
-      });
+      const timeout = params.timeout || this.timeout;
+      
+      // Use AbortController for per-request timeout if custom timeout is provided
+      const controller = params.timeout ? new AbortController() : undefined;
+      const timeoutId = params.timeout 
+        ? setTimeout(() => controller?.abort(), timeout)
+        : undefined;
+
+      const response = await this.client.chat.completions.create(
+        {
+          model,
+          messages: params.messages.map((msg) => ({
+            role: msg.role,
+            content: msg.content,
+          })),
+          temperature: params.temperature,
+          max_tokens: params.max_tokens,
+          response_format: params.response_format,
+        },
+        { signal: controller?.signal },
+      );
+
+      if (timeoutId) {
+        clearTimeout(timeoutId);
+      }
 
       const content = response.choices[0]?.message?.content || '';
       const usage = response.usage;
@@ -77,7 +92,7 @@ export class OpenAIProvider implements LLMProvider {
         provider: 'openai',
       };
     } catch (error: any) {
-      throw this.handleError(error);
+      throw this.handleError(error, params.timeout);
     }
   }
 
@@ -129,9 +144,10 @@ export class OpenAIProvider implements LLMProvider {
     }
   }
 
-  private handleError(error: any): Error {
-    if (error.code === 'ECONNABORTED' || error.message?.includes('timeout')) {
-      return new LLMTimeoutError('openai', this.timeout, error);
+  private handleError(error: any, timeout?: number): Error {
+    const effectiveTimeout = timeout || this.timeout;
+    if (error.code === 'ECONNABORTED' || error.message?.includes('timeout') || error.name === 'AbortError') {
+      return new LLMTimeoutError('openai', effectiveTimeout, error);
     }
 
     if (error.status === 429) {
