@@ -1,0 +1,324 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { PrismaService } from '../../../../common/prisma/prisma.service';
+import { LLMAdapterService } from '../../llm/services/llm-adapter.service';
+import { ChatMessage } from '../../llm/types/llm.types';
+import { parseJsonResponse } from '../utils/json-parser.util';
+import { INTEGRATION_AI_CONFIG } from '../config/integration-ai.config';
+import {
+  ResearchProjectData,
+  TaskData,
+  BenchmarkScoresResponse,
+  BenchmarkScoreReasoning,
+} from '../types/integration-ai.types';
+import {
+  BENCHMARK_SCORES_SYSTEM_PROMPT,
+  buildBenchmarkScoresUserPrompt,
+} from '../prompts/integration-ai-prompts';
+
+/**
+ * Service responsible for calculating and storing benchmark scores
+ * Separates benchmark score logic from main synthesis orchestration
+ */
+@Injectable()
+export class BenchmarkScoreService {
+  private readonly logger = new Logger(BenchmarkScoreService.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly llmAdapter: LLMAdapterService,
+  ) {}
+
+  /**
+   * Calculate benchmark scores with detailed reasoning
+   * Includes retry logic for malformed JSON responses
+   */
+  async calculateBenchmarkScores(
+    projectData: ResearchProjectData,
+    tasksData: TaskData[],
+  ): Promise<BenchmarkScoresResponse> {
+    this.logger.log('Calculating benchmark scores');
+
+    const systemPrompt = BENCHMARK_SCORES_SYSTEM_PROMPT;
+    const userPrompt = buildBenchmarkScoresUserPrompt(projectData, tasksData);
+
+    const messages: ChatMessage[] = [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userPrompt },
+    ];
+
+    let lastError: Error | null = null;
+
+    // Retry logic for JSON parsing failures
+    for (let attempt = 1; attempt <= INTEGRATION_AI_CONFIG.MAX_JSON_PARSE_RETRIES; attempt++) {
+      try {
+        const response = await this.llmAdapter.chat({
+          messages,
+          temperature: INTEGRATION_AI_CONFIG.DEFAULT_TEMPERATURE,
+          max_tokens: INTEGRATION_AI_CONFIG.BENCHMARK_MAX_TOKENS,
+          response_format: { type: 'json_object' },
+        });
+
+        try {
+          const scores = this.parseBenchmarkScoresResponse(response.content, attempt);
+          this.validateBenchmarkScores(scores);
+          return scores;
+        } catch (parseError) {
+          lastError = parseError instanceof Error ? parseError : new Error(String(parseError));
+          
+          if (attempt < INTEGRATION_AI_CONFIG.MAX_JSON_PARSE_RETRIES) {
+            const delayMs = INTEGRATION_AI_CONFIG.JSON_REPAIR_BASE_DELAY_MS * attempt;
+            this.logger.warn(
+              `JSON parse attempt ${attempt} failed, retrying in ${delayMs}ms: ${lastError.message}`,
+            );
+            await this.delay(delayMs);
+            continue;
+          } else {
+            this.logger.error(
+              `All ${INTEGRATION_AI_CONFIG.MAX_JSON_PARSE_RETRIES} JSON parse attempts failed. Last error: ${lastError.message}`,
+            );
+            throw lastError;
+          }
+        }
+      } catch (error) {
+        // Check if this is a rate limit or provider failure
+        const errorMessage = error instanceof Error ? error.message : String(error);
+        const isRateLimitError = errorMessage.includes('Rate limit') || errorMessage.includes('rate_limit');
+        const isProviderError = errorMessage.includes('All LLM providers failed');
+
+        if (isRateLimitError || isProviderError) {
+          // For rate limits or provider failures, use fallback immediately
+          this.logger.warn(
+            `LLM provider failure (${errorMessage}), using fallback benchmark scores`,
+          );
+          return this.getFallbackBenchmarkScores();
+        }
+
+        if (error instanceof Error && error.message.includes('Invalid benchmark scores response')) {
+          // This is a parse error, will be handled by retry logic above
+          lastError = error;
+          if (attempt < INTEGRATION_AI_CONFIG.MAX_JSON_PARSE_RETRIES) {
+            const delayMs = INTEGRATION_AI_CONFIG.JSON_REPAIR_BASE_DELAY_MS * attempt;
+            await this.delay(delayMs);
+            continue;
+          }
+        }
+        
+        // For other non-parse errors, throw immediately
+        this.logger.error(
+          `Benchmark score calculation failed: ${errorMessage}`,
+        );
+        throw new Error(`Failed to calculate benchmark scores: ${errorMessage}`);
+      }
+    }
+
+    // If we get here, all retries failed - return fallback scores
+    this.logger.warn('All retries failed, returning fallback benchmark scores');
+    return this.getFallbackBenchmarkScores();
+  }
+
+  /**
+   * Store benchmark scores in database
+   */
+  async storeBenchmarkScores(
+    researchProjectId: string,
+    benchmarkScores: BenchmarkScoresResponse,
+  ): Promise<void> {
+    this.logger.log('Storing benchmark scores');
+
+    try {
+      await this.prisma.benchmarkScore.create({
+        data: {
+          researchProjectId,
+          marketViability: benchmarkScores.scores.market_viability,
+          implementationDifficulty: benchmarkScores.scores.implementation_difficulty,
+          competitiveAdvantage: benchmarkScores.scores.competitive_advantage,
+          financialFeasibility: benchmarkScores.scores.financial_feasibility,
+          overallSuccessProbability: benchmarkScores.scores.overall_success_probability,
+          reasoning: JSON.parse(JSON.stringify(benchmarkScores.reasoning)),
+        },
+      });
+
+      this.logger.log('Benchmark scores stored successfully');
+    } catch (error) {
+      this.logger.error(
+        `Failed to store benchmark scores: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      throw error;
+    }
+  }
+
+  /**
+   * Parse benchmark scores response from LLM
+   */
+  private parseBenchmarkScoresResponse(content: string, attempt: number = 1): BenchmarkScoresResponse {
+    try {
+      const parsed = parseJsonResponse<BenchmarkScoresResponse>(
+        content,
+        this.logger,
+      );
+
+      if (!parsed.scores || !parsed.reasoning) {
+        throw new Error('Invalid benchmark scores response structure');
+      }
+
+      // Validate structure integrity after parsing
+      const validated = this.validateAndNormalizeBenchmarkScores(parsed);
+      return validated;
+    } catch (error) {
+      // Log detailed error information for debugging
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      const contentPreview = content.substring(0, 500);
+      const contentLength = content.length;
+      
+      this.logger.error(
+        `Failed to parse benchmark scores (attempt ${attempt}): ${errorMessage}. Content length: ${contentLength}, Preview: ${contentPreview}...`,
+      );
+      
+      throw new Error(`Invalid benchmark scores response: ${errorMessage}`);
+    }
+  }
+
+  /**
+   * Validate benchmark scores are within valid range
+   */
+  private validateBenchmarkScores(scores: BenchmarkScoresResponse): void {
+    const scoreValues = [
+      scores.scores.market_viability,
+      scores.scores.implementation_difficulty,
+      scores.scores.competitive_advantage,
+      scores.scores.financial_feasibility,
+      scores.scores.overall_success_probability,
+    ];
+
+    for (const score of scoreValues) {
+      if (typeof score !== 'number' || score < INTEGRATION_AI_CONFIG.MIN_BENCHMARK_SCORE || score > INTEGRATION_AI_CONFIG.MAX_BENCHMARK_SCORE) {
+        throw new Error(`Invalid benchmark score: ${score}. Must be between ${INTEGRATION_AI_CONFIG.MIN_BENCHMARK_SCORE} and ${INTEGRATION_AI_CONFIG.MAX_BENCHMARK_SCORE}.`);
+      }
+    }
+  }
+
+  /**
+   * Validate and normalize benchmark scores structure
+   * Ensures all required fields exist and are properly typed after JSON repair
+   */
+  private validateAndNormalizeBenchmarkScores(
+    scores: Partial<BenchmarkScoresResponse>,
+  ): BenchmarkScoresResponse {
+    const requiredDimensions = [
+      'market_viability',
+      'implementation_difficulty',
+      'competitive_advantage',
+      'financial_feasibility',
+      'overall_success_probability',
+    ] as const;
+
+    // Ensure scores object exists
+    const normalizedScores: BenchmarkScoresResponse['scores'] = {
+      market_viability: INTEGRATION_AI_CONFIG.DEFAULT_BENCHMARK_SCORE,
+      implementation_difficulty: INTEGRATION_AI_CONFIG.DEFAULT_BENCHMARK_SCORE,
+      competitive_advantage: INTEGRATION_AI_CONFIG.DEFAULT_BENCHMARK_SCORE,
+      financial_feasibility: INTEGRATION_AI_CONFIG.DEFAULT_BENCHMARK_SCORE,
+      overall_success_probability: INTEGRATION_AI_CONFIG.DEFAULT_BENCHMARK_SCORE,
+    };
+
+    // Normalize scores
+    if (scores.scores) {
+      for (const dimension of requiredDimensions) {
+        const score = scores.scores[dimension];
+        if (typeof score === 'number' && score >= INTEGRATION_AI_CONFIG.MIN_BENCHMARK_SCORE && score <= INTEGRATION_AI_CONFIG.MAX_BENCHMARK_SCORE) {
+          normalizedScores[dimension] = score;
+        }
+      }
+    }
+
+    // Normalize reasoning
+    const normalizedReasoning: BenchmarkScoresResponse['reasoning'] = {
+      market_viability: this.normalizeReasoningEntry(scores.reasoning?.market_viability),
+      implementation_difficulty: this.normalizeReasoningEntry(
+        scores.reasoning?.implementation_difficulty,
+      ),
+      competitive_advantage: this.normalizeReasoningEntry(scores.reasoning?.competitive_advantage),
+      financial_feasibility: this.normalizeReasoningEntry(scores.reasoning?.financial_feasibility),
+      overall_success_probability: this.normalizeReasoningEntry(
+        scores.reasoning?.overall_success_probability,
+      ),
+    };
+
+    return {
+      scores: normalizedScores,
+      reasoning: normalizedReasoning,
+    };
+  }
+
+  /**
+   * Normalize a single reasoning entry, ensuring all required fields exist
+   */
+  private normalizeReasoningEntry(
+    entry: unknown,
+  ): BenchmarkScoreReasoning {
+    if (!entry || typeof entry !== 'object') {
+      return {
+        score: INTEGRATION_AI_CONFIG.DEFAULT_BENCHMARK_SCORE,
+        factors: ['Reasoning data unavailable'],
+        evidence: ['Data structure was incomplete'],
+        concerns: ['Unable to parse complete reasoning'],
+      };
+    }
+
+    const entryObj = entry as Record<string, unknown>;
+
+    return {
+      score: typeof entryObj.score === 'number' && entryObj.score >= INTEGRATION_AI_CONFIG.MIN_BENCHMARK_SCORE && entryObj.score <= INTEGRATION_AI_CONFIG.MAX_BENCHMARK_SCORE
+        ? entryObj.score
+        : INTEGRATION_AI_CONFIG.DEFAULT_BENCHMARK_SCORE,
+      factors: Array.isArray(entryObj.factors)
+        ? entryObj.factors.filter((f: unknown) => typeof f === 'string')
+        : [],
+      evidence: Array.isArray(entryObj.evidence)
+        ? entryObj.evidence.filter((e: unknown) => typeof e === 'string')
+        : [],
+      concerns: Array.isArray(entryObj.concerns)
+        ? entryObj.concerns.filter((c: unknown) => typeof c === 'string')
+        : [],
+    };
+  }
+
+  /**
+   * Get fallback benchmark scores when all parsing attempts fail
+   */
+  private getFallbackBenchmarkScores(): BenchmarkScoresResponse {
+    this.logger.warn('Using fallback benchmark scores due to parsing failures');
+    
+    const fallbackScore = INTEGRATION_AI_CONFIG.DEFAULT_BENCHMARK_SCORE;
+    const fallbackReasoning: BenchmarkScoreReasoning = {
+      score: fallbackScore,
+      factors: ['Unable to parse LLM response'],
+      evidence: ['JSON parsing failed after multiple retry attempts'],
+      concerns: ['Scores are fallback values and may not reflect actual analysis'],
+    };
+    
+    return {
+      scores: {
+        market_viability: fallbackScore,
+        implementation_difficulty: fallbackScore,
+        competitive_advantage: fallbackScore,
+        financial_feasibility: fallbackScore,
+        overall_success_probability: fallbackScore,
+      },
+      reasoning: {
+        market_viability: fallbackReasoning,
+        implementation_difficulty: fallbackReasoning,
+        competitive_advantage: fallbackReasoning,
+        financial_feasibility: fallbackReasoning,
+        overall_success_probability: fallbackReasoning,
+      },
+    };
+  }
+
+  /**
+   * Delay helper for retry logic
+   */
+  private delay(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+}
