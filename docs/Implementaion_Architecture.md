@@ -906,8 +906,8 @@ GET    /api/v1/files/{attachmentId}        # metadata (authz enforced)
 ```
 
 **How to Build:**
-1. Use NestJS Service Template for files service
-2. Use NestJS Controller Template for endpoints
+1. Use NestJS Service Template for files service - for now skip this process
+2. Use NestJS Controller Template for endpoints - for now skip this process
 3. Implement S3 presigned URL generation:
    - Generate presigned PUT URL with expiration (15 minutes)
    - Create `attachments` row with `kind=user_upload`, `status=pending`

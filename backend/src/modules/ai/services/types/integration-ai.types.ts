@@ -18,7 +18,7 @@ export interface TaskData {
   taskId: string;
   taskName: string;
   assignedAgent: string;
-  resultData: any;
+  resultData: Record<string, unknown>;
   markdownReport: string | null;
 }
 
