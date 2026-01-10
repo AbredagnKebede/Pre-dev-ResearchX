@@ -4,16 +4,19 @@ import {
   Get,
   Body,
   Param,
+  Query,
   UseGuards,
   HttpCode,
   HttpStatus,
+  ParseIntPipe,
+  DefaultValuePipe,
 } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth } from '@nestjs/swagger';
+import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { ResearchService } from './research.service';
 import { SubmitResearchDto } from './dto/submit-research.dto';
 import { RefineResearchDto } from './dto/refine-research.dto';
 import { RefineResearchResponseDto } from './dto/refine-research-response.dto';
-import { ResearchProjectResponseDto, ResearchStatusResponseDto, ResearchListResponseDto, AvailableSectionsResponseDto } from './dto/research-response.dto';
+import { ResearchProjectResponseDto, ResearchStatusResponseDto, ResearchListResponseDto, AvailableSectionsResponseDto, VersionHistoryResponseDto } from './dto/research-response.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { S3Service } from '../../common/s3/s3.service';
@@ -168,6 +171,48 @@ export class ResearchController {
     @Body() dto: RefineResearchDto,
   ): Promise<RefineResearchResponseDto> {
     return this.researchService.refineResearch(userId, researchId, dto);
+  }
+
+  @Get(':id/versions')
+  @ApiOperation({ summary: 'Get version history for a research project' })
+  @ApiQuery({
+    name: 'page',
+    required: false,
+    type: Number,
+    description: 'Page number (1-indexed, default: 1)',
+    example: 1,
+  })
+  @ApiQuery({
+    name: 'limit',
+    required: false,
+    type: Number,
+    description: 'Items per page (default: 20, max: 100)',
+    example: 20,
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'List of report versions with pagination',
+    type: VersionHistoryResponseDto,
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'Research project not found',
+  })
+  @ApiResponse({
+    status: 403,
+    description: 'User does not have access to this research project',
+  })
+  @ApiResponse({
+    status: 400,
+    description: 'Invalid pagination parameters',
+  })
+  async getVersionHistory(
+    @CurrentUser('sub') userId: string,
+    @Param('id') researchId: string,
+    @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number,
+    @Query('limit', new DefaultValuePipe(20), ParseIntPipe) limit: number,
+  ): Promise<VersionHistoryResponseDto> {
+    return this.researchService.getVersionHistory(researchId, userId, page, limit);
   }
 }
 
