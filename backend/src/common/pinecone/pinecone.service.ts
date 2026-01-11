@@ -151,6 +151,44 @@ export class PineconeService implements OnModuleInit {
   }
 
   /**
+   * Delete vectors by their IDs (batch delete)
+   * @param vectorIds Array of vector IDs to delete
+   * @returns Number of vectors deleted
+   */
+  async deleteVectorsByIds(vectorIds: string[]): Promise<number> {
+    if (!this.client) {
+      this.logger.warn('Pinecone client not initialized - skipping vector deletion');
+      return 0;
+    }
+
+    if (vectorIds.length === 0) {
+      return 0;
+    }
+
+    try {
+      const index = this.client.index(this.indexName);
+      
+      // Pinecone deleteMany can handle up to 1000 IDs per call
+      const batchSize = 1000;
+      let deletedCount = 0;
+
+      for (let i = 0; i < vectorIds.length; i += batchSize) {
+        const batch = vectorIds.slice(i, i + batchSize);
+        await index.deleteMany(batch);
+        deletedCount += batch.length;
+      }
+
+      this.logger.log(`Deleted ${deletedCount} vectors by IDs`);
+      return deletedCount;
+    } catch (error) {
+      this.logger.error(
+        `Failed to delete vectors by IDs: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      throw error;
+    }
+  }
+
+  /**
    * Check if Pinecone service is available
    */
   isAvailable(): boolean {
