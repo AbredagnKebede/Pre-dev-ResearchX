@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { ResearchQueue } from '../../common/queues/research.queue';
 import { EmbeddingsQueue } from '../../common/queues/embeddings.queue';
@@ -12,6 +12,8 @@ import { v4 as uuidv4 } from 'uuid';
 
 @Injectable()
 export class ResearchService {
+  private readonly logger = new Logger(ResearchService.name);
+
   constructor(
     private prisma: PrismaService,
     private researchQueue: ResearchQueue,
@@ -286,9 +288,10 @@ export class ResearchService {
     } catch (error) {
       // Log error but don't fail refinement - cleanup can be retried later
       // This is non-blocking because we'll generate fresh embeddings for the new version
-      console.error(
-        `Failed to cleanup vectors for base version ${result.baseVersion.id} before refinement:`,
-        error instanceof Error ? error.message : String(error),
+      this.logger.error(
+        `Failed to cleanup vectors for base version ${result.baseVersion.id} before refinement: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
       );
     }
 
@@ -628,9 +631,10 @@ export class ResearchService {
       } catch (error) {
         // Log error but don't fail rollback - cleanup can be retried later
         // This is non-blocking because we'll generate fresh embeddings for the new version
-        console.error(
-          `Failed to cleanup vectors for previous version ${result.previousVersionId}:`,
-          error instanceof Error ? error.message : String(error),
+        this.logger.error(
+          `Failed to cleanup vectors for previous version ${result.previousVersionId}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
         );
       }
     }
