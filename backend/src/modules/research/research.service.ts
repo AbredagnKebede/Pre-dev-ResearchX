@@ -1,6 +1,8 @@
 import { Injectable, NotFoundException, BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { ResearchQueue } from '../../common/queues/research.queue';
+import { EmbeddingsQueue } from '../../common/queues/embeddings.queue';
+import { S3Service } from '../../common/s3/s3.service';
 import { SubmitResearchDto } from './dto/submit-research.dto';
 import { RefineResearchDto } from './dto/refine-research.dto';
 import { RefinementService } from './services/refinement.service';
@@ -12,7 +14,9 @@ export class ResearchService {
   constructor(
     private prisma: PrismaService,
     private researchQueue: ResearchQueue,
+    private embeddingsQueue: EmbeddingsQueue,
     private refinementService: RefinementService,
+    private s3Service: S3Service,
   ) {}
 
   /**
@@ -378,6 +382,269 @@ export class ResearchService {
     }
 
     return project;
+  }
+
+  /**
+   * Check if user is the project owner
+   * 
+   * User is considered owner if:
+   * - They are the direct owner (research_projects.owner_id = userId), OR
+   * - They are an active team member with role 'owner'
+   * 
+   * This is stricter than checkProjectAccess - only owners can perform rollback operations.
+   * 
+   * @param researchProjectId - The research project ID
+   * @param userId - The user ID to check
+   * @returns The research project if found and user is owner
+   * @throws NotFoundException if project doesn't exist
+   * @throws ForbiddenException if user is not project owner
+   */
+  private async checkProjectOwner(researchProjectId: string, userId: string) {
+    const project = await this.prisma.researchProject.findUnique({
+      where: { id: researchProjectId },
+      include: {
+        teamMembers: {
+          where: {
+            userId,
+            status: 'active',
+            role: 'owner',
+          },
+        },
+      },
+    });
+
+    if (!project) {
+      throw new NotFoundException('Research project not found');
+    }
+
+    // Check if user is direct owner
+    const isDirectOwner = project.ownerId === userId;
+    
+    // Check if user is team member with owner role
+    const isTeamOwner = project.teamMembers.length > 0;
+
+    if (!isDirectOwner && !isTeamOwner) {
+      throw new ForbiddenException('Only project owners can perform rollback operations');
+    }
+
+    return project;
+  }
+
+  /**
+   * Rollback to a previous report version
+   * 
+   * Creates a new version based on a target version, effectively restoring the project
+   * to that version's state. Only project owners can perform rollback.
+   * 
+   * Process:
+   * 1. Validate user is project owner
+   * 2. Find and validate target version
+   * 3. Verify target version's PDF attachment exists
+   * 4. Create new version in transaction (atomic)
+   * 5. Cleanup vectors for previous version
+   * 6. Trigger embeddings generation for new version
+   * 
+   * @param researchProjectId - The research project ID
+   * @param targetVersionNumber - Optional target version number
+   * @param targetVersionId - Optional target version ID (UUID)
+   * @param userId - The user ID performing the rollback
+   * @returns New version details
+   * @throws NotFoundException if project or target version not found
+   * @throws ForbiddenException if user is not project owner
+   * @throws BadRequestException if target version is invalid
+   */
+  async rollbackToVersion(
+    researchProjectId: string,
+    targetVersionNumber: number | undefined,
+    targetVersionId: string | undefined,
+    userId: string,
+  ) {
+    // Validate at least one identifier is provided
+    if (!targetVersionNumber && !targetVersionId) {
+      throw new BadRequestException('Either target_version_number or target_version_id must be provided');
+    }
+
+    // 1. Validate user is project owner
+    const project = await this.checkProjectOwner(researchProjectId, userId);
+
+    // 2. Find target version
+    let targetVersion;
+    if (targetVersionId) {
+      targetVersion = await this.prisma.reportVersion.findFirst({
+        where: {
+          id: targetVersionId,
+          researchProjectId,
+        },
+        include: {
+          mrpPdfAttachment: true,
+        },
+      });
+    } else if (targetVersionNumber) {
+      targetVersion = await this.prisma.reportVersion.findFirst({
+        where: {
+          researchProjectId,
+          versionNumber: targetVersionNumber,
+        },
+        include: {
+          mrpPdfAttachment: true,
+        },
+      });
+    }
+
+    if (!targetVersion) {
+      throw new NotFoundException(
+        `Target version ${targetVersionId || targetVersionNumber} not found for this research project`,
+      );
+    }
+
+    // 3. Validate target version
+    if (targetVersion.status !== 'ready') {
+      throw new BadRequestException(
+        `Cannot rollback to version ${targetVersion.versionNumber} - it is not ready (status: ${targetVersion.status})`,
+      );
+    }
+
+    if (!targetVersion.mrpPdfAttachment) {
+      throw new BadRequestException(
+        `Cannot rollback to version ${targetVersion.versionNumber} - PDF attachment not found`,
+      );
+    }
+
+    // Verify PDF exists in S3 (validate attachment is accessible)
+    try {
+      await this.s3Service.getFile(targetVersion.mrpPdfAttachment.s3Key);
+    } catch (error) {
+      throw new BadRequestException(
+        `Cannot rollback to version ${targetVersion.versionNumber} - PDF file not accessible in storage`,
+      );
+    }
+
+    // Get current latest version to check if target is already current
+    const latestVersion = await this.prisma.reportVersion.findFirst({
+      where: {
+        researchProjectId,
+      },
+      orderBy: {
+        versionNumber: 'desc',
+      },
+    });
+
+    if (latestVersion && latestVersion.id === targetVersion.id) {
+      throw new BadRequestException(
+        `Cannot rollback to version ${targetVersion.versionNumber} - it is already the current version`,
+      );
+    }
+
+    // 4. Create new version in transaction
+    let result;
+    try {
+      result = await this.prisma.$transaction(async (tx) => {
+        // Get maximum version number atomically
+        const maxVersion = await tx.reportVersion.aggregate({
+          where: {
+            researchProjectId,
+          },
+          _max: {
+            versionNumber: true,
+          },
+        });
+
+        // Calculate new version number
+        const currentMaxVersion = maxVersion._max.versionNumber ?? project.version ?? 0;
+        const newVersionNumber = Math.max(currentMaxVersion, targetVersion.versionNumber) + 1;
+
+        // Create new report version based on target version
+        const newReportVersion = await tx.reportVersion.create({
+          data: {
+            researchProjectId,
+            versionNumber: newVersionNumber,
+            parentReportVersionId: targetVersion.id,
+            status: 'ready',
+            createdBy: userId,
+            mrpPdfAttachmentId: targetVersion.mrpPdfAttachmentId,
+            pageCount: targetVersion.pageCount,
+            fileSizeBytes: targetVersion.fileSizeBytes,
+            notes: `Rollback to version ${targetVersion.versionNumber}`,
+          },
+        });
+
+        // Update research project version number
+        await tx.researchProject.update({
+          where: { id: researchProjectId },
+          data: {
+            version: newVersionNumber,
+          },
+        });
+
+        return {
+          newReportVersion,
+          targetVersion,
+          newVersionNumber,
+          previousVersionId: latestVersion?.id,
+        };
+      });
+    } catch (error) {
+      // Handle unique constraint violation (P2002) as safety net
+      if (
+        error instanceof PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        const target = error.meta?.target;
+        const isVersionNumberConstraint = 
+          Array.isArray(target) && target.includes('version_number') ||
+          (typeof target === 'string' && target.includes('version_number'));
+        
+        if (isVersionNumberConstraint) {
+          throw new ConflictException(
+            'A rollback operation is already in progress for this research project. Please wait for it to complete.',
+          );
+        }
+      }
+      throw error;
+    }
+
+    // 5. Cleanup vectors for previous version (if exists)
+    // This happens outside transaction to avoid long-running operations
+    if (result.previousVersionId) {
+      try {
+        await this.refinementService.cleanupOldVectors(result.previousVersionId);
+      } catch (error) {
+        // Log error but don't fail rollback - cleanup can be retried later
+        console.error(
+          `Failed to cleanup vectors for previous version ${result.previousVersionId}:`,
+          error instanceof Error ? error.message : String(error),
+        );
+      }
+    }
+
+    // 6. Trigger embeddings generation for new version
+    const jobId = uuidv4();
+    await this.embeddingsQueue.embeddingsQueue.add(
+      'generate-embeddings',
+      {
+        job_id: jobId,
+        research_project_id: researchProjectId,
+        report_version_id: result.newReportVersion.id,
+        chunking: {
+          strategy: 'section',
+          max_tokens: 1000,
+          overlap_tokens: 50,
+        },
+      },
+      {
+        jobId: `embeddings-${researchProjectId}-v${result.newVersionNumber}`,
+      },
+    );
+
+    // 7. Return new version details
+    return {
+      version_id: result.newReportVersion.id,
+      version_number: result.newReportVersion.versionNumber,
+      status: result.newReportVersion.status,
+      created_at: result.newReportVersion.createdAt,
+      parent_report_version_id: result.newReportVersion.parentReportVersionId!,
+      research_project_id: researchProjectId,
+    };
   }
 
   /**
