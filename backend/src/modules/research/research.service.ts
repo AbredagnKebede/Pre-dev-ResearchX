@@ -278,7 +278,21 @@ export class ResearchService {
       throw error;
     }
 
-    // 4. Enqueue refinement job (outside transaction to avoid long-running operations)
+    // 4. Cleanup old vectors for the base version (before generating new embeddings)
+    // This happens outside transaction to avoid long-running operations
+    // Cleanup is idempotent and failures are logged but don't block refinement
+    try {
+      await this.vectorCleanupService.cleanupVectorsForVersion(result.baseVersion.id);
+    } catch (error) {
+      // Log error but don't fail refinement - cleanup can be retried later
+      // This is non-blocking because we'll generate fresh embeddings for the new version
+      console.error(
+        `Failed to cleanup vectors for base version ${result.baseVersion.id} before refinement:`,
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+
+    // 5. Enqueue refinement job (outside transaction to avoid long-running operations)
     const jobId = uuidv4();
     await this.researchQueue.refinementsQueue.add(
       'process-refinement',

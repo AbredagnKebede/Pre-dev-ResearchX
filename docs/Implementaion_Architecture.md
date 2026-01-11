@@ -868,9 +868,9 @@ Follow patterns from skeleton code.
 - [x] LLM fallback works (OpenAI → Anthropic → Gemini)
 - [x] Full research flow works with real AI
 - [x] Refinement flow updates only requested sections
-- [ ] Version history tracks all iterations
-- [ ] Rollback restores previous version correctly
-- [ ] Vector cleanup removes old embeddings on version update
+- [x] Version history tracks all iterations
+- [x] Rollback restores previous version correctly
+- [x] Vector cleanup removes old embeddings on version update
 - [ ] Export generates DOCX/MD/HTML successfully
 - [ ] Export files stored in S3 and accessible via presigned URLs
 
