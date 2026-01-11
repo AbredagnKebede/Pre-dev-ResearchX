@@ -215,20 +215,10 @@ export async function processRefinement(job: Job) {
       cachedTasksData,
     );
 
-    // 8. Cleanup old vectors (don't fail if this fails)
-    try {
-      // Note: Pinecone cleanup would be done here, but we need the Pinecone client
-      // For now, we'll just delete mrp_chunks
-      await prisma.mrpChunk.deleteMany({
-        where: {
-          reportVersionId: base_report_version_id,
-        },
-      });
-      console.log(`[Refinement Processor] Cleaned up old chunks for version ${baseVersion.versionNumber}`);
-    } catch (error) {
-      console.error(`[Refinement Processor] Warning: Failed to cleanup old vectors:`, error);
-      // Continue - cleanup can be retried later
-    }
+    // 8. Note: Vector cleanup is now handled in the backend (research.service.ts)
+    // before enqueueing the refinement job. This ensures complete cleanup
+    // (both Pinecone and PostgreSQL) using the VectorCleanupService.
+    // No cleanup needed here in the worker.
 
     // 9. Update report version with synthesized content
     // Note: In a real system, we might store the markdown in a separate table
