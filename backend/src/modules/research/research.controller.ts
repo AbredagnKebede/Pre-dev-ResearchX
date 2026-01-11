@@ -16,7 +16,8 @@ import { ResearchService } from './research.service';
 import { SubmitResearchDto } from './dto/submit-research.dto';
 import { RefineResearchDto } from './dto/refine-research.dto';
 import { RefineResearchResponseDto } from './dto/refine-research-response.dto';
-import { ResearchProjectResponseDto, ResearchStatusResponseDto, ResearchListResponseDto, AvailableSectionsResponseDto, VersionHistoryResponseDto } from './dto/research-response.dto';
+import { ResearchProjectResponseDto, ResearchStatusResponseDto, ResearchListResponseDto, AvailableSectionsResponseDto, VersionHistoryResponseDto, RollbackResponseDto } from './dto/research-response.dto';
+import { RollbackResearchDto } from './dto/rollback-research.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { S3Service } from '../../common/s3/s3.service';
@@ -213,6 +214,43 @@ export class ResearchController {
     @Query('limit', new DefaultValuePipe(20), ParseIntPipe) limit: number,
   ): Promise<VersionHistoryResponseDto> {
     return this.researchService.getVersionHistory(researchId, userId, page, limit);
+  }
+
+  @Post(':id/rollback')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({ summary: 'Rollback to a previous report version' })
+  @ApiResponse({
+    status: 202,
+    description: 'Rollback completed successfully - new version created',
+    type: RollbackResponseDto,
+  })
+  @ApiResponse({
+    status: 400,
+    description: 'Invalid request - missing version identifier, invalid target version, or trying to rollback to current version',
+  })
+  @ApiResponse({
+    status: 403,
+    description: 'User is not a project owner - only owners can perform rollback',
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'Research project or target version not found',
+  })
+  @ApiResponse({
+    status: 500,
+    description: 'Internal server error - S3 file retrieval or database operation failed',
+  })
+  async rollbackResearch(
+    @CurrentUser('sub') userId: string,
+    @Param('id') researchId: string,
+    @Body() dto: RollbackResearchDto,
+  ): Promise<RollbackResponseDto> {
+    return this.researchService.rollbackToVersion(
+      researchId,
+      dto.target_version_number,
+      dto.target_version_id,
+      userId,
+    );
   }
 }
 
