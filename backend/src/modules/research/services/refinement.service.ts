@@ -1,6 +1,5 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../../common/prisma/prisma.service';
-import { PineconeService } from '../../../common/pinecone/pinecone.service';
 
 export interface AffectedTask {
   taskId: string;
@@ -24,7 +23,6 @@ export class RefinementService {
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly pineconeService: PineconeService,
   ) {}
 
   /**
@@ -201,37 +199,5 @@ export class RefinementService {
     return uniqueCachedTasks;
   }
 
-  /**
-   * Cleanup old vectors and chunks for a previous report version
-   * @param reportVersionId Report version ID to cleanup
-   */
-  async cleanupOldVectors(reportVersionId: string): Promise<void> {
-    this.logger.log(`Cleaning up vectors and chunks for report version: ${reportVersionId}`);
-
-    try {
-      // Delete Pinecone vectors
-      if (this.pineconeService.isAvailable()) {
-        const deletedCount = await this.pineconeService.deleteVectorsByReportVersion(reportVersionId);
-        this.logger.log(`Deleted ${deletedCount} Pinecone vectors`);
-      } else {
-        this.logger.warn('Pinecone service not available - skipping vector deletion');
-      }
-
-      // Delete mrp_chunks from PostgreSQL
-      const deletedChunks = await this.prisma.mrpChunk.deleteMany({
-        where: {
-          reportVersionId,
-        },
-      });
-
-      this.logger.log(`Deleted ${deletedChunks.count} mrp_chunks from PostgreSQL`);
-    } catch (error) {
-      // Log error but don't fail the refinement - cleanup can be retried later
-      this.logger.error(
-        `Failed to cleanup vectors for report version ${reportVersionId}: ${error instanceof Error ? error.message : String(error)}`,
-      );
-      // Don't throw - allow refinement to continue even if cleanup fails
-    }
-  }
 }
 
