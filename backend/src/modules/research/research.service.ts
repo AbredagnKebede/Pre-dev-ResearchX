@@ -6,6 +6,7 @@ import { S3Service } from '../../common/s3/s3.service';
 import { SubmitResearchDto } from './dto/submit-research.dto';
 import { RefineResearchDto } from './dto/refine-research.dto';
 import { RefinementService } from './services/refinement.service';
+import { VectorCleanupService } from './services/vector-cleanup.service';
 import { PrismaClientKnownRequestError } from '@prisma/client/runtime/library';
 import { v4 as uuidv4 } from 'uuid';
 
@@ -16,6 +17,7 @@ export class ResearchService {
     private researchQueue: ResearchQueue,
     private embeddingsQueue: EmbeddingsQueue,
     private refinementService: RefinementService,
+    private vectorCleanupService: VectorCleanupService,
     private s3Service: S3Service,
   ) {}
 
@@ -299,7 +301,7 @@ export class ResearchService {
       },
     );
 
-    // 5. Return response
+    // 6. Return response
     return {
       refinement_id: jobId,
       research_project_id: researchId,
@@ -605,11 +607,13 @@ export class ResearchService {
 
     // 5. Cleanup vectors for previous version (if exists)
     // This happens outside transaction to avoid long-running operations
+    // Cleanup is idempotent and failures are logged but don't block rollback
     if (result.previousVersionId) {
       try {
-        await this.refinementService.cleanupOldVectors(result.previousVersionId);
+        await this.vectorCleanupService.cleanupVectorsForVersion(result.previousVersionId);
       } catch (error) {
         // Log error but don't fail rollback - cleanup can be retried later
+        // This is non-blocking because we'll generate fresh embeddings for the new version
         console.error(
           `Failed to cleanup vectors for previous version ${result.previousVersionId}:`,
           error instanceof Error ? error.message : String(error),
