@@ -109,3 +109,23 @@ export class VersionHistoryResponseDto {
   pagination!: PaginationMetaDto;
 }
 
+export class RollbackResponseDto {
+  @ApiProperty({ description: 'New version ID created from rollback' })
+  version_id!: string;
+
+  @ApiProperty({ description: 'New version number' })
+  version_number!: number;
+
+  @ApiProperty({ description: 'Version status', enum: ['generating', 'ready', 'failed'] })
+  status!: string;
+
+  @ApiProperty({ description: 'Creation timestamp' })
+  created_at!: Date;
+
+  @ApiProperty({ description: 'Parent version ID (the version rolled back to)' })
+  parent_report_version_id!: string;
+
+  @ApiProperty({ description: 'Research project ID' })
+  research_project_id!: string;
+}
+
