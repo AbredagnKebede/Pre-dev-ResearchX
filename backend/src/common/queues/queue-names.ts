@@ -11,6 +11,7 @@ export const QUEUE_NAMES = {
   EMBEDDINGS_GENERATE: 'embeddings-generate',
   NOTIFICATIONS_EMAIL: 'notifications-email',
   RETENTION_CLEANUP: 'retention-cleanup',
+  EXPORTS_GENERATION: 'exports-generation',
 } as const;
 
 export type QueueName = typeof QUEUE_NAMES[keyof typeof QUEUE_NAMES];
