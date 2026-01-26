@@ -236,3 +236,116 @@ async function generateDocx(markdown: string, title: string): Promise<Buffer> {
 
   return await Packer.toBuffer(doc);
 }
+
+/**
+ * Generate HTML from markdown
+ */
+function generateHtml(markdown: string, title: string): string {
+  // Convert markdown to HTML
+  const htmlContent = marked(markdown, {
+    breaks: true,
+    gfm: true,
+  });
+
+  // Wrap in professional HTML document
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>${title}</title>
+  <style>
+    body {
+      font-family: 'Georgia', 'Times New Roman', serif;
+      line-height: 1.6;
+      max-width: 900px;
+      margin: 0 auto;
+      padding: 40px 20px;
+      color: #333;
+      background-color: #fff;
+    }
+    h1 {
+      color: #2c3e50;
+      border-bottom: 3px solid #3498db;
+      padding-bottom: 10px;
+      margin-top: 30px;
+      font-size: 2.5em;
+    }
+    h2 {
+      color: #34495e;
+      margin-top: 25px;
+      border-bottom: 2px solid #ecf0f1;
+      padding-bottom: 5px;
+      font-size: 2em;
+    }
+    h3 {
+      color: #7f8c8d;
+      margin-top: 20px;
+      font-size: 1.5em;
+    }
+    p {
+      margin: 15px 0;
+      text-align: justify;
+    }
+    ul, ol {
+      margin: 15px 0;
+      padding-left: 30px;
+    }
+    li {
+      margin: 8px 0;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 20px 0;
+    }
+    th, td {
+      border: 1px solid #ddd;
+      padding: 12px;
+      text-align: left;
+    }
+    th {
+      background-color: #3498db;
+      color: white;
+    }
+    strong {
+      color: #2c3e50;
+      font-weight: 600;
+    }
+    code {
+      background-color: #f4f4f4;
+      padding: 2px 6px;
+      border-radius: 3px;
+      font-family: 'Courier New', monospace;
+    }
+    pre {
+      background-color: #f4f4f4;
+      padding: 15px;
+      border-radius: 5px;
+      overflow-x: auto;
+    }
+    blockquote {
+      border-left: 4px solid #3498db;
+      margin: 20px 0;
+      padding-left: 20px;
+      color: #555;
+      font-style: italic;
+    }
+    hr {
+      border: none;
+      border-top: 2px solid #ecf0f1;
+      margin: 30px 0;
+    }
+    @media print {
+      body {
+        padding: 0;
+      }
+    }
+  </style>
+</head>
+<body>
+  <h1>${title}</h1>
+  ${htmlContent}
+</body>
+</html>`;
+}
