@@ -349,3 +349,113 @@ function generateHtml(markdown: string, title: string): string {
 </body>
 </html>`;
 }
+
+/**
+ * Process export generation job
+ */
+export async function processExportGeneration(job: Job) {
+  const { research_project_id, report_version_id, format, requested_by, export_id } = job.data;
+
+  console.log(
+    `[Export Processor] Generating ${format.toUpperCase()} export for project ${research_project_id}, version ${report_version_id}`,
+  );
+
+  try {
+    // Fetch report version and project details
+    const reportVersion = await prisma.reportVersion.findUnique({
+      where: { id: report_version_id },
+      include: {
+        researchProject: true,
+      },
+    });
+
+    if (!reportVersion) {
+      throw new Error(`Report version not found: ${report_version_id}`);
+    }
+
+    if (reportVersion.status !== 'ready') {
+      throw new Error(`Report version is not ready for export. Status: ${reportVersion.status}`);
+    }
+
+    const project = reportVersion.researchProject;
+
+    // Aggregate markdown content from research tasks
+    const markdownContent = await aggregateMarkdownFromTasks(research_project_id);
+
+    // Generate export based on format
+    let fileBuffer: Buffer;
+    let fileExtension: string;
+    let contentType: string;
+    let fileName: string;
+
+    switch (format) {
+      case 'docx': {
+        fileBuffer = await generateDocx(markdownContent, project.title);
+        fileExtension = 'docx';
+        contentType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+        fileName = `research_report_v${reportVersion.versionNumber}.docx`;
+        break;
+      }
+      case 'md': {
+        // Clean up markdown (remove extra whitespace, ensure consistent line breaks)
+        const cleanedMarkdown = markdownContent
+          .split('\n')
+          .map((line) => line.trimEnd())
+          .join('\n')
+          .replace(/\n{3,}/g, '\n\n');
+        fileBuffer = Buffer.from(cleanedMarkdown, 'utf-8');
+        fileExtension = 'md';
+        contentType = 'text/markdown';
+        fileName = `research_report_v${reportVersion.versionNumber}.md`;
+        break;
+      }
+      case 'html': {
+        const htmlContent = generateHtml(markdownContent, project.title);
+        fileBuffer = Buffer.from(htmlContent, 'utf-8');
+        fileExtension = 'html';
+        contentType = 'text/html';
+        fileName = `research_report_v${reportVersion.versionNumber}.html`;
+        break;
+      }
+      default:
+        throw new Error(`Unsupported export format: ${format}`);
+    }
+
+    // Generate S3 key
+    const s3Key = `exports/${research_project_id}/${export_id}.${fileExtension}`;
+
+    // Upload to S3
+    await uploadToS3(s3Key, fileBuffer, contentType);
+
+    // Create attachment record
+    const attachment = await prisma.attachment.create({
+      data: {
+        researchProjectId: research_project_id,
+        uploadedBy: requested_by,
+        kind: 'export',
+        fileName,
+        contentType,
+        sizeBytes: BigInt(fileBuffer.length),
+        s3Key,
+      },
+    });
+
+    console.log(
+      `[Export Processor] Export generated and uploaded successfully. Attachment ID: ${attachment.id}`,
+    );
+
+    return {
+      research_project_id,
+      report_version_id,
+      export_id,
+      attachment_id: attachment.id,
+      format,
+      status: 'completed',
+    };
+  } catch (error) {
+    console.error(`[Export Processor] Error generating export:`, error);
+
+    // Log error details but don't update DB (BullMQ will handle retries)
+    throw error;
+  }
+}
