@@ -41,16 +41,20 @@ export class BenchmarkScoreService {
     const systemPrompt = BENCHMARK_SCORES_SYSTEM_PROMPT;
     const userPrompt = buildBenchmarkScoresUserPrompt(projectData, tasksData);
 
-    const messages: ChatMessage[] = [
-      { role: 'system', content: systemPrompt },
-      { role: 'user', content: userPrompt },
-    ];
-
     let lastError: Error | null = null;
+    let lastRawContent: string | null = null;
 
     // Retry logic for JSON parsing failures
     for (let attempt = 1; attempt <= INTEGRATION_AI_CONFIG.MAX_JSON_PARSE_RETRIES; attempt++) {
       try {
+        const messages = this.buildBenchmarkScoreMessages(
+          systemPrompt,
+          userPrompt,
+          attempt,
+          lastRawContent,
+          lastError,
+        );
+
         const response = await this.llmAdapter.chat({
           messages,
           temperature: INTEGRATION_AI_CONFIG.DEFAULT_TEMPERATURE,
@@ -64,6 +68,7 @@ export class BenchmarkScoreService {
           return scores;
         } catch (parseError) {
           lastError = parseError instanceof Error ? parseError : new Error(String(parseError));
+          lastRawContent = response.content;
           
           if (attempt < INTEGRATION_AI_CONFIG.MAX_JSON_PARSE_RETRIES) {
             const delayMs = INTEGRATION_AI_CONFIG.JSON_REPAIR_BASE_DELAY_MS * attempt;
@@ -281,6 +286,75 @@ export class BenchmarkScoreService {
         ? entryObj.concerns.filter((c: unknown) => typeof c === 'string')
         : [],
     };
+  }
+
+  /**
+   * Build LLM chat messages for benchmark scoring.
+   *
+   * On the first attempt we send the base system + user prompts only.
+   * On subsequent attempts after a JSON parse failure, we append an explicit
+   * correction instruction that:
+   * - Explains that the previous response was invalid JSON.
+   * - Reiterates the required JSON-only contract and schema shape.
+   * - Optionally includes a truncated preview of the invalid payload so the
+   *   model can correct structural issues rather than inventing new content.
+   */
+  private buildBenchmarkScoreMessages(
+    systemPrompt: string,
+    userPrompt: string,
+    attempt: number,
+    lastRawContent: string | null,
+    lastError: Error | null,
+  ): ChatMessage[] {
+    const baseMessages: ChatMessage[] = [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userPrompt },
+    ];
+
+    if (attempt === 1 || !lastRawContent || !lastError) {
+      return baseMessages;
+    }
+
+    const maxPreviewLength = 1000;
+    const truncatedContent =
+      lastRawContent.length > maxPreviewLength
+        ? `${lastRawContent.slice(0, maxPreviewLength)}...`
+        : lastRawContent;
+
+    const correctionInstruction = [
+      'The previous response you generated for benchmark scores was not valid JSON and could not be parsed.',
+      'Regenerate the benchmark scores as a single, strictly valid JSON object with this exact top-level structure:',
+      '',
+      '{',
+      '  "scores": {',
+      '    "market_viability": number,',
+      '    "implementation_difficulty": number,',
+      '    "competitive_advantage": number,',
+      '    "financial_feasibility": number,',
+      '    "overall_success_probability": number',
+      '  },',
+      '  "reasoning": {',
+      '    "market_viability": { "score": number, "factors": string[], "evidence": string[], "concerns": string[] },',
+      '    "implementation_difficulty": { "score": number, "factors": string[], "evidence": string[], "concerns": string[] },',
+      '    "competitive_advantage": { "score": number, "factors": string[], "evidence": string[], "concerns": string[] },',
+      '    "financial_feasibility": { "score": number, "factors": string[], "evidence": string[], "concerns": string[] },',
+      '    "overall_success_probability": { "score": number, "factors": string[], "evidence": string[], "concerns": string[] }',
+      '  }',
+      '}',
+      '',
+      'Important output rules:',
+      '- Respond with JSON only.',
+      '- Do not include markdown, code fences, comments, or ellipsis ("...").',
+      '- Do not include any natural-language explanation outside of the JSON object.',
+      '',
+      'Here is your previous invalid JSON response for reference (truncated):',
+      truncatedContent,
+    ].join('\n');
+
+    return [
+      ...baseMessages,
+      { role: 'user', content: correctionInstruction },
+    ];
   }
 
   /**

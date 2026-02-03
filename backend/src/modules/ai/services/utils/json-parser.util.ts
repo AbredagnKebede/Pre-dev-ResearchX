@@ -100,21 +100,60 @@ export function validateAndFixJson(
 }
 
 /**
- * Parse and clean JSON content from LLM response
- * Returns parsed object or throws error
+ * Extract the most likely JSON object from a response string.
+ * 
+ * This is intentionally conservative: it trims obvious leading/trailing noise
+ * (such as prose before the first `{` or after the last `}`) without trying
+ * to "repair" arbitrarily malformed content. Structural repair is delegated
+ * to `validateAndFixJson`.
+ */
+function extractJsonSegment(content: string): string {
+  const trimmed = content.trim();
+
+  const firstBrace = trimmed.indexOf('{');
+  const lastBrace = trimmed.lastIndexOf('}');
+
+  // If we cannot find a plausible JSON object, return the original content
+  // and let downstream validation / parsing surface a clear error.
+  if (firstBrace === -1 || lastBrace === -1 || lastBrace <= firstBrace) {
+    return trimmed;
+  }
+
+  return trimmed.substring(firstBrace, lastBrace + 1).trim();
+}
+
+/**
+ * Parse and clean JSON content from LLM response.
+ *
+ * Responsibilities:
+ * - Strip markdown code fences.
+ * - Isolate the main JSON object from any surrounding prose.
+ * - Perform minimal structural repair for truncated braces/brackets.
+ * - Surface clear, debuggable errors when parsing still fails.
  */
 export function parseJsonResponse<T>(
   content: string,
   logger?: Logger,
 ): T {
   try {
-    // Clean content: remove markdown code blocks if present
+    // Step 1: Clean content: remove markdown code blocks if present
     let cleanedContent = cleanJsonResponse(content);
+
+    // Step 2: Isolate the JSON object from any surrounding explanation text
+    cleanedContent = extractJsonSegment(cleanedContent);
     
-    // Validate JSON structure before parsing
-    cleanedContent = validateAndFixJson(cleanedContent, logger);
+    // Step 3: If the model clearly truncated the response with ellipsis,
+    // let JSON.parse fail fast rather than attempting aggressive repair.
+    if (cleanedContent.includes('...')) {
+      logger?.warn(
+        'JSON response appears truncated (contains "..."). Parsing may fail and trigger a retry.',
+      );
+    }
     
-    return JSON.parse(cleanedContent) as T;
+    // Step 4: Validate JSON structure before parsing
+    const structurallyValidated = validateAndFixJson(cleanedContent, logger);
+    
+    return JSON.parse(structurallyValidated) as T;
   } catch (error) {
     if (error instanceof SyntaxError) {
       // Log the problematic content for debugging (truncated to avoid log spam)
