@@ -129,3 +129,19 @@ export class RollbackResponseDto {
   research_project_id!: string;
 }
 
+export class ExportResponseDto {
+  @ApiProperty({ description: 'Export job ID (attachment ID after completion)' })
+  export_id!: string;  @ApiProperty({ description: 'Export status', enum: ['queued'] })
+  status!: 'queued';
+
+  @ApiProperty({ description: 'Estimated completion time in seconds' })
+  estimated_completion_seconds!: number;
+}
+
+export class ExportDownloadResponseDto {
+  @ApiProperty({ description: 'Presigned download URL' })
+  download_url!: string;
+
+  @ApiProperty({ description: 'URL expiration time in seconds' })
+  expires_in!: number;
+}
