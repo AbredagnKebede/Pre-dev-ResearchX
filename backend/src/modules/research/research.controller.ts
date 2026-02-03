@@ -16,8 +16,9 @@ import { ResearchService } from './research.service';
 import { SubmitResearchDto } from './dto/submit-research.dto';
 import { RefineResearchDto } from './dto/refine-research.dto';
 import { RefineResearchResponseDto } from './dto/refine-research-response.dto';
-import { ResearchProjectResponseDto, ResearchStatusResponseDto, ResearchListResponseDto, AvailableSectionsResponseDto, VersionHistoryResponseDto, RollbackResponseDto } from './dto/research-response.dto';
+import { ResearchProjectResponseDto, ResearchStatusResponseDto, ResearchListResponseDto, AvailableSectionsResponseDto, VersionHistoryResponseDto, RollbackResponseDto, ExportResponseDto, ExportDownloadResponseDto } from './dto/research-response.dto';
 import { RollbackResearchDto } from './dto/rollback-research.dto';
+import { ExportResearchDto } from './dto/export-research.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { S3Service } from '../../common/s3/s3.service';
@@ -251,6 +252,57 @@ export class ResearchController {
       dto.target_version_id,
       userId,
     );
+  }
+
+  @Post(':id/export')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({ summary: 'Request export generation for a research report' })
+  @ApiResponse({
+    status: 202,
+    description: 'Export generation queued successfully',
+    type: ExportResponseDto,
+  })
+  @ApiResponse({
+    status: 400,
+    description: 'Invalid format or version not ready for export',
+  })
+  @ApiResponse({
+    status: 403,
+    description: 'User does not have access to this research project',
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'Research project or version not found',
+  })
+  async requestExport(
+    @CurrentUser('sub') userId: string,
+    @Param('id') researchId: string,
+    @Body() dto: ExportResearchDto,
+  ): Promise<ExportResponseDto> {
+    return this.researchService.requestExport(researchId, userId, dto);
+  }
+
+  @Get(':id/exports/:exportId/download')
+  @ApiOperation({ summary: 'Get presigned download URL for an export' })
+  @ApiResponse({
+    status: 200,
+    description: 'Presigned download URL',
+    type: ExportDownloadResponseDto,
+  })
+  @ApiResponse({
+    status: 403,
+    description: 'User does not have access to this research project',
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'Export not found',
+  })
+  async downloadExport(
+    @CurrentUser('sub') userId: string,
+    @Param('id') researchId: string,
+    @Param('exportId') exportId: string,
+  ): Promise<ExportDownloadResponseDto> {
+    return this.researchService.getExportDownloadUrl(researchId, exportId, userId);
   }
 }
 
