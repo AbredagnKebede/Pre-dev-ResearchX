@@ -876,14 +876,23 @@ export class ResearchService {
     // Check user has access to project
     await this.checkProjectAccess(researchProjectId, userId);
 
-    // Find export attachment
-    const attachment = await this.prisma.attachment.findFirst({
-      where: {
-        id: exportId,
-        researchProjectId,
-        kind: 'export',
-      },
-    });
+    // Find export attachment: worker stores file at exports/{projectId}/{exportId}.{ext},
+    // so resolve by id first, then by s3Key prefix so download works even if attachment.id != export_id
+    const attachment =
+      (await this.prisma.attachment.findFirst({
+        where: {
+          id: exportId,
+          researchProjectId,
+          kind: 'export',
+        },
+      })) ??
+      (await this.prisma.attachment.findFirst({
+        where: {
+          researchProjectId,
+          kind: 'export',
+          s3Key: { startsWith: `exports/${researchProjectId}/${exportId}.` },
+        },
+      }));
 
     if (!attachment) {
       throw new NotFoundException('Export not found');
