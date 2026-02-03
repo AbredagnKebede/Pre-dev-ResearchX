@@ -430,6 +430,7 @@ export async function processExportGeneration(job: Job) {
     // Create attachment record
     const attachment = await prisma.attachment.create({
       data: {
+        id: export_id,
         researchProjectId: research_project_id,
         uploadedBy: requested_by,
         kind: 'export',
