@@ -238,12 +238,14 @@ model Attachment {
   researchProjectId String   @map("research_project_id") @db.Uuid
   uploadedBy        String?  @map("uploaded_by") @db.Uuid
   kind              String   @db.VarChar(50) // user_upload, generated_report, export
+  status            String   @default("pending") @db.VarChar(20) // pending, completed, failed
   fileName          String   @map("file_name") @db.VarChar(500)
   contentType       String?  @map("content_type") @db.VarChar(200)
   sizeBytes         BigInt?  @map("size_bytes")
   checksumSha256    String?  @map("checksum_sha256") @db.VarChar(64)
   s3Key             String   @map("s3_key") @db.Text
   createdAt         DateTime @default(now()) @map("created_at") @db.Timestamp(6)
+  updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamp(6)
 
   // Relations
   researchProject ResearchProject @relation(fields: [researchProjectId], references: [id], onDelete: Cascade)

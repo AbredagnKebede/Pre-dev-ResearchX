@@ -1,7 +1,9 @@
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
+import { NestExpressApplication } from '@nestjs/platform-express';
 import cookieParser from 'cookie-parser';
+import * as express from 'express';
 import { AppModule } from './app.module';
 
 // Patch JSON.stringify to handle BigInt values
@@ -10,7 +12,24 @@ import { AppModule } from './app.module';
 };
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
+    rawBody: true,
+  });
+
+  // Configure raw body parser for file upload endpoint
+  // This must be before other body parsers to intercept the request
+  // Use verify callback to preserve raw body for NestJS rawBody property
+  app.use(
+    '/api/v1/files/upload',
+    express.raw({
+      type: '*/*',
+      limit: '21mb',
+      verify: (req: any, _res, buf) => {
+        // Store raw body buffer for NestJS to access via req.rawBody
+        req.rawBody = buf;
+      },
+    }),
+  );
 
   // Cookie parser middleware
   app.use(cookieParser());

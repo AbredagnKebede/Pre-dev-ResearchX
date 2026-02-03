@@ -9,6 +9,7 @@ import { AuthModule } from './modules/auth/auth.module';
 import { ResearchModule } from './modules/research/research.module';
 import { UsersModule } from './modules/users/users.module';
 import { AIModule } from './modules/ai/ai.module';
+import { FilesModule } from './modules/files/files.module';
 
 @Module({
   imports: [
@@ -29,6 +30,7 @@ import { AIModule } from './modules/ai/ai.module';
     ResearchModule,
     UsersModule,
     AIModule,
+    FilesModule,
   ],
   controllers: [AppController],
   providers: [],

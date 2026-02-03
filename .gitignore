@@ -64,3 +64,6 @@ Feature_Arichtecture/
 # Secret Prompts
 integration-ai-prompts.ts
 project-manager-ai-prompts.ts
+
+# Experimental files
+experimental_files/
