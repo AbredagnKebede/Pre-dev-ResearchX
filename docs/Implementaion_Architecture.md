@@ -871,13 +871,13 @@ Follow patterns from skeleton code.
 - [x] Version history tracks all iterations
 - [x] Rollback restores previous version correctly
 - [x] Vector cleanup removes old embeddings on version update
-- [ ] Export generates DOCX/MD/HTML successfully
-- [ ] Export files stored in S3 and accessible via presigned URLs
+- [x] Export generates DOCX/MD/HTML successfully
+- [x] Export files stored in S3 and accessible via presigned URLs
 
 **Status:**
 - [ ] To-Do
-- [x] In Progress
-- [ ] Done
+- [ ] In Progress
+- [x] Done
 
 ---
 
@@ -906,8 +906,8 @@ GET    /api/v1/files/{attachmentId}        # metadata (authz enforced)
 ```
 
 **How to Build:**
-1. Use NestJS Service Template for files service - for now skip this process
-2. Use NestJS Controller Template for endpoints - for now skip this process
+1. Use NestJS Service Template for files service - for now skip this process and create your own 
+2. Use NestJS Controller Template for endpoints - for now skip this process and create your own 
 3. Implement S3 presigned URL generation:
    - Generate presigned PUT URL with expiration (15 minutes)
    - Create `attachments` row with `kind=user_upload`, `status=pending`
@@ -930,17 +930,17 @@ researchx-prod-documents/
 ```
 
 **Verification Checklist:**
-- [ ] Presigned URL generation works
-- [ ] Client can upload file to S3
-- [ ] Upload completion updates metadata
+- [x] Presigned URL generation works
+- [x] Client can upload file to S3
+- [x] Upload completion updates metadata
 - [ ] File retrieval enforces authorization
 - [ ] Checksum validation works (if implemented)
-- [ ] File size limits enforced
+- [x] File size limits enforced
 
 **Status:**
 - [ ] To-Do
 - [ ] In Progress
-- [ ] Done
+- [x] Done
 
 ---
 
@@ -962,11 +962,10 @@ researchx-prod-documents/
 - OSINT AI (Premium+)
 
 **How to Build:**
-1. Copy Expert AI Agent Template
-2. Customize domain-specific logic
-3. Implement domain prompts
-4. Test individually
-5. Integrate with orchestration
+1. Use the ready-to-use **AI Prompt for Remaining Expert Agents** in `AI_BUILD_STRATEGY.md` § 3.4 (follows existing Market Intelligence, Finance, Engineering agent pattern).
+2. Implement the five missing agents: Consumer Psychology, Legal/Policy, Marketing, Risk Analysis, OSINT (Premium+).
+3. Copy pattern from `backend/src/modules/ai/agents/implementations/market-intelligence-agent.ts` (and finance-agent, engineering-agent); wire each in `agent-initializer.service.ts` and remove from mock list.
+4. Test individually, then integrate with orchestration.
 
 **Verification Checklist:**
 - [ ] All agents execute successfully

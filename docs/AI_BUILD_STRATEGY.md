@@ -980,6 +980,185 @@ Critical Rules:
 - `POST /api/v1/files/complete-upload`
 - `GET /api/v1/files/{attachmentId}`
 
+**AI Prompt for Files & Uploads Service:**
+I'm implementing the Files & Uploads Service for ResearchX.
+
+Reference:
+- docs/system_build_guide.md Section 7.1.8 (Files & Uploads Endpoints)
+- docs/system_build_guide.md Section 8.1.4 (AWS S3)
+- docs/Implementation_Architecture.md Step 14.5 (Files & Uploads Service)
+- Existing S3 service with presigned upload + download support (see "AI Prompt for S3 Presigned URL Enhancement")
+
+Goal:
+Implement a minimal, production-grade file upload flow using S3 presigned URLs, with proper attachment metadata storage and authorization.
+
+API Endpoints to build (NestJS, TypeScript):
+1. POST /api/v1/files/presign-upload
+2. POST /api/v1/files/complete-upload
+3. GET  /api/v1/files/{attachmentId}
+
+Assumptions:
+- Backend: NestJS + TypeScript, Prisma for DB.
+- There is an `attachments` table (from system_build_guide.md, Section 8.1.1) with at least:
+  - id (UUID)
+  - research_project_id (UUID)
+  - kind (enum: 'user_upload' | 'export' | ...)
+  - status (enum: 'pending' | 'completed' | 'failed')
+  - file_name (string)
+  - content_type (string)
+  - size_bytes (bigint)
+  - s3_key (string)
+  - checksum (string, nullable)
+  - created_by (user_id)
+  - created_at / updated_at
+- There is a JWT-based auth system already in place and a way to check that a user has access to a given research project (viewer/editor/owner).
+- S3 bucket structure follows:
+  researchx-prod-documents/
+    ├── attachments/{research_id}/...
+
+Use:
+- NestJS Service + Controller patterns (you can follow the existing NestJS templates used elsewhere in the project).
+- Existing `S3Service` with:
+  - generatePresignedUploadUrl(key: string, contentType: string, expiresInSeconds?: number)
+  - getPresignedUrl(key: string, expiresInSeconds?: number)
+
+Detailed requirements:
+
+1. Endpoint: POST /api/v1/files/presign-upload
+   - Auth: Required (JWT).
+   - Request body:
+     {
+       "research_project_id": "uuid",
+       "file_name": "string",
+       "content_type": "string",
+       "size_bytes": number
+     }
+   - Behavior:
+     a. Validate request body (Zod / class-validator):
+        - research_project_id is valid UUID.
+        - file_name is non-empty.
+        - content_type is an allowed MIME type (e.g., pdf, png, jpeg, docx, etc.).
+        - size_bytes is > 0 and below a configured max (e.g., 20 MB; make this configurable).
+     b. Check that the authenticated user has at least viewer/editor/owner role on the specified research project.
+     c. Generate an S3 key using the pattern:
+        `attachments/{research_project_id}/{generated_uuid_or_safe_filename}`
+        (Do NOT trust the raw file name for the key; sanitize or use a UUID.)
+     d. Create a new `attachments` row with:
+        - kind = 'user_upload'
+        - status = 'pending'
+        - research_project_id
+        - file_name (original client file name)
+        - content_type
+        - size_bytes (expected)
+        - s3_key
+        - created_by = current user id
+     e. Use S3Service.generatePresignedUploadUrl(...) to generate a presigned PUT URL:
+        - expiry: 15 minutes (900 seconds)
+        - enforce Content-Type in the signed request.
+     f. Response:
+        {
+          "attachment_id": "uuid",
+          "upload_url": "string",
+          "upload_headers": {
+            "Content-Type": "..."
+          },
+          "expires_in": 900
+        }
+
+2. Endpoint: POST /api/v1/files/complete-upload
+   - Auth: Required (JWT).
+   - Request body:
+     {
+       "attachment_id": "uuid",
+       "checksum"?: "string"  // optional, e.g., SHA-256
+     }
+   - Behavior:
+     a. Find the `attachments` row by id.
+     b. Verify:
+        - attachment exists.
+        - status is currently 'pending' (idempotent: if already 'completed', just return the final state).
+        - current user has access to the associated research project.
+     c. (Optional but design for it): If checksum is provided:
+        - Persist it to attachments.checksum.
+        - Leave a clear TODO / extension point to hook in real checksum verification against S3 metadata later.
+     d. Update status to 'completed' and set updated_at.
+     e. Response:
+        {
+          "attachment_id": "uuid",
+          "status": "completed"
+        }
+
+3. Endpoint: GET /api/v1/files/{attachmentId}
+   - Auth: Required (JWT).
+   - Path param: attachmentId (UUID).
+   - Query param (optional): include_download_url=true|false (default false).
+   - Behavior:
+     a. Find `attachments` row by id.
+     b. Check user has permission on associated research project.
+     c. Return attachment metadata:
+        {
+          "attachment_id": "uuid",
+          "research_project_id": "uuid",
+          "kind": "user_upload" | "export" | ...,
+          "status": "pending" | "completed" | "failed",
+          "file_name": "string",
+          "content_type": "string",
+          "size_bytes": number,
+          "checksum": "string | null",
+          "created_by": "uuid",
+          "created_at": "ISO timestamp"
+        }
+     d. If include_download_url=true and status='completed':
+        - Use S3Service.getPresignedUrl(...) to generate a presigned GET URL (expiry: 1 hour).
+        - Add:
+          "download_url": "string",
+          "download_expires_in": 3600
+
+Security & validation rules:
+- Enforce strict MIME whitelist for `content_type`.
+- Enforce max file size at the API level (size_bytes) and design for an additional enforcement at upload-complete (e.g., using S3 object metadata later).
+- Never expose raw S3 bucket name or internal keys to user beyond the necessary s3_key-derived URLs.
+- Authorization:
+  - All endpoints must ensure the user has access to the related research_project_id.
+  - If attachment.research_project_id is null or for a different type of attachment, treat accordingly, but for MVP assume every user upload is tied to a research project.
+- Do NOT store presigned URLs in the database.
+
+Implementation details:
+- Create/modify:
+  - backend/src/modules/files/files.controller.ts
+  - backend/src/modules/files/files.service.ts
+  - Wire into existing NestJS module structure (e.g., FilesModule that imports PrismaModule, AuthModule, and S3 module).
+- Follow the existing patterns from other modules (e.g., research controller/service) for:
+  - DTOs
+  - Guards (@UseGuards(JwtAuthGuard))
+  - RBAC checks (roles/permissions).
+- Use Prisma for all DB interactions.
+- Use dependency injection for S3Service.
+
+Error handling:
+- 400:
+  - Invalid request body, unsupported content_type, file too large.
+- 401:
+  - Missing/invalid JWT.
+- 403:
+  - User doesn't have access to the research project.
+- 404:
+  - Attachment not found.
+- 409:
+  - Attempt to complete-upload on an attachment in a terminal state incompatible with the request (e.g., failed and not designed for retry in MVP).
+- 500:
+  - Unexpected server/S3 errors (log and return generic error message).
+
+Testing:
+- Unit tests for FilesService:
+  - presign-upload: successful path + auth failure + invalid MIME + size too large.
+  - complete-upload: pending → completed, idempotent re-call, unauthorized user.
+  - get attachment: metadata only, metadata + download_url, forbidden access.
+- If possible, integration tests that:
+  - Call presign-upload, simulate PUT to S3 (or mock), then call complete-upload.
+  - Verify attachment is queryable via GET /api/v1/files/{attachmentId}.
+
+Please generate the full NestJS implementation (controller, service, DTOs, module wiring, and Prisma usage) for this Files & Uploads Service according to the above requirements and existing project conventions.
 ---
 
 #### 3.4: Remaining Expert Agents (Week 6)
@@ -992,6 +1171,80 @@ Critical Rules:
 - OSINT AI (Premium+)
 
 **Use:** Expert AI Agent Template (copy-paste, customize domain)
+
+**Already implemented (do not duplicate):**
+- `market_intelligence_ai` → MarketIntelligenceAgent
+- `finance_ai` → FinanceAgent
+- `engineering_ai` → EngineeringAgent
+
+**Missing (implement following the same pattern):**
+- `consumer_psychology_ai`
+- `legal_policy_ai`
+- `marketing_ai`
+- `risk_analysis_ai`
+- `osint_ai` (Premium+; restrict at task assignment/orchestration, not inside the agent class)
+
+**AI Prompt for Remaining Expert Agents:**
+```
+I'm implementing the remaining Expert AI Agents for ResearchX. Three agents already exist; add the five missing ones using the exact same pattern.
+
+Reference:
+- docs/system_build_guide.md Section 3.1.2 (Expert AI Agents)
+- docs/Implementation_Architecture.md Step 15 (Remaining Expert Agents)
+- Existing implementations (DO NOT modify these, use as pattern only):
+  - backend/src/modules/ai/agents/implementations/market-intelligence-agent.ts
+  - backend/src/modules/ai/agents/implementations/finance-agent.ts
+  - backend/src/modules/ai/agents/implementations/engineering-agent.ts
+- backend/src/modules/ai/agents/agent.definitions.ts (definitions for ALL agents; use the constants for the missing ones)
+- backend/src/modules/ai/agents/base/base-expert-agent.ts (extend BaseExpertAgent)
+- backend/src/modules/ai/agents/agent-initializer.service.ts (wire new agents here)
+
+Goal:
+Implement the 5 missing agents so they are real LLM-powered agents instead of mocks. Each agent must follow the same structure as MarketIntelligenceAgent, FinanceAgent, and EngineeringAgent.
+
+Missing agents and their definition constants (from agent.definitions.ts):
+1. consumer_psychology_ai → CONSUMER_PSYCHOLOGY_AGENT
+2. legal_policy_ai      → LEGAL_POLICY_AGENT
+3. marketing_ai         → MARKETING_AGENT
+4. risk_analysis_ai     → RISK_ANALYSIS_AGENT
+5. osint_ai             → OSINT_AGENT (Premium+; tier enforcement is elsewhere, agent just implements execute)
+
+Pattern for each agent (copy from market-intelligence-agent.ts and adapt):
+1. Create file: backend/src/modules/ai/agents/implementations/<kebab-name>-agent.ts
+   - Import BaseExpertAgent, TaskContext, ValidationResult, LLMAdapterService, and the agent definition constant.
+   - Export class <PascalName>Agent extends BaseExpertAgent.
+   - Constructor: super({ ...AGENT_DEFINITION, config: { temperature: 0.3, maxTokens: 8000, enableRetries: true, maxRetries: 3 } }, llmAdapter).
+   - Implement exactly these 5 methods:
+     - buildSystemPrompt(_context: TaskContext): string
+       - Role and capabilities from definition; "Knowledge Sources:" list from this.knowledgeSources.
+       - "Output Requirements:" with "Return ONLY valid, complete JSON" and a JSON schema matching outputSchema.result_data from the definition.
+     - buildUserPrompt(context: TaskContext): string
+       - Task name, research project title/description/industry/targetLocations/constraints; domain-specific requirements; "Return ... in JSON format."
+     - parseResponse(content: string): Record<string, any>
+       - cleanJsonResponse, validateAndFixJson, JSON.parse; ensure all result_data fields exist with safe defaults (empty arrays/objects, "Not available" for strings).
+     - validateResponse(result: Record<string, any>): ValidationResult
+       - Check required fields from outputSchema; push to errors[] or warnings[]; return { valid, errors, warnings }.
+     - generateMarkdownReport(result: Record<string, any>, context: TaskContext): string
+       - Sections matching outputSchema.markdown_sections; use result fields to fill each section; professional markdown.
+2. Wire in agent-initializer.service.ts:
+   - Import the new agent class.
+   - Instantiate it with this.llmAdapter and push to the agents array (with the existing three).
+   - Remove that agent id from the "remainingAgentDefs" filter so it is no longer created as a mock. Specifically: extend the filter to exclude consumer_psychology_ai, legal_policy_ai, marketing_ai, risk_analysis_ai, osint_ai once implemented (i.e. only agents that still have no implementation should remain in remainingAgentDefs and get mock executors).
+
+File names and class names:
+- consumer_psychology_ai → consumer-psychology-agent.ts → ConsumerPsychologyAgent
+- legal_policy_ai        → legal-policy-agent.ts        → LegalPolicyAgent
+- marketing_ai           → marketing-agent.ts           → MarketingAgent
+- risk_analysis_ai       → risk-analysis-agent.ts       → RiskAnalysisAgent
+- osint_ai               → osint-agent.ts               → OsintAgent
+
+JSON output shape for each agent must match the result_data in agent.definitions.ts for that agent. Markdown sections must match markdown_sections. Use the existing three agents as the single source of truth for code style, error handling, and prompt wording (e.g. "CRITICAL: Return ONLY the JSON object, nothing else.").
+
+Verification:
+- All five new agent classes are registered in AgentInitializerService and no longer use the mock executor.
+- Each agent returns result_data consistent with its outputSchema and a multi-section markdown report.
+- Run the research flow with a project that assigns tasks to these agents and confirm they execute without falling back to the default mock.
+```
 
 ---
 
