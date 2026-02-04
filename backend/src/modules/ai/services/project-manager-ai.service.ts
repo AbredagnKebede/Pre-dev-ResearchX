@@ -58,7 +58,11 @@ export class ProjectManagerAIService {
   private async callLLMForDecomposition(
     idea: IdeaInput,
   ): Promise<TaskDecompositionResponse> {
-    const agents = this.agentRegistry.getAllMetadata();
+    // Keep the backup agent out of decomposition choices; it is intended as a safety net,
+    // not a default assignment target when specialized agents exist.
+    const agents = this.agentRegistry
+      .getAllMetadata()
+      .filter((agent) => agent.id !== 'backup_agent');
     const systemPrompt = buildSystemPrompt(agents);
     const userPrompt = buildUserPrompt(idea);
 
@@ -91,7 +95,7 @@ export class ProjectManagerAIService {
     const validationConfig = {
       minTasks: PROJECT_MANAGER_AI_CONFIG.MIN_TASKS,
       maxTasks: PROJECT_MANAGER_AI_CONFIG.MAX_TASKS,
-      defaultAgent: 'market_intelligence_ai',
+      defaultAgent: 'backup_agent',
     };
 
     validateTaskDecompositionResponse(parsed, validationConfig, this.logger);
