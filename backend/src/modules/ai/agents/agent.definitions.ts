@@ -299,6 +299,42 @@ export const OSINT_AGENT: Omit<ExpertAgent, 'execute'> = {
   },
 };
 
+export const BACKUP_AGENT: Omit<ExpertAgent, 'execute'> = {
+  id: 'backup_agent',
+  name: 'Backup Agent',
+  description: 'General-purpose research agent that adapts to any domain or task type when specialized agents are unavailable',
+  capabilities: [
+    'general research',
+    'cross-domain analysis',
+    'comprehensive research',
+    'adaptive analysis',
+    'fallback research',
+  ],
+  knowledgeSources: [
+    'general knowledge',
+    'industry reports',
+    'academic sources',
+    'public databases',
+    'comprehensive research databases',
+  ],
+  outputSchema: {
+    result_data: {
+      analysis_summary: 'string',
+      key_findings: 'array',
+      recommendations: 'array',
+      insights: 'array',
+      additional_data: 'object',
+    },
+    markdown_sections: [
+      'Analysis Summary',
+      'Key Findings',
+      'Recommendations',
+      'Insights',
+      'Additional Information',
+    ],
+  },
+};
+
 /**
  * All agent definitions
  */
@@ -311,5 +347,6 @@ export const ALL_AGENT_DEFINITIONS = [
   MARKETING_AGENT,
   RISK_ANALYSIS_AGENT,
   OSINT_AGENT,
+  BACKUP_AGENT,
 ] as const;
 
