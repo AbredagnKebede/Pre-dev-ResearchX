@@ -74,8 +74,14 @@ export async function callExpertAgent(task: {
   research_project_id: string;
   task_row_id?: string;
 }): Promise<{
+  success: boolean;
   result_data: Record<string, any>;
   markdown_report: string;
+  error?: {
+    code: string;
+    message: string;
+    retryable: boolean;
+  };
 }> {
   const service = await getExpertAgentService();
   return await service.executeTask(task);

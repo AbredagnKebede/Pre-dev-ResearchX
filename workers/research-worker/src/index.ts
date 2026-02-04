@@ -91,6 +91,7 @@ const tasksWorker = new Worker(
   {
     connection,
     concurrency: concurrency.tasks,
+    lockDuration: 10 * 60 * 1000,
   },
 );
 
@@ -104,6 +105,7 @@ const synthesisWorker = new Worker(
   {
     connection,
     concurrency: concurrency.synthesis,
+    lockDuration: 10 * 60 * 1000,
   },
 );
 

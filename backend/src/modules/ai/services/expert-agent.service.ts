@@ -29,17 +29,37 @@ export class ExpertAgentService {
     research_project_id: string;
     task_row_id?: string;
   }): Promise<{
+    success: boolean;
     result_data: Record<string, any>;
     markdown_report: string;
+    error?: {
+      code: string;
+      message: string;
+      retryable: boolean;
+    };
   }> {
     const startTime = Date.now();
-    const agent = this.agentRegistry.get(task.assigned_agent);
+    let agent = this.agentRegistry.get(task.assigned_agent);
 
     if (!agent) {
-      this.logger.error(
-        `Agent ${task.assigned_agent} not found in registry. Using fallback.`,
+      this.logger.warn(
+        `Agent ${task.assigned_agent} not found in registry. Using backup agent.`,
       );
-      return this.getFallbackResponse(task.task_name, task.task_row_id);
+      agent = this.agentRegistry.get('backup_agent');
+      if (!agent) {
+        this.logger.error(
+          `Backup agent not found. Using error fallback.`,
+        );
+        return {
+          success: false,
+          ...this.getFallbackResponse(task.task_name, task.task_row_id),
+          error: {
+            code: 'BACKUP_AGENT_NOT_FOUND',
+            message: `Backup agent not found in registry`,
+            retryable: false,
+          },
+        };
+      }
     }
 
     this.logger.log(
@@ -128,7 +148,10 @@ export class ExpertAgentService {
         }
       }
 
-      return result;
+      return {
+        success: true,
+        ...result,
+      };
     } catch (error) {
       const executionTime = Date.now() - startTime;
       const errorMessage =
@@ -158,8 +181,47 @@ export class ExpertAgentService {
         }
       }
 
-      return this.getFallbackResponse(task.task_name, task.task_row_id);
+      const fallback = this.getFallbackResponse(task.task_name, task.task_row_id);
+      return {
+        success: false,
+        ...fallback,
+        error: {
+          code: this.classifyErrorCode(errorMessage),
+          message: errorMessage,
+          retryable: this.isRetryableError(errorMessage),
+        },
+      };
     }
+  }
+
+  private isRetryableError(message: string): boolean {
+    const m = message.toLowerCase();
+    return (
+      m.includes('timed out') ||
+      m.includes('timeout') ||
+      m.includes('rate limit') ||
+      m.includes('too many requests') ||
+      m.includes('temporarily') ||
+      m.includes('unavailable') ||
+      m.includes('network')
+    );
+  }
+
+  private classifyErrorCode(message: string): string {
+    const m = message.toLowerCase();
+    if (m.includes('rate limit') || m.includes('too many requests')) {
+      return 'LLM_RATE_LIMIT';
+    }
+    if (m.includes('timed out') || m.includes('timeout')) {
+      return 'LLM_TIMEOUT';
+    }
+    if (m.includes('all llm providers failed')) {
+      return 'LLM_ALL_PROVIDERS_FAILED';
+    }
+    if (m.includes('validation failed')) {
+      return 'LLM_RESPONSE_VALIDATION_FAILED';
+    }
+    return 'AGENT_EXECUTION_FAILED';
   }
 
   private getFallbackResponse(

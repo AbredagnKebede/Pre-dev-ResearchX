@@ -25,7 +25,7 @@ const synthesisQueue = new Queue('research-synthesis', {
 
 /**
  * Process research task job
- * - Call Mock Expert Agent
+ * - Call Expert Agent Service (backend client)
  * - Update research_tasks with result_data and markdown_report
  * - When all tasks complete, enqueue to 'research-synthesis'
  */
@@ -44,28 +44,36 @@ export async function processTask(job: Job) {
       },
     });
 
-    // Call Expert Agent Service (from backend) - returns structured output
+    // Call Expert Agent Service (from backend) - returns structured output + success metadata
     const startTime = Date.now();
-    const mockResult = await callExpertAgent({
+    const agentResult = await callExpertAgent({
       task_id: task_id,
       task_name: task.taskName,
       assigned_agent: assigned_agent,
       research_project_id: research_project_id,
     });
 
-    // Update task with results
+    const executionTimeMs = Date.now() - startTime;
+    const isSuccess = agentResult.success === true;
+
+    // Update task with results (success/failure is explicit; do not mark "completed" on error payloads)
     await prisma.researchTask.update({
       where: { id: task_row_id },
       data: {
-        status: 'completed',
+        status: isSuccess ? 'completed' : 'failed',
         completedAt: new Date(),
-        executionTimeMs: Date.now() - startTime,
-        resultData: mockResult.result_data,
-        markdownReport: mockResult.markdown_report,
+        executionTimeMs,
+        resultData: agentResult.result_data,
+        markdownReport: agentResult.markdown_report,
+        errorMessage: isSuccess
+          ? null
+          : agentResult.error?.message || 'Agent execution failed',
       },
     });
 
-    console.log(`[Task Processor] Task ${task_id} completed`);
+    console.log(
+      `[Task Processor] Task ${task_id} ${isSuccess ? 'completed' : 'failed'}`,
+    );
 
     // Check if all tasks are completed
     const allTasks = await prisma.researchTask.findMany({
@@ -94,7 +102,7 @@ export async function processTask(job: Job) {
 
     return {
       task_id,
-      status: 'completed',
+      status: isSuccess ? 'completed' : 'failed',
       all_tasks_completed: allCompleted,
     };
   } catch (error) {

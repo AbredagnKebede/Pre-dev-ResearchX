@@ -54,6 +54,7 @@
     "passport-google-oauth20": "^2.0.0",
     "passport-jwt": "^4.0.1",
     "pdf-lib": "^1.17.1",
+    "@pinecone-database/pinecone": "^6.1.4",
     "puppeteer": "^21.6.1",
     "reflect-metadata": "^0.1.14",
     "rxjs": "^7.8.1",
