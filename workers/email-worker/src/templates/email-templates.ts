@@ -25,6 +25,8 @@ export function generateEmailContent(
       return generateVerificationEmail(data);
     case 'password_reset':
       return generatePasswordResetEmail(data);
+    case 'invite':
+      return generateInviteEmail(data);
     default:
       throw new Error(`Unknown email type: ${type}`);
   }
@@ -141,6 +143,76 @@ function generatePasswordResetEmail(data: TemplateData): EmailContent {
     This link will expire in 1 hour.
     
     If you didn't request a password reset, please ignore this email. Your password will not be changed.
+    
+    © ${new Date().getFullYear()} ${APP_NAME}. All rights reserved.
+  `;
+
+  return { subject, html, text };
+}
+
+/**
+ * Generate team invite email
+ */
+function generateInviteEmail(data: TemplateData): EmailContent {
+  const { token, researchTitle, inviteId, inviteLink, role, expiresAt } = data;
+  const finalInviteLink = inviteLink || `${FRONTEND_URL}/invites/accept?token=${token}&invite_id=${inviteId || ''}`;
+  const finalResearchTitle = researchTitle || 'a research project';
+  const finalRole = role || 'collaborator';
+  const finalExpiresAt = expiresAt ? new Date(expiresAt).toLocaleDateString() : '7 days';
+
+  const subject = `Invitation to collaborate on ${finalResearchTitle}`;
+  const html = `
+    <!DOCTYPE html>
+    <html>
+    <head>
+      <meta charset="utf-8">
+      <style>
+        body { font-family: Arial, sans-serif; line-height: 1.6; color: #333; }
+        .container { max-width: 600px; margin: 0 auto; padding: 20px; }
+        .button { display: inline-block; padding: 12px 24px; background-color: #28a745; color: white; text-decoration: none; border-radius: 4px; margin: 20px 0; }
+        .footer { margin-top: 30px; font-size: 12px; color: #666; }
+        .info-box { background-color: #e7f3ff; border-left: 4px solid #007bff; padding: 12px; margin: 20px 0; }
+      </style>
+    </head>
+    <body>
+      <div class="container">
+        <h1>You've been invited to collaborate!</h1>
+        <p>Hello,</p>
+        <p>You've been invited to collaborate on <strong>${finalResearchTitle}</strong> on ${APP_NAME}.</p>
+        <div class="info-box">
+          <p><strong>Role:</strong> ${finalRole.charAt(0).toUpperCase() + finalRole.slice(1)}</p>
+          <p><strong>Invitation expires:</strong> ${finalExpiresAt}</p>
+        </div>
+        <p>Click the button below to accept the invitation:</p>
+        <a href="${finalInviteLink}" class="button">Accept Invitation</a>
+        <p>Or copy and paste this link into your browser:</p>
+        <p><a href="${finalInviteLink}">${finalInviteLink}</a></p>
+        <p>If you don't have an account yet, you'll need to <a href="${FRONTEND_URL}/register">create one</a> first before accepting the invitation.</p>
+        <p>If you didn't expect this invitation, you can safely ignore this email.</p>
+        <div class="footer">
+          <p>© ${new Date().getFullYear()} ${APP_NAME}. All rights reserved.</p>
+        </div>
+      </div>
+    </body>
+    </html>
+  `;
+  const text = `
+    You've been invited to collaborate!
+    
+    Hello,
+    
+    You've been invited to collaborate on ${finalResearchTitle} on ${APP_NAME}.
+    
+    Role: ${finalRole.charAt(0).toUpperCase() + finalRole.slice(1)}
+    Invitation expires: ${finalExpiresAt}
+    
+    Accept the invitation by visiting:
+    
+    ${finalInviteLink}
+    
+    If you don't have an account yet, you'll need to create one first at ${FRONTEND_URL}/register
+    
+    If you didn't expect this invitation, you can safely ignore this email.
     
     © ${new Date().getFullYear()} ${APP_NAME}. All rights reserved.
   `;
