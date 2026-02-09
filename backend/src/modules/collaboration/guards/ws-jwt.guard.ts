@@ -2,6 +2,7 @@ import { Injectable, CanActivate, ExecutionContext } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { AuthService, JwtPayload } from '../../auth/auth.service';
+import { closeSocket } from '../utils/ws-close';
 
 @Injectable()
 export class WsJwtGuard implements CanActivate {
@@ -18,7 +19,7 @@ export class WsJwtGuard implements CanActivate {
     const token = handshake.query?.token || handshake.auth?.token;
 
     if (!token || typeof token !== 'string') {
-      client.disconnect();
+      closeSocket(client, 4001, 'Unauthorized');
       return false;
     }
 
@@ -27,7 +28,7 @@ export class WsJwtGuard implements CanActivate {
       const secret = jwtConfig?.secret;
 
       if (!secret) {
-        client.disconnect();
+        closeSocket(client, 4001, 'Unauthorized');
         return false;
       }
 
@@ -37,7 +38,7 @@ export class WsJwtGuard implements CanActivate {
 
       const user = await this.authService.validateUser(payload);
       if (!user) {
-        client.disconnect();
+        closeSocket(client, 4001, 'Unauthorized');
         return false;
       }
 
@@ -45,7 +46,7 @@ export class WsJwtGuard implements CanActivate {
       client.data.userId = user.id;
       return true;
     } catch (error) {
-      client.disconnect();
+      closeSocket(client, 4001, 'Unauthorized');
       return false;
     }
   }
