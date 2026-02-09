@@ -14,6 +14,7 @@ import { PrismaClient } from '@prisma/client';
 import { Queue } from 'bullmq';
 import { callExpertAgent } from '@backend/modules/ai/clients/expert-agent-client';
 import { createConnection } from '@workers/shared/redis';
+import { publishProgressUpdate } from '@workers/shared/progress';
 
 const prisma = new PrismaClient();
 
@@ -44,6 +45,8 @@ export async function processTask(job: Job) {
       },
     });
 
+    await publishProgressUpdate(prisma, redisConnection, research_project_id);
+
     // Call Expert Agent Service (from backend) - returns structured output + success metadata
     const startTime = Date.now();
     const agentResult = await callExpertAgent({
@@ -70,6 +73,8 @@ export async function processTask(job: Job) {
           : agentResult.error?.message || 'Agent execution failed',
       },
     });
+
+    await publishProgressUpdate(prisma, redisConnection, research_project_id);
 
     console.log(
       `[Task Processor] Task ${task_id} ${isSuccess ? 'completed' : 'failed'}`,
@@ -116,6 +121,8 @@ export async function processTask(job: Job) {
         errorMessage: error instanceof Error ? error.message : 'Unknown error',
       },
     });
+
+    await publishProgressUpdate(prisma, redisConnection, research_project_id);
 
     throw error;
   }

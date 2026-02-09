@@ -17,8 +17,11 @@ import { Job } from 'bullmq';
 import { PrismaClient } from '@prisma/client';
 // Import from backend using path alias
 import { callProjectManagerAI } from '@backend/modules/ai/clients/project-manager-client';
+import { createConnection } from '@workers/shared/redis';
+import { publishProgressUpdate } from '@workers/shared/progress';
 
 const prisma = new PrismaClient();
+const redisConnection = createConnection();
 
 /**
  * Process research submission job
@@ -71,6 +74,7 @@ export async function processSubmission(job: Job) {
     );
 
     console.log(`[Submission Processor] Created ${createdTasks.length} tasks`);
+    await publishProgressUpdate(prisma, redisConnection, research_project_id);
 
     // Enqueue jobs to 'research:tasks' queue
     // Note: We'll need to import Queue from bullmq in the main worker file
