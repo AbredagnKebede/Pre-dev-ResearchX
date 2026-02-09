@@ -968,15 +968,15 @@ researchx-prod-documents/
 4. Test individually, then integrate with orchestration.
 
 **Verification Checklist:**
-- [ ] All agents execute successfully
-- [ ] Agents return domain-appropriate output
-- [ ] Agents integrate with orchestration flow
+- [x] All agents execute successfully
+- [x] Agents return domain-appropriate output
+- [x] Agents integrate with orchestration flow
 - [ ] OSINT AI restricted to Premium+ tier
 
 **Status:**
 - [ ] To-Do
 - [ ] In Progress
-- [ ] Done
+- [x] Done
 
 ---
 
@@ -1028,39 +1028,41 @@ WS /ws/notifications                 # User notifications
 - `progress_update`
 
 **How to Build:**
-1. Use NestJS Service Template for collaboration services
-2. Use NestJS Controller Template for endpoints
-3. Use Frontend Page Template for UI
-4. **WebSocket Implementation:**
+1. Use the ready-to-use **AI Prompt for Collaboration Features** in `AI_BUILD_STRATEGY.md` § 3.5 (comprehensive prompt covering all endpoints, WebSocket, Redis Pub/Sub, activity logging).
+2. Implement team invite system:
+   - Invite tokens: Generate 32-byte random, hash with bcrypt (cost 12), store ONLY hash in `project_invites.token_hash`
+   - Accepting invite: validates token hash + `expires_at` + `status=pending`
+   - Creates/activates `team_members` row, sets invite `status=accepted`
+   - Revoke/resend allowed for `owner` only; `resend` generates new token (revokes old)
+3. Implement comments system with threading (`parent_comment_id`), soft delete (`deleted_at`), resolve status.
+4. Implement activity logging service that logs all significant actions (invite, accept, role change, comment CRUD, member remove).
+5. **WebSocket Implementation (Socket.io + Redis Pub/Sub):**
    - Client MUST pass JWT as query parameter: `/ws/research/{id}/progress?token=<jwt>`
    - Server validates JWT and checks user has `viewer` or higher role on project
    - Invalid/expired token: close connection with code `4001` (Unauthorized)
    - Unauthorized project access: close connection with code `4003` (Forbidden)
-   - Room naming: `research:{project_id}` for scoped broadcasts
-   - Use Redis Pub/Sub for cross-server WebSocket distribution
-   - Broadcast events to all room members on comment/member/activity changes
-5. **Invite System:**
-   - Invite tokens are random, single-use, stored only as hashes in `project_invites.token_hash`
-   - Accepting invite: validates token hash + `expires_at` + `status=pending`
-   - Creates/activates `team_members` row, sets invite `status=accepted`
-   - Revoke/resend allowed for `owner` only; `resend` generates new token (revokes old)
-6. Reference build guide for invite token rules
+   - Room naming: `research:{project_id}:progress`, `research:{project_id}:collaboration`, `user:{user_id}:notifications`
+   - Use Redis Pub/Sub for cross-server WebSocket distribution:
+     * Publish events to Redis channels: `collaboration:{research_project_id}`, `progress:{research_project_id}`, `notifications:{user_id}`
+     * WebSocket gateway subscribes to Redis channels and broadcasts to Socket.io rooms
+   - Broadcast events: comment:created/updated/deleted, member:joined/left/role_changed, activity:new, progress_update
+6. Reference build guide sections 3.4, 5.2, 7.1.3, 7.2 for detailed specifications.
 
 **Verification Checklist:**
-- [ ] Invite email sends correctly
-- [ ] Invite acceptance creates team member
-- [ ] Role changes persist and enforce correctly
-- [ ] Comments support threading
-- [ ] Activity feed shows all actions
-- [ ] WebSocket connects with JWT authentication
-- [ ] WebSocket broadcasts to all room members
-- [ ] WebSocket events deliver correctly
-- [ ] Redis Pub/Sub works for cross-server distribution
+- [x] Invite email sends correctly
+- [x] Invite acceptance creates team member
+- [x] Role changes persist and enforce correctly
+- [x] Comments support threading
+- [x] Activity feed shows all actions
+- [x] WebSocket connects with JWT authentication
+- [x] WebSocket broadcasts to all room members
+- [x] WebSocket events deliver correctly
+- [x] Redis Pub/Sub works for cross-server distribution
 
 **Status:**
 - [ ] To-Do
 - [ ] In Progress
-- [ ] Done
+- [x] Done
 
 ---
 

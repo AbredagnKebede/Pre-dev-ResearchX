@@ -1264,6 +1264,435 @@ Verification:
 - Redis Pub/Sub for cross-server WebSocket distribution
 - Invite tokens: random, single-use, stored only as hashes
 
+**AI Prompt for Collaboration Features:**
+```
+I'm implementing the Collaboration Features for ResearchX, including team management, comments, activity logging, and WebSocket real-time updates.
+
+Reference:
+- docs/system_build_guide.md Section 3.4 (Collaboration), Section 5.2 (Collaborative Editing Flow), Section 7.1.3 (Collaboration Endpoints), Section 7.2 (WebSocket Endpoints)
+- docs/Implementation_Architecture.md Step 16 (Collaboration Features)
+- backend/prisma/schema.prisma (TeamMember, ProjectInvite, Comment, ActivityLog models already exist)
+
+Goal:
+Implement a complete collaboration system with team invites, threaded comments, activity logging, and WebSocket-based real-time updates. All features must enforce RBAC and integrate with Redis Pub/Sub for cross-server distribution.
+
+Assumptions:
+- Backend: NestJS + TypeScript, Prisma for DB, Socket.io for WebSocket, Redis for Pub/Sub
+- Database tables already exist: team_members, project_invites, comments, activity_log (see Prisma schema)
+- JWT authentication system exists with user extraction from tokens
+- RBAC system exists to check user roles on research projects (owner, editor, viewer, commenter)
+- Redis client configured and available
+- Email service exists for sending invite emails (enqueue to notifications:email queue)
+
+API Endpoints to build (NestJS, TypeScript):
+1. Team Management:
+   - POST   /api/v1/research/{id}/invite
+   - POST   /api/v1/research/invites/accept
+   - POST   /api/v1/research/{id}/invites/{inviteId}/revoke
+   - POST   /api/v1/research/{id}/invites/{inviteId}/resend
+   - GET    /api/v1/research/{id}/members
+   - PUT    /api/v1/research/{id}/members/{userId}/role
+   - DELETE /api/v1/research/{id}/members/{userId}
+
+2. Comments:
+   - POST   /api/v1/research/{id}/comments
+   - GET    /api/v1/research/{id}/comments
+   - PUT    /api/v1/research/{id}/comments/{commentId}
+   - DELETE /api/v1/research/{id}/comments/{commentId}
+
+3. Activity Feed:
+   - GET    /api/v1/research/{id}/activity
+
+WebSocket Endpoints:
+- WS /ws/research/{id}/progress        # Real-time progress updates (for research generation)
+- WS /ws/research/{id}/collaboration   # Live collaboration events (comments, members, activity)
+- WS /ws/notifications                 # User notifications (global)
+
+Detailed Requirements:
+
+=== PART 1: Team Invite System ===
+
+1. POST /api/v1/research/{id}/invite
+   - Auth: Required (JWT), user must be owner or editor
+   - Request body:
+     {
+       "email": "string",
+       "role": "editor" | "viewer" | "commenter"  // owner NOT allowed via invite
+     }
+   - Behavior:
+     a. Validate: email format, role is valid (not 'owner'), user has permission (owner/editor)
+     b. Check if user with email already exists in users table
+     c. Check if user is already a team member (team_members table)
+     d. Generate secure random token (32 bytes), hash with bcrypt (cost 12), store hash in project_invites.token_hash
+     e. Create project_invites row:
+        - research_project_id
+        - email
+        - role
+        - invited_by = current user id
+        - token_hash = bcrypt hash
+        - status = 'pending'
+        - expires_at = now() + 7 days
+     f. Enqueue email job to notifications:email queue with:
+        - to: email
+        - subject: "Invitation to collaborate on [Research Title]"
+        - body: Include invite link with plaintext token (before hashing, store it temporarily or generate URL-safe token)
+        - Link format: {FRONTEND_URL}/invites/accept?token={plaintext_token}&invite_id={invite_id}
+     g. Log activity: action='invited', details={email, role}
+     h. Response:
+        {
+          "invite_id": "uuid",
+          "email": "string",
+          "role": "string",
+          "expires_at": "ISO timestamp"
+        }
+
+2. POST /api/v1/research/invites/accept
+   - Auth: Required (JWT) - user accepting must match invite email OR be logged in as that user
+   - Request body:
+     {
+       "token": "string",  // plaintext token from email link
+       "invite_id": "uuid"  // optional, helps lookup
+     }
+   - Behavior:
+     a. Find project_invites row by invite_id (if provided) or search by token hash
+     b. Hash provided token with bcrypt, compare with token_hash
+     c. Validate: status='pending', expires_at > now(), token hash matches
+     d. Check if user exists with email from invite (if not, user must register first - return 400 with message)
+     e. Check if user is already team member (if yes, return 409 Conflict)
+     f. Create/update team_members row:
+        - research_project_id
+        - user_id = user.id (from email lookup)
+        - role = invite.role
+        - invited_by = invite.invited_by
+        - status = 'active'
+     g. Update project_invites: status='accepted', accepted_at=now()
+     h. Log activity: action='member_joined', details={user_id, role}
+     i. Publish WebSocket event to collaboration room: { type: 'member:joined', data: {...} }
+     j. Response:
+        {
+          "success": true,
+          "research_project_id": "uuid",
+          "role": "string"
+        }
+
+3. POST /api/v1/research/{id}/invites/{inviteId}/revoke
+   - Auth: Required (JWT), user must be owner (only owners can revoke)
+   - Behavior:
+     a. Find project_invites row by id, verify research_project_id matches
+     b. Verify user is owner of project
+     c. Update status='revoked'
+     d. Log activity: action='invite_revoked', details={invite_id, email}
+     e. Response: { "success": true }
+
+4. POST /api/v1/research/{id}/invites/{inviteId}/resend
+   - Auth: Required (JWT), user must be owner
+   - Behavior:
+     a. Find project_invites row, verify status='pending' and not expired
+     b. Generate NEW token, hash it, update token_hash
+     c. Update expires_at = now() + 7 days
+     d. Enqueue email job (same as invite creation)
+     e. Log activity: action='invite_resent', details={invite_id, email}
+     f. Response: { "success": true, "expires_at": "ISO timestamp" }
+
+5. GET /api/v1/research/{id}/members
+   - Auth: Required (JWT), user must have viewer+ role
+   - Query params: ?page=1&limit=20
+   - Behavior:
+     a. Query team_members where research_project_id and status='active'
+     b. Include user relation (name, email)
+     c. Return paginated list:
+        {
+          "data": [
+            {
+              "user_id": "uuid",
+              "email": "string",
+              "name": "string",
+              "role": "string",
+              "joined_at": "ISO timestamp",
+              "invited_by": "uuid | null"
+            }
+          ],
+          "pagination": { "page": 1, "limit": 20, "total": 5 }
+        }
+
+6. PUT /api/v1/research/{id}/members/{userId}/role
+   - Auth: Required (JWT), user must be owner (only owners can change roles)
+   - Request body: { "role": "editor" | "viewer" | "commenter" }
+   - Behavior:
+     a. Find team_members row, verify research_project_id matches
+     b. Verify current user is owner
+     c. Cannot change owner role (if target user is owner, return 400)
+     d. Update role
+     e. Log activity: action='role_changed', details={user_id, old_role, new_role}
+     f. Publish WebSocket event: { type: 'member:role_changed', data: {...} }
+     g. Response: { "success": true, "role": "string" }
+
+7. DELETE /api/v1/research/{id}/members/{userId}
+   - Auth: Required (JWT), user must be owner
+   - Behavior:
+     a. Find team_members row, verify research_project_id matches
+     b. Cannot remove owner (return 400)
+     c. Cannot remove self (return 400)
+     d. Update status='removed' (soft delete)
+     e. Log activity: action='member_removed', details={user_id}
+     f. Publish WebSocket event: { type: 'member:left', data: {...} }
+     g. Response: { "success": true }
+
+=== PART 2: Comments System ===
+
+8. POST /api/v1/research/{id}/comments
+   - Auth: Required (JWT), user must have commenter+ role
+   - Request body:
+     {
+       "content": "string",
+       "section_name": "string | null",  // Which MRP section (optional)
+       "parent_comment_id": "uuid | null"  // For threading
+     }
+   - Behavior:
+     a. Validate: content is non-empty, section_name exists if provided, parent_comment_id exists if provided
+     b. Create comments row:
+        - research_project_id
+        - user_id = current user
+        - content
+        - section_name
+        - parent_comment_id
+        - is_resolved = false
+     c. Log activity: action='commented', details={comment_id, section_name}
+     d. Publish to Redis Pub/Sub channel: `collaboration:{research_project_id}`
+        Message: { type: 'comment:created', data: { comment_id, user_id, content, section_name, parent_comment_id } }
+     e. WebSocket gateway will broadcast to room `research:{research_project_id}`
+     f. Response:
+        {
+          "comment_id": "uuid",
+          "content": "string",
+          "section_name": "string | null",
+          "parent_comment_id": "uuid | null",
+          "is_resolved": false,
+          "created_at": "ISO timestamp",
+          "user": { "id": "uuid", "name": "string", "email": "string" }
+        }
+
+9. GET /api/v1/research/{id}/comments
+   - Auth: Required (JWT), user must have viewer+ role
+   - Query params: ?section_name=string&page=1&limit=50
+   - Behavior:
+     a. Query comments where research_project_id and deleted_at IS NULL
+     b. Filter by section_name if provided
+     c. Order by created_at ASC
+     d. Build threaded structure (parent comments with nested childComments array)
+     e. Return:
+        {
+          "data": [
+            {
+              "comment_id": "uuid",
+              "content": "string",
+              "section_name": "string | null",
+              "is_resolved": boolean,
+              "created_at": "ISO timestamp",
+              "updated_at": "ISO timestamp",
+              "user": { "id": "uuid", "name": "string", "email": "string" },
+              "childComments": [...]  // nested array
+            }
+          ],
+          "pagination": { "page": 1, "limit": 50, "total": 10 }
+        }
+
+10. PUT /api/v1/research/{id}/comments/{commentId}
+    - Auth: Required (JWT), user must own the comment OR be owner/editor
+    - Request body:
+      {
+        "content": "string",
+        "is_resolved": boolean  // optional
+      }
+    - Behavior:
+      a. Find comment, verify research_project_id matches
+      b. Verify user owns comment OR is owner/editor of project
+      c. Update content and/or is_resolved
+      d. Update updated_at timestamp
+      e. Log activity: action='comment_updated', details={comment_id}
+      f. Publish Redis Pub/Sub: { type: 'comment:updated', data: {...} }
+      g. Response: Updated comment object
+
+11. DELETE /api/v1/research/{id}/comments/{commentId}
+    - Auth: Required (JWT), user must own comment OR be owner/editor
+    - Behavior:
+      a. Find comment, verify research_project_id matches
+      b. Soft delete: set deleted_at = now()
+      c. Log activity: action='comment_deleted', details={comment_id}
+      d. Publish Redis Pub/Sub: { type: 'comment:deleted', data: { comment_id } }
+      e. Response: { "success": true }
+
+=== PART 3: Activity Feed ===
+
+12. GET /api/v1/research/{id}/activity
+    - Auth: Required (JWT), user must have viewer+ role
+    - Query params: ?page=1&limit=50&action=string
+    - Behavior:
+      a. Query activity_log where research_project_id
+      b. Filter by action if provided
+      c. Order by created_at DESC (newest first)
+      d. Include user relation (name, email) if user_id exists
+      e. Return:
+         {
+           "data": [
+             {
+               "id": "uuid",
+               "action": "string",
+               "details": {},  // JSONB
+               "created_at": "ISO timestamp",
+               "user": { "id": "uuid", "name": "string", "email": "string" } | null
+             }
+           ],
+           "pagination": { "page": 1, "limit": 50, "total": 100 }
+         }
+
+=== PART 4: WebSocket Implementation ===
+
+13. WebSocket Gateway Setup (Socket.io)
+    - Create: backend/src/modules/collaboration/gateways/collaboration.gateway.ts
+    - Create: backend/src/modules/collaboration/gateways/progress.gateway.ts
+    - Create: backend/src/modules/collaboration/gateways/notifications.gateway.ts
+    - Use @nestjs/websockets, @nestjs/platform-socket.io
+
+14. WebSocket Authentication Middleware
+    - Extract JWT from query parameter: `?token=<jwt>`
+    - Validate JWT, extract user
+    - For research-specific rooms: verify user has viewer+ role on project
+    - On failure: close connection with code 4001 (Unauthorized) or 4003 (Forbidden)
+
+15. Room Management
+    - Progress room: `research:{project_id}:progress`
+    - Collaboration room: `research:{project_id}:collaboration`
+    - Notifications room: `user:{user_id}:notifications`
+    - On connection: join appropriate room(s)
+    - On disconnect: leave rooms
+
+16. Redis Pub/Sub Integration
+    - Create: backend/src/modules/collaboration/services/redis-pubsub.service.ts
+    - Subscribe to channels:
+      - `collaboration:{research_project_id}` - collaboration events
+      - `progress:{research_project_id}` - progress updates
+      - `notifications:{user_id}` - user notifications
+    - On message received: broadcast to WebSocket room
+    - Use Redis client (ioredis or @nestjs/redis)
+
+17. WebSocket Event Broadcasting
+    - When comment created/updated/deleted: publish to Redis channel `collaboration:{research_project_id}`
+    - When member joined/left/role_changed: publish to Redis channel `collaboration:{research_project_id}`
+    - When activity logged: publish to Redis channel `collaboration:{research_project_id}` (if relevant)
+    - Gateway receives from Redis, broadcasts to Socket.io room
+    - Message format:
+      {
+        "type": "comment:created" | "comment:updated" | "comment:deleted" | "member:joined" | "member:left" | "member:role_changed" | "activity:new" | "progress_update",
+        "research_id": "uuid",
+        "data": {...},
+        "timestamp": "ISO timestamp"
+      }
+
+18. Progress Updates WebSocket
+    - Endpoint: WS /ws/research/{id}/progress
+    - Room: `research:{project_id}:progress`
+    - Events: `progress_update` (emitted by research workers)
+    - Payload:
+      {
+        "type": "progress_update",
+        "research_id": "uuid",
+        "data": {
+          "progress": 75,  // 0-100
+          "current_stage": "string",
+          "completed_sections": ["string"]
+        },
+        "timestamp": "ISO timestamp"
+      }
+
+19. Collaboration WebSocket
+    - Endpoint: WS /ws/research/{id}/collaboration
+    - Room: `research:{project_id}:collaboration`
+    - Events: comment:created, comment:updated, comment:deleted, member:joined, member:left, member:role_changed, activity:new
+    - Subscribe to Redis channel: `collaboration:{research_project_id}`
+
+20. Notifications WebSocket
+    - Endpoint: WS /ws/notifications
+    - Room: `user:{user_id}:notifications`
+    - Events: notification:new, notification:read
+    - Subscribe to Redis channel: `notifications:{user_id}`
+
+=== PART 5: Activity Logging Service ===
+
+21. Create Activity Logger Service
+    - File: backend/src/modules/collaboration/services/activity-logger.service.ts
+    - Method: logActivity(researchProjectId: string, userId: string | null, action: string, details: Record<string, any>)
+    - Behavior:
+      a. Create activity_log row
+      b. If action is collaboration-related (comment, member, invite), publish to Redis Pub/Sub
+      c. Return created activity log
+
+=== Files to Create/Modify ===
+
+Services:
+- backend/src/modules/collaboration/services/team-invite.service.ts
+- backend/src/modules/collaboration/services/team-member.service.ts
+- backend/src/modules/collaboration/services/comment.service.ts
+- backend/src/modules/collaboration/services/activity-logger.service.ts
+- backend/src/modules/collaboration/services/redis-pubsub.service.ts
+
+Controllers:
+- backend/src/modules/collaboration/team-management.controller.ts
+- backend/src/modules/collaboration/comments.controller.ts
+- backend/src/modules/collaboration/activity.controller.ts
+
+Gateways:
+- backend/src/modules/collaboration/gateways/collaboration.gateway.ts
+- backend/src/modules/collaboration/gateways/progress.gateway.ts
+- backend/src/modules/collaboration/gateways/notifications.gateway.ts
+
+DTOs:
+- Create DTOs for all request/response bodies (use class-validator)
+
+Module:
+- backend/src/modules/collaboration/collaboration.module.ts
+
+=== Security & Validation Rules ===
+
+- Invite tokens: Generate 32-byte random, hash with bcrypt (cost 12), store ONLY hash in DB
+- Token expiration: 7 days for invites
+- RBAC enforcement:
+  - Owner: Can invite, revoke invites, change roles, remove members, delete any comment
+  - Editor: Can invite, edit/delete own comments
+  - Viewer: Can view members, comments, activity
+  - Commenter: Can create/edit/delete own comments
+- WebSocket: Validate JWT on connection, verify project access, close on invalid auth
+- Soft delete: Comments use deleted_at, team members use status='removed'
+- Activity logging: Log all significant actions (invite, accept, role change, comment CRUD, member remove)
+
+=== Error Handling ===
+
+- 400: Invalid request body, invalid role, cannot remove owner, cannot change owner role
+- 401: Missing/invalid JWT
+- 403: User doesn't have required role
+- 404: Research project, invite, comment, or member not found
+- 409: User already team member, invite already accepted
+- 500: Database errors, Redis errors (log and return generic error)
+
+=== Integration Points ===
+
+- Email service: Enqueue to notifications:email queue for invite emails
+- Redis Pub/Sub: Publish collaboration events, gateway subscribes and broadcasts
+- Activity logger: Call from all endpoints that perform actions
+- WebSocket: Broadcast events after DB operations complete successfully
+
+=== Testing Considerations ===
+
+- Unit tests for each service method
+- Integration tests for API endpoints
+- WebSocket connection/auth tests
+- Redis Pub/Sub integration tests
+- Activity logging verification
+- RBAC enforcement tests
+
+Please generate the complete NestJS implementation following these requirements and existing project patterns.
+```
+
 ---
 
 #### 3.6: Billing & Subscriptions (Week 8)
