@@ -13,9 +13,11 @@ import { ConfigService } from '@nestjs/config';
 import { WsJwtGuard } from '../guards/ws-jwt.guard';
 import { RedisPubSubService } from '../services/redis-pubsub.service';
 import { AuthService, JwtPayload } from '../../auth/auth.service';
+import { closeSocket } from '../utils/ws-close';
 
 @WebSocketGateway({
   namespace: '/notifications',
+  path: '/ws',
   cors: {
     origin: process.env.FRONTEND_URL || 'http://localhost:5173',
     credentials: true,
@@ -65,7 +67,7 @@ export class NotificationsGateway implements OnGatewayConnection, OnGatewayDisco
     }
 
     if (!userId) {
-      client.disconnect();
+      closeSocket(client, 4001, 'Unauthorized');
       return;
     }
 
@@ -74,7 +76,7 @@ export class NotificationsGateway implements OnGatewayConnection, OnGatewayDisco
 
     const channel = `notifications:${userId}`;
     const callback = (message: any) => {
-      this.server.to(room).emit('notification', message);
+      this.server.to(room).emit(message?.type ?? 'notification', message);
     };
 
     try {
@@ -101,7 +103,7 @@ export class NotificationsGateway implements OnGatewayConnection, OnGatewayDisco
       await client.leave(room);
 
       const channel = `notifications:${userId}`;
-      const subscribers = await this.server.sockets.adapter.rooms.get(room);
+      const subscribers = this.server?.sockets?.adapter?.rooms?.get(room);
       if (!subscribers || subscribers.size === 0) {
         await this.redisPubSub.unsubscribe(channel);
         this.roomSubscriptions.delete(channel);
@@ -123,7 +125,7 @@ export class NotificationsGateway implements OnGatewayConnection, OnGatewayDisco
     const channel = `notifications:${userId}`;
     if (!this.roomSubscriptions.has(channel)) {
       const callback = (message: any) => {
-        this.server.to(room).emit('notification', message);
+        this.server.to(room).emit(message?.type ?? 'notification', message);
       };
       await this.redisPubSub.subscribe(channel, callback);
       this.roomSubscriptions.set(channel, callback);
