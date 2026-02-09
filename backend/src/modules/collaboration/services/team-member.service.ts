@@ -7,6 +7,7 @@ import { PrismaService } from '../../../common/prisma/prisma.service';
 import { RedisService } from '../../../common/redis/redis.service';
 import { RbacService } from './rbac.service';
 import { ActivityLoggerService } from './activity-logger.service';
+import { NotificationsService } from './notifications.service';
 
 @Injectable()
 export class TeamMemberService {
@@ -15,6 +16,7 @@ export class TeamMemberService {
     private readonly redis: RedisService,
     private readonly rbacService: RbacService,
     private readonly activityLogger: ActivityLoggerService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   /**
@@ -128,6 +130,7 @@ export class TeamMemberService {
     });
 
     await this.publishRoleChanged(researchProjectId, userId, oldRole, newRole);
+    await this.publishNotificationRoleChanged(researchProjectId, userId, oldRole, newRole);
 
     return {
       success: true,
@@ -195,10 +198,57 @@ export class TeamMemberService {
     });
 
     await this.publishMemberLeft(researchProjectId, userId);
+    await this.publishNotificationMemberRemoved(researchProjectId, userId);
 
     return {
       success: true,
     };
+  }
+
+  private async publishNotificationRoleChanged(
+    researchProjectId: string,
+    userId: string,
+    oldRole: string,
+    newRole: string,
+  ): Promise<void> {
+    try {
+      const project = await this.prisma.researchProject.findUnique({
+        where: { id: researchProjectId },
+        select: { id: true, title: true },
+      });
+      if (!project) return;
+
+      await this.notifications.notifyMemberRoleChanged({
+        recipientUserId: userId,
+        researchProjectId: project.id,
+        researchTitle: project.title,
+        oldRole,
+        newRole,
+      });
+    } catch (error) {
+      console.error('Failed to publish role changed notification:', error);
+    }
+  }
+
+  private async publishNotificationMemberRemoved(
+    researchProjectId: string,
+    userId: string,
+  ): Promise<void> {
+    try {
+      const project = await this.prisma.researchProject.findUnique({
+        where: { id: researchProjectId },
+        select: { id: true, title: true },
+      });
+      if (!project) return;
+
+      await this.notifications.notifyMemberRemoved({
+        recipientUserId: userId,
+        researchProjectId: project.id,
+        researchTitle: project.title,
+      });
+    } catch (error) {
+      console.error('Failed to publish member removed notification:', error);
+    }
   }
 
   /**

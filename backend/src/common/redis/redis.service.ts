@@ -84,5 +84,12 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     const count = await this.increment(key, windowSeconds);
     return count > maxRequests;
   }
+
+  /**
+   * Get Redis client for advanced operations (Pub/Sub, etc.)
+   */
+  getClient(): IORedis {
+    return this.client;
+  }
 }
 

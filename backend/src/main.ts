@@ -2,6 +2,7 @@ import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 import { NestExpressApplication } from '@nestjs/platform-express';
+import { IoAdapter } from '@nestjs/platform-socket.io';
 import cookieParser from 'cookie-parser';
 import * as express from 'express';
 import { AppModule } from './app.module';
@@ -49,9 +50,12 @@ async function bootstrap() {
     credentials: true,
   });
 
-  // API prefix
+  // API prefix (WebSocket routes are not prefixed)
   const apiPrefix = process.env.API_PREFIX || '/api/v1';
   app.setGlobalPrefix(apiPrefix);
+
+  // Use Socket.io adapter for WebSocket gateways (collaboration, progress, notifications)
+  app.useWebSocketAdapter(new IoAdapter(app));
 
   // Swagger documentation
   if (process.env.NODE_ENV !== 'production') {

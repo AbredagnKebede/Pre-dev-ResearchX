@@ -10,6 +10,7 @@ import { ResearchModule } from './modules/research/research.module';
 import { UsersModule } from './modules/users/users.module';
 import { AIModule } from './modules/ai/ai.module';
 import { FilesModule } from './modules/files/files.module';
+import { CollaborationModule } from './modules/collaboration/collaboration.module';
 
 @Module({
   imports: [
@@ -31,6 +32,7 @@ import { FilesModule } from './modules/files/files.module';
     UsersModule,
     AIModule,
     FilesModule,
+    CollaborationModule,
   ],
   controllers: [AppController],
   providers: [],

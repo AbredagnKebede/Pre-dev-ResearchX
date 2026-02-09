@@ -7,6 +7,7 @@ import { PrismaService } from '../../../common/prisma/prisma.service';
 import { RedisService } from '../../../common/redis/redis.service';
 import { RbacService } from './rbac.service';
 import { ActivityLoggerService } from './activity-logger.service';
+import { NotificationsService } from './notifications.service';
 
 @Injectable()
 export class CommentService {
@@ -15,6 +16,7 @@ export class CommentService {
     private readonly redis: RedisService,
     private readonly rbacService: RbacService,
     private readonly activityLogger: ActivityLoggerService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   /**
@@ -70,6 +72,8 @@ export class CommentService {
     });
 
     await this.publishCommentCreated(researchProjectId, comment);
+    await this.publishNotificationCommentCreated(researchProjectId, comment);
+    await this.publishNotificationMentions(researchProjectId, comment, comment.content);
 
     return {
       comment_id: comment.id,
@@ -249,6 +253,13 @@ export class CommentService {
     );
 
     await this.publishCommentUpdated(comment.researchProjectId, updatedComment);
+    if (content !== undefined) {
+      await this.publishNotificationMentions(
+        comment.researchProjectId,
+        updatedComment,
+        content,
+      );
+    }
 
     return {
       comment_id: updatedComment.id,
@@ -350,6 +361,54 @@ export class CommentService {
       await this.redis.getClient().publish(channel, JSON.stringify(message));
     } catch (error) {
       console.error('Failed to publish comment created event:', error);
+    }
+  }
+
+  private async publishNotificationCommentCreated(
+    researchProjectId: string,
+    comment: any,
+  ): Promise<void> {
+    try {
+      const actorName =
+        `${comment.user.firstName || ''} ${comment.user.lastName || ''}`.trim() || null;
+
+      // Keep preview short; notification UIs should not render full comments.
+      const preview = String(comment.content || '').trim().slice(0, 160);
+
+      await this.notifications.notifyProjectMembersCommentCreated({
+        researchProjectId,
+        actorUserId: comment.user.id,
+        commentId: comment.id,
+        sectionName: comment.sectionName ?? null,
+        actorName,
+        actorEmail: comment.user.email,
+        commentPreview: preview,
+      });
+    } catch (error) {
+      console.error('Failed to publish comment notification:', error);
+    }
+  }
+
+  private async publishNotificationMentions(
+    researchProjectId: string,
+    comment: any,
+    commentText: string,
+  ): Promise<void> {
+    try {
+      const actorName =
+        `${comment.user.firstName || ''} ${comment.user.lastName || ''}`.trim() || null;
+
+      await this.notifications.notifyMentionsInComment({
+        researchProjectId,
+        actorUserId: comment.user.id,
+        actorName,
+        actorEmail: comment.user.email,
+        commentId: comment.id,
+        sectionName: comment.sectionName ?? null,
+        commentText,
+      });
+    } catch (error) {
+      console.error('Failed to publish mention notifications:', error);
     }
   }
 

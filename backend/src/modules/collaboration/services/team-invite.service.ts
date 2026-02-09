@@ -9,6 +9,7 @@ import { NotificationQueue } from '../../../common/queues/notification.queue';
 import { RedisService } from '../../../common/redis/redis.service';
 import { RbacService } from './rbac.service';
 import { ActivityLoggerService } from './activity-logger.service';
+import { NotificationsService } from './notifications.service';
 import { randomBytes } from 'crypto';
 import * as bcrypt from 'bcrypt';
 
@@ -20,6 +21,7 @@ export class TeamInviteService {
     private readonly redis: RedisService,
     private readonly rbacService: RbacService,
     private readonly activityLogger: ActivityLoggerService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   /**
@@ -120,6 +122,24 @@ export class TeamInviteService {
         jobId: `invite-email-${invite.id}-${Date.now()}`,
       },
     );
+
+    if (existingUser) {
+      const inviter = await this.prisma.user.findUnique({
+        where: { id: invitedBy },
+        select: { id: true, email: true },
+      });
+
+      await this.notifications.notifyInviteReceived({
+        recipientUserId: existingUser.id,
+        researchProjectId: project.id,
+        researchTitle: project.title,
+        role,
+        invitedByUserId: inviter?.id ?? null,
+        invitedByEmail: inviter?.email ?? null,
+        inviteId: invite.id,
+        expiresAt: expiresAt.toISOString(),
+      });
+    }
 
     return {
       invite_id: invite.id,
@@ -244,6 +264,36 @@ export class TeamInviteService {
 
     await this.publishMemberJoined(invite.researchProjectId, user.id, invite.role);
 
+    try {
+      const project = await this.prisma.researchProject.findUnique({
+        where: { id: invite.researchProjectId },
+        select: { id: true, title: true, ownerId: true },
+      });
+
+      if (project) {
+        const recipients = new Set<string>();
+        if (invite.invitedBy) recipients.add(invite.invitedBy);
+        recipients.add(project.ownerId);
+        recipients.delete(user.id);
+
+        await Promise.all(
+          [...recipients].map((recipientUserId) =>
+            this.notifications.notifyInviteAccepted({
+              recipientUserId,
+              researchProjectId: project.id,
+              researchTitle: project.title,
+              acceptedByUserId: user.id,
+              acceptedByEmail: user.email,
+              role: invite.role,
+              inviteId: invite.id,
+            }),
+          ),
+        );
+      }
+    } catch (error) {
+      console.error('Failed to publish invite accepted notifications:', error);
+    }
+
     return {
       success: true,
       research_project_id: invite.researchProjectId,
@@ -280,6 +330,33 @@ export class TeamInviteService {
       invite_id: inviteId,
       email: invite.email,
     });
+
+    try {
+      const user = await this.prisma.user.findUnique({
+        where: { email: invite.email },
+        select: { id: true },
+      });
+      const project = await this.prisma.researchProject.findUnique({
+        where: { id: researchProjectId },
+        select: { id: true, title: true },
+      });
+
+      if (user && project) {
+        await this.notifications.createAndPublish({
+          userId: user.id,
+          type: 'invite',
+          title: `Invite revoked for “${project.title}”`,
+          body: 'Your project invite was revoked.',
+          data: {
+            kind: 'invite:revoked',
+            inviteId,
+            researchProjectId,
+          },
+        });
+      }
+    } catch (error) {
+      console.error('Failed to publish invite revoked notification:', error);
+    }
 
     return { success: true };
   }
@@ -350,6 +427,32 @@ export class TeamInviteService {
         jobId: `invite-email-${invite.id}-${Date.now()}`,
       },
     );
+
+    try {
+      const user = await this.prisma.user.findUnique({
+        where: { email: invite.email },
+        select: { id: true },
+      });
+      const inviter = await this.prisma.user.findUnique({
+        where: { id: resentBy },
+        select: { id: true, email: true },
+      });
+
+      if (user) {
+        await this.notifications.notifyInviteReceived({
+          recipientUserId: user.id,
+          researchProjectId: invite.researchProject.id,
+          researchTitle: invite.researchProject.title,
+          role: invite.role,
+          invitedByUserId: inviter?.id ?? null,
+          invitedByEmail: inviter?.email ?? null,
+          inviteId: invite.id,
+          expiresAt: expiresAt.toISOString(),
+        });
+      }
+    } catch (error) {
+      console.error('Failed to publish invite resent notification:', error);
+    }
 
     return {
       success: true,
