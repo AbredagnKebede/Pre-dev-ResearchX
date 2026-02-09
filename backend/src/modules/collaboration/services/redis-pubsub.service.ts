@@ -4,6 +4,7 @@ import IORedis from 'ioredis';
 @Injectable()
 export class RedisPubSubService implements OnModuleInit, OnModuleDestroy {
   private subscriber: IORedis;
+  private channelCallbacks = new Map<string, Set<(message: any) => void>>();
 
   constructor() {
     const redisUrl = process.env.REDIS_URL;
@@ -19,6 +20,18 @@ export class RedisPubSubService implements OnModuleInit, OnModuleDestroy {
         maxRetriesPerRequest: null,
       });
     }
+
+    this.subscriber.on('message', (receivedChannel, message) => {
+      const callbacks = this.channelCallbacks.get(receivedChannel);
+      if (!callbacks || callbacks.size === 0) return;
+
+      try {
+        const parsed = JSON.parse(message);
+        callbacks.forEach((callback) => callback(parsed));
+      } catch (error) {
+        console.error('Failed to parse Redis message:', error);
+      }
+    });
   }
 
   async onModuleInit() {
@@ -33,23 +46,21 @@ export class RedisPubSubService implements OnModuleInit, OnModuleDestroy {
    * Subscribe to a Redis channel
    */
   async subscribe(channel: string, callback: (message: any) => void): Promise<void> {
-    await this.subscriber.subscribe(channel);
-    this.subscriber.on('message', (receivedChannel, message) => {
-      if (receivedChannel === channel) {
-        try {
-          const parsed = JSON.parse(message);
-          callback(parsed);
-        } catch (error) {
-          console.error('Failed to parse Redis message:', error);
-        }
-      }
-    });
+    const existingCallbacks = this.channelCallbacks.get(channel);
+    if (!existingCallbacks) {
+      this.channelCallbacks.set(channel, new Set([callback]));
+      await this.subscriber.subscribe(channel);
+      return;
+    }
+
+    existingCallbacks.add(callback);
   }
 
   /**
    * Unsubscribe from a Redis channel
    */
   async unsubscribe(channel: string): Promise<void> {
+    this.channelCallbacks.delete(channel);
     await this.subscriber.unsubscribe(channel);
   }
 
