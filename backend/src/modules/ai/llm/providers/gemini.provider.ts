@@ -243,8 +243,32 @@ export class GeminiProvider implements LLMProvider {
 
   private handleError(error: any, timeout?: number): Error {
     const effectiveTimeout = timeout || this.timeout;
-    if (error.code === 'ECONNABORTED' || error.message?.includes('timeout')) {
-      return new LLMTimeoutError('google', effectiveTimeout, error);
+    const errorMessage = error.message?.toLowerCase() || '';
+    const errorCode = error.code?.toLowerCase() || '';
+
+    // Network errors - check first before status codes
+    // These indicate connectivity issues that should be retried
+    const isNetworkError =
+      errorCode === 'econnaborted' ||
+      errorCode === 'econnrefused' ||
+      errorCode === 'enotfound' ||
+      errorCode === 'etimedout' ||
+      errorCode === 'econnreset' ||
+      errorMessage.includes('fetch failed') ||
+      errorMessage.includes('network') ||
+      errorMessage.includes('timeout') ||
+      errorMessage.includes('connection') ||
+      errorMessage.includes('econnrefused') ||
+      errorMessage.includes('enotfound') ||
+      errorMessage.includes('etimedout');
+
+    if (isNetworkError) {
+      // Timeout-specific errors
+      if (errorCode === 'econnaborted' || errorCode === 'etimedout' || errorMessage.includes('timeout')) {
+        return new LLMTimeoutError('google', effectiveTimeout, error);
+      }
+      // Other network errors (connection refused, DNS failure, etc.)
+      return new LLMServiceUnavailableError('google', error);
     }
 
     if (error.status === 429) {
