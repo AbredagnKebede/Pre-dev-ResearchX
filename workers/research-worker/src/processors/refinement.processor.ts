@@ -30,10 +30,6 @@ const pdfQueue = new Queue('pdf-generation', {
   connection: redisConnection,
 });
 
-const embeddingsQueue = new Queue('embeddings-generate', {
-  connection: redisConnection,
-});
-
 /**
  * Process refinement job
  * - Re-run affected agents
@@ -220,7 +216,17 @@ export async function processRefinement(job: Job) {
     // (both Pinecone and PostgreSQL) using the VectorCleanupService.
     // No cleanup needed here in the worker.
 
-    // 9. Update report version with synthesized content
+    // 9. Fetch the new report version to get its actual version number
+    const newReportVersion = await prisma.reportVersion.findUnique({
+      where: { id: report_version_id },
+      select: { versionNumber: true },
+    });
+
+    if (!newReportVersion) {
+      throw new Error(`Report version ${report_version_id} not found`);
+    }
+
+    // 10. Update report version with synthesized content
     // Note: In a real system, we might store the markdown in a separate table
     // For now, we'll pass it to PDF generation
     await prisma.reportVersion.update({
@@ -230,7 +236,11 @@ export async function processRefinement(job: Job) {
       },
     });
 
-    // 10. Enqueue PDF generation
+    // 11. Enqueue PDF generation
+    // Note: PDF generation will automatically enqueue embeddings generation
+    // after the PDF is ready, so we don't need to enqueue embeddings here.
+    // Use the actual new report version number to ensure unique jobId for each refinement
+    const pdfJobId = `pdf-${research_project_id}-v${newReportVersion.versionNumber}`;
     await pdfQueue.add(
       'generate-pdf',
       {
@@ -240,27 +250,10 @@ export async function processRefinement(job: Job) {
         markdown_content: combinedReport,
       },
       {
-        jobId: `pdf-${research_project_id}-v${baseVersion.versionNumber + 1}`,
+        jobId: pdfJobId,
       },
     );
-
-    // 11. Enqueue embeddings generation
-    await embeddingsQueue.add(
-      'generate-embeddings',
-      {
-        job_id: uuidv4(),
-        research_project_id,
-        report_version_id,
-        chunking: {
-          strategy: 'section',
-          max_tokens: 1000,
-          overlap_tokens: 50,
-        },
-      },
-      {
-        jobId: `embeddings-${research_project_id}-v${baseVersion.versionNumber + 1}`,
-      },
-    );
+    console.log(`[Refinement Processor] Enqueued PDF generation job: ${pdfJobId}`);
 
     // 12. Update research project status to 'completed'
     await prisma.researchProject.update({
