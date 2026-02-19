@@ -12,17 +12,19 @@ import {
 import {
   LLMProviderError,
   LLMRateLimitError,
+  LLMResourceLimitError,
   LLMServiceUnavailableError,
   LLMTimeoutError,
   LLMValidationError,
 } from '../errors/llm.errors';
+import { GEMINI_CHAT, GEMINI_EMBED } from '../constants/model-ids';
 
 @Injectable()
 export class GeminiProvider implements LLMProvider {
   private readonly logger = new Logger(GeminiProvider.name);
   private client: GoogleGenerativeAI | null = null;
   private readonly defaultChatModel!: string;
-  private readonly defaultEmbedModel = 'models/embedding-001';
+  private readonly defaultEmbedModel = GEMINI_EMBED;
   private readonly timeout = 30000;
 
   constructor(private configService: ConfigService) {
@@ -32,7 +34,7 @@ export class GeminiProvider implements LLMProvider {
       return;
     }
 
-    this.defaultChatModel = this.configService.get<string>('GEMINI_MODEL') || 'gemini-2.5-flash';
+    this.defaultChatModel = this.configService.get<string>('GEMINI_MODEL') || GEMINI_CHAT.FLASH;
 
     this.client = new GoogleGenerativeAI(apiKey);
   }
@@ -226,7 +228,7 @@ export class GeminiProvider implements LLMProvider {
 
     try {
       const startTime = Date.now();
-      const model = this.client.getGenerativeModel({ model: 'gemini-pro' });
+      const model = this.client.getGenerativeModel({ model: GEMINI_CHAT.FLASH });
       await model.generateContent('test');
       const responseTimeMs = Date.now() - startTime;
       return { healthy: true, responseTimeMs };
@@ -276,8 +278,28 @@ export class GeminiProvider implements LLMProvider {
       return new LLMRateLimitError('google', retryAfter ? parseInt(retryAfter) : undefined, error);
     }
 
+    if (error.status === 413) {
+      const isTokenLimit = error.message?.includes('token') ||
+                           error.message?.includes('TPM') ||
+                           error.message?.includes('size');
+      return new LLMResourceLimitError(
+        'google',
+        isTokenLimit ? 'tokens' : 'size',
+        413,
+        error,
+      );
+    }
+
+    if (error.status === 504) {
+      return new LLMTimeoutError('google', effectiveTimeout, error);
+    }
+
     if (error.status === 503 || error.status === 502 || error.status === 500) {
       return new LLMServiceUnavailableError('google', error);
+    }
+
+    if (error.status === 409) {
+      return new LLMResourceLimitError('google', 'quota', 409, error);
     }
 
     if (error.status >= 400 && error.status < 500) {
