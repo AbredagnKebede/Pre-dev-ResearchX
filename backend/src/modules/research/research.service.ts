@@ -1,7 +1,6 @@
 import { Injectable, Logger, NotFoundException, BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { ResearchQueue } from '../../common/queues/research.queue';
-import { EmbeddingsQueue } from '../../common/queues/embeddings.queue';
 import { ExportsQueue } from '../../common/queues/exports.queue';
 import { S3Service } from '../../common/s3/s3.service';
 import { SubmitResearchDto } from './dto/submit-research.dto';
@@ -19,7 +18,6 @@ export class ResearchService {
   constructor(
     private prisma: PrismaService,
     private researchQueue: ResearchQueue,
-    private embeddingsQueue: EmbeddingsQueue,
     private exportsQueue: ExportsQueue,
     private refinementService: RefinementService,
     private vectorCleanupService: VectorCleanupService,
@@ -633,7 +631,6 @@ export class ResearchService {
         await this.vectorCleanupService.cleanupVectorsForVersion(result.previousVersionId);
       } catch (error) {
         // Log error but don't fail rollback - cleanup can be retried later
-        // This is non-blocking because we'll generate fresh embeddings for the new version
         this.logger.error(
           `Failed to cleanup vectors for previous version ${result.previousVersionId}: ${
             error instanceof Error ? error.message : String(error)
@@ -642,24 +639,14 @@ export class ResearchService {
       }
     }
 
-    // 6. Trigger embeddings generation for new version
-    const jobId = uuidv4();
-    await this.embeddingsQueue.embeddingsQueue.add(
-      'generate-embeddings',
-      {
-        job_id: jobId,
-        research_project_id: researchProjectId,
-        report_version_id: result.newReportVersion.id,
-        chunking: {
-          strategy: 'section',
-          max_tokens: 1000,
-          overlap_tokens: 50,
-        },
-      },
-      {
-        jobId: `embeddings-${researchProjectId}-v${result.newVersionNumber}`,
-      },
-    );
+    // 6. Note: Embeddings generation is NOT triggered for rollback because:
+    // - Rollback creates a new ReportVersion that references the old PDF attachment
+    // - We don't have the markdown content available in rollback (it's not stored in DB)
+    // - The old version's embeddings remain searchable via the old reportVersionId
+    // - If embeddings are needed for the new version, they should be regenerated via
+    //   a refinement operation that will trigger PDF generation → embeddings generation
+    // TODO: Future enhancement - store markdown content in report_versions table or
+    //       extract from PDF to enable embeddings regeneration on rollback
 
     // 7. Return new version details
     return {
