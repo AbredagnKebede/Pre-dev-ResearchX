@@ -1,4 +1,4 @@
-export type LLMProviderName = 'openai' | 'anthropic' | 'google';
+export type LLMProviderName = 'openai' | 'anthropic' | 'google' | 'groq' | 'openrouter';
 
 export type MessageRole = 'system' | 'user' | 'assistant';
 
