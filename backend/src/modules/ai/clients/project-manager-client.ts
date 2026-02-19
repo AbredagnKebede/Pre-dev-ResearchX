@@ -12,8 +12,11 @@ import { LLMAdapterService } from '../llm/services/llm-adapter.service';
 //import { OpenAIProvider } from '../llm/providers/openai.provider';
 //import { AnthropicProvider } from '../llm/providers/anthropic.provider';
 import { GeminiProvider } from '../llm/providers/gemini.provider';
+import { GroqProvider } from '../llm/providers/groq.provider';
+import { OpenRouterProvider } from '../llm/providers/openrouter.provider';
 import { TokenUsageService } from '../llm/services/token-usage.service';
 import { RateLimiterService } from '../llm/services/rate-limiter.service';
+import { ModelSelectorService } from '../llm/services/model-selector.service';
 import { PrismaService } from '../../../common/prisma/prisma.service';
 import { RedisService } from '../../../common/redis/redis.service';
 import { AgentRegistry } from '../agents/agent.registry';
@@ -41,14 +44,20 @@ async function getProjectManagerService(): Promise<ProjectManagerAIService> {
   //const openaiProvider = new OpenAIProvider(configService);
   //const anthropicProvider = new AnthropicProvider(configService);
   const geminiProvider = new GeminiProvider(configService);
+  const groqProvider = new GroqProvider(configService);
+  const openrouterProvider = new OpenRouterProvider(configService);
   const rateLimiter = new RateLimiterService(redisService, configService);
+  const modelSelector = new ModelSelectorService();
 
   const llmAdapterService = new LLMAdapterService(
     //openaiProvider,
     //anthropicProvider,
     geminiProvider,
+    groqProvider,
+    openrouterProvider,
     tokenUsageService,
     rateLimiter,
+    modelSelector,
   );
 
   const agentRegistry = new AgentRegistry();
