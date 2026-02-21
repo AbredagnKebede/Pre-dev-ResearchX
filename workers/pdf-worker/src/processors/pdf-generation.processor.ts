@@ -14,8 +14,15 @@ import { PrismaClient } from '@prisma/client';
 import puppeteer from 'puppeteer';
 import * as fs from 'fs/promises';
 import * as path from 'path';
+import { Queue } from 'bullmq';
+import { createConnection } from '@workers/shared/redis';
+import { QUEUE_NAMES } from '../../../../backend/src/common/queues/queue-names';
 
 const prisma = new PrismaClient();
+const redisConnection = createConnection();
+const embeddingsQueue = new Queue(QUEUE_NAMES.EMBEDDINGS_GENERATE, {
+  connection: redisConnection,
+});
 
 /**
  * Mock S3 upload function (stores locally)
@@ -33,6 +40,50 @@ async function uploadToS3(key: string, buffer: Buffer): Promise<string> {
 
   console.log(`[MOCK S3] Uploaded PDF to: ${filePath}`);
   return key;
+}
+
+/**
+ * Parse markdown content into sections for embedding generation
+ */
+function parseMarkdownSections(markdown: string): Array<{ name: string; content: string; index: number }> {
+  const sections: Array<{ name: string; content: string; index: number }> = [];
+  const lines = markdown.split('\n');
+  let currentSection: { name: string; content: string[] } | null = null;
+  let sectionIndex = 0;
+
+  for (const line of lines) {
+    // Match ## headings (section headers)
+    const headingMatch = line.match(/^##\s+(.+)$/);
+    if (headingMatch && headingMatch[1]) {
+      // Save previous section if exists
+      if (currentSection) {
+        sections.push({
+          name: currentSection.name,
+          content: currentSection.content.join('\n').trim(),
+          index: sectionIndex++,
+        });
+      }
+      // Start new section
+      currentSection = {
+        name: headingMatch[1].trim(),
+        content: [],
+      };
+    } else if (currentSection) {
+      // Add content to current section
+      currentSection.content.push(line);
+    }
+  }
+
+  // Add last section
+  if (currentSection) {
+    sections.push({
+      name: currentSection.name,
+      content: currentSection.content.join('\n').trim(),
+      index: sectionIndex,
+    });
+  }
+
+  return sections;
 }
 
 /**
@@ -225,7 +276,34 @@ export async function processPdfGeneration(job: Job) {
       },
     });
 
+    // Parse markdown sections for embeddings
+    const sections = parseMarkdownSections(markdown_content);
+
+    if (sections.length === 0) {
+      console.warn(`[PDF Processor] No sections found in markdown content - embeddings will be empty`);
+    }
+
+    // Enqueue embeddings generation job
+    await embeddingsQueue.add(
+      'generate-embeddings',
+      {
+        researchProjectId: research_project_id,
+        reportVersionId: report_version_id,
+        content: markdown_content,
+        sections,
+      },
+      {
+        jobId: `embeddings-${research_project_id}-v${report_version_id}`,
+        attempts: 3,
+        backoff: {
+          type: 'exponential',
+          delay: 5000,
+        },
+      },
+    );
+
     console.log(`[PDF Processor] PDF generated and uploaded successfully`);
+    console.log(`[PDF Processor] Enqueued embeddings generation for ${sections.length} sections`);
 
     return {
       research_project_id,
