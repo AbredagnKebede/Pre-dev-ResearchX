@@ -1,6 +1,6 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Pinecone } from '@pinecone-database/pinecone';
+import { Pinecone, RecordMetadata } from '@pinecone-database/pinecone';
 
 @Injectable()
 export class PineconeService implements OnModuleInit {
@@ -10,7 +10,11 @@ export class PineconeService implements OnModuleInit {
 
   constructor(private readonly configService: ConfigService) {}
 
-  async onModuleInit() {
+  /**
+   * Explicit init for use outside Nest (e.g. BullMQ workers).
+   * Nest apps can rely on onModuleInit() instead.
+   */
+  async init(): Promise<void> {
     const apiKey = this.configService.get<string>('PINECONE_API_KEY');
     this.indexName = this.configService.get<string>('PINECONE_INDEX_NAME') || 'researchx-mrp-embeddings';
 
@@ -42,6 +46,54 @@ export class PineconeService implements OnModuleInit {
     }
   }
 
+  async onModuleInit() {
+    await this.init();
+  }
+
+  /**
+   * Upsert vectors into the configured Pinecone index.
+   * This is a thin wrapper to keep vector writes centralized.
+   */
+  async upsertVectors(
+    vectors: Array<{
+      id: string;
+      values: number[];
+      metadata?: RecordMetadata;
+    }>,
+  ): Promise<void> {
+    if (!this.client) {
+      this.logger.warn('Pinecone client not initialized - skipping vector upsert');
+      return;
+    }
+
+    if (vectors.length === 0) {
+      return;
+    }
+
+    try {
+      const index = this.client.index(this.indexName);
+
+      await index.upsert(
+        vectors.map((v) => ({
+          id: v.id,
+          values: v.values,
+          metadata: v.metadata,
+        })),
+      );
+      this.logger.log(`Upserted ${vectors.length} vectors into index ${this.indexName}`);
+    } catch (error) {
+      this.logger.error(
+        `Failed to upsert vectors: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      throw error;
+    }
+  }
+
+  private isPinecone404(error: unknown): boolean {
+    const msg = error instanceof Error ? error.message : String(error);
+    return msg.includes('404') || msg.includes('HTTP status 404');
+  }
+
   /**
    * Delete all vectors for a specific report version
    * @param reportVersionId The report version ID to delete vectors for
@@ -55,17 +107,15 @@ export class PineconeService implements OnModuleInit {
 
     try {
       const index = this.client.index(this.indexName);
+      const vectorDimension = 3072;
 
-      // Query vectors with metadata filter to find all vectors for this report version
-      // Note: Pinecone delete operation requires vector IDs, so we need to query first
       let deletedCount = 0;
       let hasMore = true;
-      const batchSize = 1000; // Pinecone query limit
+      const batchSize = 1000;
 
       while (hasMore) {
-        // Query to get vector IDs (we only need IDs for deletion)
         const queryResponse = await index.query({
-          vector: new Array(1536).fill(0), // Dummy vector for metadata-only query
+          vector: new Array(vectorDimension).fill(0),
           topK: batchSize,
           includeMetadata: false,
           includeValues: false,
@@ -81,11 +131,19 @@ export class PineconeService implements OnModuleInit {
           break;
         }
 
-        // Delete vectors by ID
-        await index.deleteMany(vectorIds);
-        deletedCount += vectorIds.length;
+        try {
+          await index.deleteMany(vectorIds);
+          deletedCount += vectorIds.length;
+        } catch (deleteErr) {
+          if (this.isPinecone404(deleteErr)) {
+            this.logger.warn(
+              `Pinecone delete returned 404 for report version ${reportVersionId} (serverless index may use different delete API). Continuing.`,
+            );
+            return 0;
+          }
+          throw deleteErr;
+        }
 
-        // If we got fewer results than batch size, we're done
         if (vectorIds.length < batchSize) {
           hasMore = false;
         }
@@ -94,6 +152,12 @@ export class PineconeService implements OnModuleInit {
       this.logger.log(`Deleted ${deletedCount} vectors for report version ${reportVersionId}`);
       return deletedCount;
     } catch (error) {
+      if (this.isPinecone404(error)) {
+        this.logger.warn(
+          `Pinecone returned 404 for report version ${reportVersionId}. Continuing without Pinecone deletion.`,
+        );
+        return 0;
+      }
       this.logger.error(
         `Failed to delete vectors for report version ${reportVersionId}: ${error instanceof Error ? error.message : String(error)}`,
       );
@@ -151,9 +215,8 @@ export class PineconeService implements OnModuleInit {
   }
 
   /**
-   * Delete vectors by their IDs (batch delete)
-   * @param vectorIds Array of vector IDs to delete
-   * @returns Number of vectors deleted
+   * Delete vectors by their IDs (batch delete).
+   * On 404 (e.g. serverless delete API) logs warning and returns 0 so callers can continue.
    */
   async deleteVectorsByIds(vectorIds: string[]): Promise<number> {
     if (!this.client) {
@@ -167,20 +230,32 @@ export class PineconeService implements OnModuleInit {
 
     try {
       const index = this.client.index(this.indexName);
-      
-      // Pinecone deleteMany can handle up to 1000 IDs per call
       const batchSize = 1000;
       let deletedCount = 0;
 
       for (let i = 0; i < vectorIds.length; i += batchSize) {
         const batch = vectorIds.slice(i, i + batchSize);
-        await index.deleteMany(batch);
-        deletedCount += batch.length;
+        try {
+          await index.deleteMany(batch);
+          deletedCount += batch.length;
+        } catch (err) {
+          if (this.isPinecone404(err)) {
+            this.logger.warn(
+              'Pinecone delete by IDs returned 404 (serverless index). Skipping vector deletion.',
+            );
+            return 0;
+          }
+          throw err;
+        }
       }
 
       this.logger.log(`Deleted ${deletedCount} vectors by IDs`);
       return deletedCount;
     } catch (error) {
+      if (this.isPinecone404(error)) {
+        this.logger.warn('Pinecone delete by IDs returned 404. Skipping vector deletion.');
+        return 0;
+      }
       this.logger.error(
         `Failed to delete vectors by IDs: ${error instanceof Error ? error.message : String(error)}`,
       );
