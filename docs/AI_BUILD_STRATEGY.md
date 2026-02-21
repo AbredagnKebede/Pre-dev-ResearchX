@@ -1742,6 +1742,389 @@ Please generate the complete NestJS implementation following these requirements 
 - `digests:weekly` - Weekly alert digests
 - `notifications:email` - Email delivery
 
+**AI Prompt for Chat (RAG) & Monitoring:**
+```
+I'm implementing the Chat (RAG) & Monitoring system for ResearchX, including RAG-powered chat, embedding generation, monitoring workers, alert system, and weekly digests.
+
+Reference:
+- docs/system_build_guide.md Section 4.1.8 (AI Research Assistant), Section 4.1.12 (Live Market Monitoring), Section 5.4 (AI Chat Flow), Section 7.1.5 (AI Chat Assistant Endpoints), Section 7.1.6 (Monitoring Endpoints), Section 8.1.3 (Pinecone Integration)
+- docs/Implementation_Architecture.md Step 18 (Chat RAG & Monitoring, lines 1148-1221)
+- backend/prisma/schema.prisma (ChatMessage, MrpChunk, MonitoringConfig, MonitoringAlert models already exist)
+- backend/src/common/queues/embeddings.queue.ts (queue already exists, needs worker)
+- workers/monitoring-worker/src/index.ts (skeleton exists, needs full implementation)
+
+Goal:
+Implement a complete RAG chat system and monitoring infrastructure. The RAG system enables context-aware Q&A about research reports using semantic search. The monitoring system tracks competitors, regulatory changes, and market trends with automated alerts and weekly digests.
+
+Assumptions:
+- Backend: NestJS + TypeScript, Prisma for DB, BullMQ for queues, Pinecone for vectors
+- Database tables already exist: chat_messages, mrp_chunks, monitoring_configs, monitoring_alerts, report_versions (see Prisma schema)
+- JWT authentication system exists with user extraction from tokens
+- RBAC system exists to check user roles on research projects
+- LLMAdapterService exists with embed() method for embeddings (text-embedding-3-small) and chat() method (GPT-4)
+- Pinecone client configured and available (environment variables: PINECONE_API_KEY, PINECONE_ENVIRONMENT, PINECONE_INDEX_NAME)
+- Email service exists for sending notifications (enqueue to notifications-email queue)
+- Redis/BullMQ connection configured (use createConnection() from @workers/shared/redis)
+- Playwright and Cheerio available for web scraping
+- Queue names use hyphens (embeddings-generate, monitoring-scrape, digests-weekly, notifications-email) - add missing ones to QUEUE_NAMES
+
+Components to Build:
+
+=== PART 1: Embedding Generation Worker ===
+
+1. Create: workers/embeddings-worker/src/index.ts
+   - Use BullMQ Worker Template pattern (similar to workers/research-worker)
+   - Consume from `embeddings-generate` queue (note: hyphen, not colon - matches QUEUE_NAMES.EMBEDDINGS_GENERATE)
+   - Job data structure:
+     {
+       "researchProjectId": "uuid",
+       "reportVersionId": "uuid",  // UUID reference to ReportVersion record (not version number)
+       "content": "string (full MRP markdown content)",
+       "sections": [{ "name": "string", "content": "string", "index": number }]
+     }
+
+2. Create: workers/embeddings-worker/src/processors/embeddings.processor.ts
+   - Function: processEmbeddings(job: Job)
+   - Steps:
+     a. Extract job data (researchProjectId, reportVersionId, content, sections)
+     b. Verify ReportVersion exists in database (query by reportVersionId)
+     c. Chunk content using section-based strategy:
+        - Each section = 1 chunk (max 1000 tokens)
+        - 50 token overlap between chunks
+        - Preserve section metadata (name, index)
+     d. For each chunk:
+        - Generate embedding using LLMAdapterService.embed() with model 'text-embedding-3-small'
+        - Create Pinecone vector ID: `mrp:{researchProjectId}:v{reportVersionId}:chunk:{chunkIndex}`
+        - Store metadata in mrp_chunks table (Prisma schema fields):
+          - research_project_id (UUID)
+          - report_version_id (UUID) - reference to ReportVersion
+          - section_name (string)
+          - chunk_index (integer)
+          - content (text)
+          - pinecone_vector_id (string) - store the vector ID for reference
+          - created_at (timestamp)
+        - Store vector in Pinecone:
+          - Index: PINECONE_INDEX_NAME (from env var)
+          - Vector ID: `mrp:{researchProjectId}:v{reportVersionId}:chunk:{chunkIndex}`
+          - Vector: embedding array (1536 dimensions from text-embedding-3-small)
+          - Metadata: { research_project_id, report_version_id, chunk_index, section_name }
+     e. Clean up old vectors for this research project (if this is not the first version):
+        - Query Pinecone for vectors matching metadata filter: { research_project_id: researchProjectId }
+        - Delete vectors from previous report versions (exclude current reportVersionId)
+        - Also delete corresponding mrp_chunks records for old versions
+     f. Update job progress (use progress helper from workers/shared)
+     g. Return: { chunksCreated: number, vectorsStored: number }
+
+3. Wire up worker:
+   - Import processor in workers/embeddings-worker/src/index.ts
+   - Create Worker instance consuming 'embeddings-generate' queue (matches QUEUE_NAMES.EMBEDDINGS_GENERATE)
+   - Set concurrency: 2 (embedding generation is CPU-bound)
+   - Handle job events (completed, failed, progress)
+   - Use createConnection() from @workers/shared/redis for Redis connection
+
+=== PART 2: Chat Service (RAG) ===
+
+4. Create: backend/src/modules/chat/chat.module.ts
+   - Import: PrismaModule, LLMAdapterModule, PineconeModule (create if needed)
+   - Export: ChatService, ChatController
+
+5. Create: backend/src/modules/chat/services/chat.service.ts
+   - Dependencies: PrismaService, LLMAdapterService, PineconeService
+   - Methods:
+     a. async sendMessage(researchProjectId: string, userId: string, message: string): Promise<ChatResponse>
+        - Validate: research project exists, user has access (viewer+), tier allows chat (check chat message count)
+        - Check if embeddings exist (query mrp_chunks for researchProjectId)
+        - If no chunks exist, return error: "Report embeddings not ready. Please wait for processing."
+        - Generate query embedding using LLMAdapterService.embed(message)
+        - Query Pinecone:
+          - Index: PINECONE_INDEX_NAME
+          - Query vector: embedding
+          - Top-k: 5
+          - Filter: { research_project_id: researchProjectId }
+          - Include metadata: true
+        - Retrieve chunk contents from mrp_chunks table using chunk IDs from Pinecone results
+        - Build RAG prompt:
+          - System: "You are a research assistant. Answer questions based ONLY on the provided research report context. Cite sources using [Section: X] format."
+          - User: "Context:\n{chunk1}\n\n{chunk2}\n\n...\n\nQuestion: {message}"
+        - Call LLMAdapterService.chat() with GPT-4, temperature: 0.3
+        - Extract citations from response (look for [Section: X] patterns)
+        - Save message to chat_messages table:
+          - research_project_id
+          - user_id
+          - role: 'user'
+          - content: message
+          - created_at
+        - Save assistant response:
+          - research_project_id
+          - user_id
+          - role: 'assistant'
+          - content: response (include citations in content text as [Section: X] format)
+          - tokens_used: optional, if available from LLM response
+          - created_at
+          - Note: Citations are embedded in content text, not stored as separate JSON field (ChatMessage schema doesn't have citations field)
+        - Return: { message: response, citations: [...] }
+        - Enforce tier limits: increment message count, check against tier limits (Free: 50, Basic: 500, Premium: 5000)
+
+     b. async getChatHistory(researchProjectId: string, userId: string, page: number = 1, limit: number = 50): Promise<PaginatedChatHistory>
+        - Query chat_messages where research_project_id and user_id
+        - Order by created_at DESC
+        - Paginate
+        - Return: { data: ChatMessage[], pagination: { page, limit, total } }
+
+     c. async clearChatHistory(researchProjectId: string, userId: string): Promise<void>
+        - Delete all chat_messages where research_project_id and user_id
+        - Return success
+
+6. Create: backend/src/modules/chat/controllers/chat.controller.ts
+   - Endpoints:
+     a. POST /api/v1/research/{id}/chat
+        - Auth: Required (JWT)
+        - RBAC: viewer+ role
+        - Request body: { message: string }
+        - Call chatService.sendMessage()
+        - Response: { message: string, citations: Array<{section_name: string, chunk_index: number}> }
+
+     b. GET /api/v1/research/{id}/chat/history
+        - Auth: Required (JWT)
+        - RBAC: viewer+ role
+        - Query params: ?page=1&limit=50
+        - Call chatService.getChatHistory()
+        - Response: PaginatedChatHistory
+
+     c. DELETE /api/v1/research/{id}/chat/history
+        - Auth: Required (JWT)
+        - RBAC: viewer+ role
+        - Call chatService.clearChatHistory()
+        - Response: { success: true }
+
+7. Create: backend/src/modules/pinecone/pinecone.module.ts and pinecone.service.ts
+   - Service methods:
+     - async upsert(vectors: Array<{id: string, values: number[], metadata: any}>)
+     - async query(vector: number[], topK: number, filter?: any)
+     - async delete(ids: string[])
+     - async deleteByFilter(filter: any)
+   - Use @pinecone/client npm package
+   - Initialize with PINECONE_API_KEY, PINECONE_ENVIRONMENT
+
+=== PART 3: Monitoring Service ===
+
+8. Create: backend/src/modules/monitoring/monitoring.module.ts
+   - Import: PrismaModule, BullMQ queues (monitoring-scrape, notifications-email)
+   - Export: MonitoringService, MonitoringController
+   - Note: Queue names use hyphens (monitoring-scrape, notifications-email) - add to QUEUE_NAMES if not present
+
+9. Create: backend/src/modules/monitoring/services/monitoring.service.ts
+   - Dependencies: PrismaService, MonitoringQueue, NotificationsQueue
+   - Methods:
+     a. async enableMonitoring(researchProjectId: string, userId: string, config: MonitoringConfigDto): Promise<MonitoringConfig>
+        - Validate: user is owner/editor, tier is Premium+ (enforce tier check)
+        - Create/update monitoring_configs row:
+          - research_project_id
+          - enabled: true
+          - config: JSON (competitors, keywords, regulatory_jurisdictions, alert_thresholds, frequency)
+        - Schedule initial monitoring:scrape job
+        - Return monitoring config
+
+     b. async updatePreferences(researchProjectId: string, userId: string, config: Partial<MonitoringConfigDto>): Promise<MonitoringConfig>
+        - Validate: user is owner/editor
+        - Update monitoring_configs.config JSON field
+        - Return updated config
+
+     c. async disableMonitoring(researchProjectId: string, userId: string): Promise<void>
+        - Validate: user is owner/editor
+        - Update monitoring_configs.enabled = false
+        - Cancel scheduled monitoring:scrape jobs for this project
+
+     d. async getAlerts(researchProjectId: string, userId: string, page: number = 1, limit: number = 20, filters?: {severity?: string, isRead?: boolean}): Promise<PaginatedAlerts>
+        - Query monitoring_alerts where research_project_id
+        - Apply filters (severity, isRead)
+        - Order by created_at DESC
+        - Paginate
+        - Return: { data: MonitoringAlert[], pagination: {...} }
+
+     e. async markAlertAsRead(researchProjectId: string, alertId: string, userId: string): Promise<void>
+        - Update monitoring_alerts.is_read = true where id = alertId and research_project_id matches
+        - Return success
+
+10. Create: backend/src/modules/monitoring/controllers/monitoring.controller.ts
+    - Endpoints:
+      a. POST /api/v1/research/{id}/monitoring/enable
+         - Auth: Required (JWT)
+         - RBAC: owner/editor, Tier: Premium+
+         - Request body: MonitoringConfigDto { competitors: string[], keywords: string[], regulatory_jurisdictions: string[], alert_thresholds: {...}, frequency: string }
+         - Call monitoringService.enableMonitoring()
+         - Response: MonitoringConfig
+
+      b. PUT /api/v1/research/{id}/monitoring/preferences
+         - Auth: Required (JWT)
+         - RBAC: owner/editor
+         - Request body: Partial<MonitoringConfigDto>
+         - Call monitoringService.updatePreferences()
+         - Response: MonitoringConfig
+
+      c. DELETE /api/v1/research/{id}/monitoring/disable
+         - Auth: Required (JWT)
+         - RBAC: owner/editor
+         - Call monitoringService.disableMonitoring()
+         - Response: { success: true }
+
+      d. GET /api/v1/research/{id}/monitoring/alerts
+         - Auth: Required (JWT)
+         - RBAC: viewer+ role
+         - Query params: ?page=1&limit=20&severity=high&isRead=false
+         - Call monitoringService.getAlerts()
+         - Response: PaginatedAlerts
+
+      e. PUT /api/v1/research/{id}/monitoring/alerts/{alertId}/read
+         - Auth: Required (JWT)
+         - RBAC: viewer+ role
+         - Call monitoringService.markAlertAsRead()
+         - Response: { success: true }
+
+=== PART 4: Monitoring Worker (Web Scraping) ===
+
+11. Update: workers/monitoring-worker/src/index.ts
+    - Replace skeleton with full implementation
+    - Consume from `monitoring-scrape` queue (hyphen, not colon - add to QUEUE_NAMES if needed)
+    - Job data structure:
+      {
+        "researchProjectId": "uuid",
+        "monitoringConfig": { competitors: string[], keywords: string[], regulatory_jurisdictions: string[], alert_thresholds: {...}, frequency: string }
+      }
+
+12. Create: workers/monitoring-worker/src/processors/monitoring.processor.ts
+    - Function: processMonitoringScrape(job: Job)
+    - Steps:
+      a. Extract job data (researchProjectId, monitoringConfig)
+      b. For each competitor URL in config.competitors:
+         - Scrape website using Playwright (for dynamic) or Cheerio (for static)
+         - Detect changes: compare with previous scrape (store last content hash in monitoring_configs)
+         - If significant change detected:
+            - Generate alert: { type: 'competitor_update', title: "...", severity: 'medium' }
+            - Save to monitoring_alerts table
+      c. For each keyword in config.keywords:
+         - Search news APIs (NewsAPI, Google News RSS) or scrape news sites
+         - Filter by relevance and date (last 24 hours)
+         - If relevant news found:
+            - Generate alert: { type: 'news', title: "...", severity: 'low' }
+            - Save to monitoring_alerts table
+      d. For each regulatory jurisdiction:
+         - Scrape government regulatory sites or use APIs
+         - Check for new regulations/updates
+         - If regulatory change detected:
+            - Generate alert: { type: 'regulatory', title: "...", severity: 'high' }
+            - Save to monitoring_alerts table
+      e. For each alert generated:
+         - Check alert_thresholds from config (if severity >= threshold, send email)
+         - If critical/high severity: enqueue to notifications-email queue (use QUEUE_NAMES.NOTIFICATIONS_EMAIL)
+      f. Update monitoring_configs.last_scrape_at timestamp
+      g. Schedule next scrape job based on frequency (daily, weekly, etc.)
+      h. Return: { alertsGenerated: number, emailsQueued: number }
+
+13. Create: workers/monitoring-worker/src/services/scraper.service.ts
+    - Methods:
+      - async scrapeWithPlaywright(url: string): Promise<string>
+      - async scrapeWithCheerio(url: string): Promise<string>
+      - async detectChanges(currentContent: string, previousHash: string): Promise<boolean>
+      - async searchNews(keywords: string[]): Promise<NewsArticle[]>
+      - async checkRegulatoryUpdates(jurisdiction: string): Promise<RegulatoryUpdate[]>
+
+=== PART 5: Weekly Digest Worker ===
+
+14. Create: workers/digest-worker/src/index.ts
+    - Use BullMQ Worker Template
+    - Consume from `digests-weekly` queue (hyphen, not colon - add to QUEUE_NAMES if needed)
+    - Job data: { userId: string } (optional, if null process all users)
+
+15. Create: workers/digest-worker/src/processors/digest.processor.ts
+    - Function: processWeeklyDigest(job: Job)
+    - Steps:
+      a. Extract job data (userId - optional)
+      b. Query monitoring_alerts from past 7 days:
+         - Group by research_project_id and user_id
+         - Filter: isRead = false OR severity IN ('high', 'critical')
+      c. For each user with alerts:
+         - Aggregate alerts by research project
+         - Generate digest email content:
+            - Subject: "Weekly Research Monitoring Digest - [Date Range]"
+            - Body: List of research projects with unread/critical alerts
+            - Include alert summaries (title, severity, source URL)
+         - Enqueue to notifications-email queue (use QUEUE_NAMES.NOTIFICATIONS_EMAIL):
+            - to: user.email
+            - subject: digest subject
+            - body: digest HTML/text
+            - type: 'weekly_digest'
+      d. Return: { usersProcessed: number, emailsQueued: number }
+
+16. Schedule weekly digest job:
+    - In backend startup or cron scheduler:
+      - Use BullMQ Queue.add() with repeat pattern: '0 9 * * 1' (every Monday at 9 AM)
+      - Queue: digests-weekly (hyphen, not colon)
+      - Job data: { userId: null } (process all users)
+
+=== PART 6: Integration Points ===
+
+17. Trigger embedding generation after report completion:
+    - In research-worker after PDF generation completes (or after ReportVersion is created):
+      - Find or create ReportVersion record in database (get reportVersionId UUID)
+      - Enqueue job to embeddings-generate queue (use QUEUE_NAMES.EMBEDDINGS_GENERATE):
+        {
+          researchProjectId: project.id,
+          reportVersionId: reportVersion.id,  // UUID, not version number
+          content: fullMarkdownContent,
+          sections: extractedSections
+        }
+
+18. Trigger monitoring scrape jobs:
+    - When monitoring enabled: schedule initial scrape job to monitoring-scrape queue
+    - After each scrape: schedule next job based on frequency (daily, weekly, etc.)
+    - Use BullMQ repeat patterns or manual scheduling with Queue.add()
+    - Store last_scrape_at in monitoring_configs.config JSON field (not a separate column)
+
+Verification Checklist:
+- [ ] Embeddings worker processes jobs and stores vectors in Pinecone
+- [ ] Chat endpoint retrieves relevant context using RAG
+- [ ] Chat responses include source citations
+- [ ] Chat history persists and retrieves correctly
+- [ ] Tier limits enforced on chat messages
+- [ ] Monitoring config saves preferences correctly
+- [ ] Monitoring worker scrapes websites and detects changes
+- [ ] Alerts generate when thresholds hit
+- [ ] Email notifications queue for critical alerts
+- [ ] Weekly digest worker aggregates and sends digests
+- [ ] All endpoints enforce RBAC correctly
+- [ ] Premium+ tier enforcement on monitoring features
+
+Error Handling:
+- Embedding generation failures: retry 3 times with exponential backoff
+- Pinecone connection errors: log and retry, don't fail silently
+- Scraping failures: log error, continue with other sources, don't fail entire job
+- Chat without embeddings: return clear error message
+- Monitoring config validation: return 400 with specific validation errors
+
+Performance Targets:
+- Embedding generation: < 2 minutes per report
+- Chat response time: p95 < 500ms (including RAG retrieval)
+- Monitoring scrape: < 5 minutes per research project
+- Weekly digest: < 10 minutes for all users
+
+Critical Implementation Notes:
+1. **Queue Names**: All queue names use hyphens (not colons). Add missing queues to backend/src/common/queues/queue-names.ts:
+   - MONITORING_SCRAPE: 'monitoring-scrape'
+   - DIGESTS_WEEKLY: 'digests-weekly'
+   (embeddings-generate and notifications-email already exist)
+
+2. **MrpChunk Schema**: Use reportVersionId (UUID reference to ReportVersion), not reportVersion (number). Store pineconeVectorId field. Schema doesn't have token_count field - omit it.
+
+3. **ChatMessage Schema**: Citations are embedded in content text as [Section: X] format, not stored as separate JSON field (schema doesn't have citations column).
+
+4. **ReportVersion**: Must create/find ReportVersion record first before generating embeddings. Use reportVersionId UUID in job data and Pinecone vector IDs.
+
+5. **Monitoring Config**: Store last_scrape_at timestamp in monitoring_configs.config JSON field (not a separate column).
+
+6. **Worker Dependencies**: Workers need PrismaClient instance and Redis connection (use createConnection from @workers/shared/redis).
+```
+
 ---
 
 #### 3.8: Retention Cleanup System

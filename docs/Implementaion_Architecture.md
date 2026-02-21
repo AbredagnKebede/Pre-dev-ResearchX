@@ -1142,6 +1142,7 @@ POST   /api/v1/billing/webhooks/stripe
 - [ ] To-Do
 - [ ] In Progress
 - [ ] Done
+- [x] postponed
 
 ---
 
@@ -1209,9 +1210,9 @@ PUT    /api/v1/research/{id}/monitoring/alerts/{alertId}/read
    - Send via `notifications:email` queue
 
 **Verification Checklist:**
-- [ ] Embeddings generate after report completion
-- [ ] Chat retrieves relevant context
-- [ ] Chat responses cite sources
+- [x] Embeddings generate after report completion
+- [x] Chat retrieves relevant context
+- [x] Chat responses cite sources
 - [ ] Chat history persists correctly
 - [ ] Monitoring config saves preferences
 - [ ] Scraper workers execute on schedule
@@ -1221,7 +1222,7 @@ PUT    /api/v1/research/{id}/monitoring/alerts/{alertId}/read
 
 **Status:**
 - [ ] To-Do
-- [ ] In Progress
+- [x] In Progress
 - [ ] Done
 
 ---
