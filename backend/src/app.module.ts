@@ -11,6 +11,9 @@ import { UsersModule } from './modules/users/users.module';
 import { AIModule } from './modules/ai/ai.module';
 import { FilesModule } from './modules/files/files.module';
 import { CollaborationModule } from './modules/collaboration/collaboration.module';
+import { ChatModule } from './modules/chat/chat.module';
+import { MonitoringModule } from './modules/monitoring/monitoring.module';
+import { SchedulersModule } from './common/schedulers/schedulers.module';
 
 @Module({
   imports: [
@@ -33,6 +36,9 @@ import { CollaborationModule } from './modules/collaboration/collaboration.modul
     AIModule,
     FilesModule,
     CollaborationModule,
+    ChatModule,
+    MonitoringModule,
+    SchedulersModule,
   ],
   controllers: [AppController],
   providers: [],

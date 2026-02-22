@@ -23,7 +23,8 @@
     "clean": "npm run clean --workspaces --if-present && rm -rf node_modules",
     "db:migrate": "npm run db:migrate --workspace=backend",
     "db:seed": "npm run db:seed --workspace=backend",
-    "dev:setup": "npm install && docker-compose up -d && npm run db:migrate"
+    "dev:setup": "npm install && docker-compose up -d && npm run db:migrate",
+    "test:embeddings": "npx ts-node --project scripts/tsconfig.json scripts/test-embeddings.ts"
   },
   "devDependencies": {
     "@types/node": "^20.11.0",
