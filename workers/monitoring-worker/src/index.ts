@@ -6,28 +6,33 @@ import { Worker } from 'bullmq';
 config({ path: resolve(__dirname, '../../.env') });
 
 import { createConnection } from '@workers/shared/redis';
+import { QUEUE_NAMES } from '../../../backend/src/common/queues/queue-names';
+import { processMonitoringScrape } from './processors/monitoring.processor';
 
 const connection = createConnection();
 
 const worker = new Worker(
-  'monitoring-queue',
+  QUEUE_NAMES.MONITORING_SCRAPE,
   async (job) => {
-    console.log(`Processing monitoring job ${job.id}`);
-    // Worker implementation will be added later
-    return Promise.resolve({ status: 'completed' });
+    console.log(`[Monitoring Worker] Processing job ${job.id}`);
+    return await processMonitoringScrape(job);
   },
   {
     connection,
     concurrency: 2,
-  }
+  },
 );
 
 worker.on('completed', (job) => {
-  console.log(`Job ${job.id} completed`);
+  console.log(`[Monitoring Worker] Job ${job.id} completed`);
 });
 
 worker.on('failed', (job, err) => {
-  console.error(`Job ${job?.id} failed:`, err);
+  console.error(`[Monitoring Worker] Job ${job?.id} failed:`, err);
 });
 
-console.log('Monitoring worker started');
+worker.on('error', (err) => {
+  console.error('[Monitoring Worker] Error:', err);
+});
+
+console.log(`[Monitoring Worker] Started (${QUEUE_NAMES.MONITORING_SCRAPE})`);
