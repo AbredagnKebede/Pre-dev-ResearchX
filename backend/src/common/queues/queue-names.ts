@@ -12,6 +12,8 @@ export const QUEUE_NAMES = {
   NOTIFICATIONS_EMAIL: 'notifications-email',
   RETENTION_CLEANUP: 'retention-cleanup',
   EXPORTS_GENERATION: 'exports-generation',
+  MONITORING_SCRAPE: 'monitoring-scrape',
+  DIGESTS_WEEKLY: 'digests-weekly',
 } as const;
 
 export type QueueName = typeof QUEUE_NAMES[keyof typeof QUEUE_NAMES];
