@@ -1,11 +1,12 @@
 import { Module } from '@nestjs/common';
 import { UsersController } from './users.controller';
 import { UsersService } from './users.service';
-import { RetentionQueue } from '../../common/queues/retention.queue';
+import { QueuesModule } from '../../common/queues/queues.module';
 
 @Module({
+  imports: [QueuesModule],
   controllers: [UsersController],
-  providers: [UsersService, RetentionQueue],
+  providers: [UsersService],
   exports: [UsersService],
 })
 export class UsersModule {}

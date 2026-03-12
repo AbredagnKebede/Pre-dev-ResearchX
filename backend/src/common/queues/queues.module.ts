@@ -5,6 +5,7 @@ import { ExportsQueue } from './exports.queue';
 import { MonitoringQueue } from './monitoring.queue';
 import { DigestsQueue } from './digests.queue';
 import { NotificationQueue } from './notification.queue';
+import { RetentionQueue } from './retention.queue';
 
 @Module({
   providers: [
@@ -14,6 +15,7 @@ import { NotificationQueue } from './notification.queue';
     MonitoringQueue,
     DigestsQueue,
     NotificationQueue,
+    RetentionQueue,
   ],
   exports: [
     ResearchQueue,
@@ -22,6 +24,7 @@ import { NotificationQueue } from './notification.queue';
     MonitoringQueue,
     DigestsQueue,
     NotificationQueue,
+    RetentionQueue,
   ],
 })
 export class QueuesModule {}

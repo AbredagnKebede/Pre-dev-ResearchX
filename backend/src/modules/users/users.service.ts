@@ -27,16 +27,17 @@ export class UsersService {
     }
 
     // Soft-delete: anonymize PII and set status to deleted
+    const now = new Date();
     await this.prisma.$transaction(async (tx) => {
       await tx.user.update({
         where: { id: userId },
         data: {
           status: 'deleted',
+          deletedAt: now,
           email: `deleted_${userId}@deleted.local`,
           firstName: 'Deleted User',
           lastName: null,
           passwordHash: null,
-          // deletedAt will be set automatically via database default or migration
         },
       });
 
@@ -47,7 +48,7 @@ export class UsersService {
           revokedAt: null,
         },
         data: {
-          revokedAt: new Date(),
+          revokedAt: now,
         },
       });
     });
@@ -62,7 +63,21 @@ export class UsersService {
         hard_delete: false,
       },
       {
-        jobId: `retention-cleanup-${userId}`,
+        jobId: `retention-soft-delete-${userId}`,
+      },
+    );
+
+    await this.retentionQueue.cleanupQueue.add(
+      'cleanup-user-hard-delete',
+      {
+        job_id: uuidv4(),
+        mode: 'user',
+        user_id: userId,
+        hard_delete: true,
+      },
+      {
+        jobId: `retention-hard-delete-${userId}`,
+        delay: 30 * 24 * 60 * 60 * 1000,
       },
     );
 

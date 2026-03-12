@@ -2137,14 +2137,157 @@ Critical Implementation Notes:
 **Use:** BullMQ Worker Template + `system_build_guide.md` Section 7.3.4, 8.3.2
 
 **Key Implementation Details:**
-- `retention:cleanup` queue supports two modes:
+- `retention-cleanup` queue supports two modes:
   - Mode 1: Per-user deletion (triggered by `DELETE /users/me`)
   - Mode 2: Batch cleanup (daily cron, one job per tier)
 - Delete expired projects and associated data (DB rows, S3 artifacts, Pinecone vectors)
 - Retention periods enforced per tier
 
 **New Job Queue:**
-- `retention:cleanup` - Data retention enforcement
+- `retention-cleanup` - Data retention enforcement (matches QUEUE_NAMES.RETENTION_CLEANUP)
+
+**AI Prompt for Retention Cleanup System:**
+```
+I'm implementing the Retention Cleanup System for ResearchX, including the retention cleanup worker, per-user deletion (soft and hard), and scheduled batch cleanup by tier.
+
+Reference:
+- docs/system_build_guide.md Section 7.3.4 (Job Payloads - retention:cleanup), Section 8.3.2 (Data Retention Policy), Section 3.2.1 / 7.1.1 (Account Deletion DELETE /users/me)
+- docs/Implementation_Architecture.md Step 19 (Retention Cleanup System, lines 1230-1285)
+- backend/prisma/schema.prisma (User, ResearchProject, and all related models with onDelete behavior)
+- backend/src/common/queues/retention.queue.ts (queue already exists)
+- backend/src/common/queues/queue-names.ts (QUEUE_NAMES.RETENTION_CLEANUP = 'retention-cleanup')
+
+Goal:
+Implement data retention enforcement per tier and per-user account deletion. The worker consumes from the retention-cleanup queue in two modes: (1) per-user deletion when a user deletes their account, and (2) batch cleanup of expired research projects run daily per tier.
+
+Assumptions:
+- Backend: NestJS + TypeScript, Prisma for DB, BullMQ for queues
+- S3 client configured for artifact deletion (AWS SDK or similar); env e.g. AWS_REGION, S3_BUCKET or BUCKET_NAME
+- Pinecone client configured for vector deletion by metadata filter (same metadata keys as embeddings worker: research_project_id)
+- Queue name uses hyphen: retention-cleanup (QUEUE_NAMES.RETENTION_CLEANUP)
+- User model has status and deletedAt; research_projects have ownerId and createdAt
+- Tier is determined by the project owner's Subscription: use Subscription where userId = ownerId and status = 'active'; take tier from that row (or 'free' if no active subscription)
+- DELETE /users/me exists or will trigger enqueue of retention-cleanup job with mode: "user"
+- Worker runs in Node with DATABASE_URL in env; load dotenv from repo root (e.g. config({ path: resolve(__dirname, '../../.env') })) before using Prisma
+
+Components to Build:
+
+=== PART 1: Retention Cleanup Worker ===
+
+1. Create: workers/retention-worker/ (package.json, tsconfig.json mirror workers/research-worker or workers/digest-worker; depend on bullmq, @prisma/client, @workers/shared, dotenv, and S3/Pinecone SDKs as needed)
+   - Create workers/retention-worker/src/index.ts
+   - Load dotenv from repo root: config({ path: resolve(__dirname, '../../.env') })
+   - Use createConnection() from @workers/shared/redis
+   - Create Worker consuming queue name `retention-cleanup` (must match QUEUE_NAMES.RETENTION_CLEANUP)
+   - Worker options: concurrency 1, attempts 1 (idempotent; failed jobs can retry next day)
+   - Handler: call processRetentionCleanup(job) from retention.processor
+   - Route job to processor based on job.data.mode
+
+2. Create: workers/retention-worker/src/processors/retention.processor.ts
+   - Function: processRetentionCleanup(job: Job): Promise<RetentionResult>
+   - Parse job.data and validate: mode must be 'user' or 'batch'; if invalid, throw new Error('Invalid retention job mode')
+   - Mode 'user': require user_id and hard_delete (boolean); call processUserDeletion(job)
+   - Mode 'batch': require tier (free|basic|premium), optional batch_size (default 100), optional dry_run (default false); call processBatchCleanup(job)
+   - Return result object with counts (e.g. projectsDeleted, s3KeysDeleted, vectorsDeleted)
+   - Use PrismaClient (new PrismaClient() after dotenv load); same pattern as workers/research-worker
+
+=== PART 2: Mode 1 - Per-User Deletion ===
+
+3. Implement processUserDeletion(job) in retention.processor.ts
+   - Job data (Mode 1):
+     {
+       "job_id": "uuid",
+       "mode": "user",
+       "user_id": "uuid",
+       "hard_delete": false
+     }
+   - If hard_delete === false (triggered by DELETE /users/me):
+     a. Find user by user_id
+     b. Set users.status = 'deleted', users.deletedAt = now()
+     c. Anonymize PII: set email to e.g. "deleted_{user_id}@deleted.local", firstName/lastName to null or "Deleted User", passwordHash to null
+     d. Revoke all refresh tokens for this user (delete or mark revoked)
+     e. Do not delete research_projects or S3 yet; they will be removed on hard_delete
+     f. Return { mode: 'user', soft_delete: true, user_id }
+   - If hard_delete === true (scheduled 30 days after soft-delete):
+     a. Find user by user_id; optionally enforce status = 'deleted' and deletedAt <= now - 30 days (to avoid accidental early hard-delete)
+     b. Get all research_projects where ownerId = user_id
+     c. For each project (order does not matter): call getS3KeysForProject(prisma, project.id); delete those S3 objects; call deletePineconeVectorsByProject(project.id); then prisma.researchProject.delete({ where: { id: project.id } }). Cascades will remove research_tasks, report_versions, attachments, mrp_chunks, chat_messages, comments, activity_log, monitoring_configs, monitoring_alerts, team_members, project_invites, benchmark_scores.
+     d. Do not delete User before projects: deleting ResearchProject first ensures all project-scoped data (including chat_messages for that project) is removed. Then delete User (Prisma will cascade: subscriptions, refresh_tokens, notifications, oauth_accounts, team_members where this user is member, etc.). Use prisma.user.delete({ where: { id: user_id } }).
+     e. Return { mode: 'user', hard_delete: true, user_id, projectsDeleted, s3KeysDeleted, vectorsDeleted }
+
+=== PART 3: Mode 2 - Batch Cleanup by Tier ===
+
+4. Implement processBatchCleanup(job) in retention.processor.ts
+   - Job data (Mode 2):
+     {
+       "job_id": "uuid",
+       "mode": "batch",
+       "tier": "free",
+       "batch_size": 100,
+       "dry_run": false
+     }
+   - Retention periods (from system_build_guide.md 8.3.2):
+     - free: 7 days
+     - basic: 6 months (180 days)
+     - premium: 2 years (730 days)
+     - enterprise: skip (no automatic cleanup; do not enqueue batch job for this tier)
+   - Steps:
+     a. Retention days: free = 7, basic = 182 (6 months), premium = 730 (2 years). Compute cutoff = now() - retention_days.
+     b. Find expired research projects for this tier:
+        - Get project owner IDs that currently have this tier: query Subscription where tier = job.data.tier and status = 'active', select distinct userId. Also need projects whose owner has no active subscription (treat as 'free'): for tier === 'free', include owners with no active subscription or subscription.tier = 'free'.
+        - Query ResearchProject where ownerId in (those user IDs) and createdAt < cutoff. Order by createdAt asc (oldest first). Limit batch_size.
+     c. If dry_run === true: return { mode: 'batch', tier, dry_run: true, projectIds: [...], count: N } without deleting
+     d. For each expired project (in a loop or transaction per project to allow partial progress on failure):
+        - getS3KeysForProject(prisma, project.id) from Attachment (researchProjectId = project.id, field s3Key) and from ReportVersion (researchProjectId = project.id) -> mrpPdfAttachmentId -> Attachment.s3Key
+        - deleteS3Keys(keys)
+        - deletePineconeVectorsByProject(project.id) — use same metadata key as embeddings worker (e.g. research_project_id)
+        - prisma.researchProject.delete({ where: { id: project.id } }) — cascades remove all related rows
+     e. Return { mode: 'batch', tier, projectsDeleted, s3KeysDeleted, vectorsDeleted, batchProcessed }
+
+=== PART 4: S3 and Pinecone Helpers ===
+
+5. Create: workers/retention-worker/src/services/artifact-cleanup.service.ts (or inline in processor)
+   - deleteS3Keys(keys: string[]): delete objects from S3 bucket; use env S3_BUCKET or BUCKET_NAME; skip empty keys; batch delete if API allows
+   - getS3KeysForProject(prisma, researchProjectId): (1) prisma.attachment.findMany({ where: { researchProjectId }, select: { s3Key: true } }) (2) prisma.reportVersion.findMany({ where: { researchProjectId }, select: { mrpPdfAttachmentId: true } }) then for each non-null mrpPdfAttachmentId get Attachment.s3Key. Return deduplicated list of s3Key strings
+   - deletePineconeVectorsByProject(projectId: string): delete by metadata filter matching how embeddings worker stores them (e.g. filter: { research_project_id: projectId }). If Pinecone API uses a different filter format (e.g. namespace + filter expression), implement accordingly. Alternative: list vectors by prefix mrp:{projectId}: and delete by ID
+
+=== PART 5: Scheduling and Triggers ===
+
+6. Schedule batch cleanup (backend or separate cron):
+   - Daily cron: for each tier in ['free', 'basic', 'premium'] enqueue one job to retention-cleanup:
+     - Queue: retention-cleanup (QUEUE_NAMES.RETENTION_CLEANUP)
+     - Job data: { job_id: uuid(), mode: 'batch', tier: 'free' | 'basic' | 'premium', batch_size: 100, dry_run: false }
+   - Use repeat pattern or external scheduler (e.g. 0 2 * * * for 2 AM daily)
+
+7. Trigger per-user job (in DELETE /users/me handler):
+   - On soft-delete: enqueue one job: { job_id: uuid(), mode: 'user', user_id: userId, hard_delete: false }
+   - Schedule hard-delete for 30 days later: enqueue job with delay or use a scheduled job that runs daily and enqueues hard_delete for users where status = 'deleted' and deletedAt <= now - 30 days
+
+Verification Checklist:
+- [ ] Job payload validation: invalid or missing mode / user_id / tier returns clear error
+- [ ] Per-user soft-delete sets status and deletedAt and anonymizes PII; refresh tokens revoked
+- [ ] Per-user hard-delete runs after 30 days and removes all user data, projects, S3, Pinecone
+- [ ] Batch cleanup processes only expired projects for the given tier (owner's current subscription tier or 'free')
+- [ ] Tier retention periods: Free 7d, Basic 182d (6mo), Premium 730d (2y); Enterprise skipped
+- [ ] S3 artifacts deleted correctly (no orphaned objects); keys from Attachment and ReportVersion->Attachment
+- [ ] Pinecone vectors deleted correctly (by project); metadata filter matches embeddings worker
+- [ ] Database cleanup is complete and no FK violations; deletion order: S3/Pinecone then project, then user last
+- [ ] No orphaned records remain
+- [ ] dry_run returns projectIds and count without deleting
+
+Error Handling:
+- Use attempts: 1 for retention-cleanup jobs (idempotent; next run will retry)
+- Log failures and project IDs for debugging
+- S3/Pinecone errors: log and continue with next project where possible; fail job if critical
+
+Critical Implementation Notes:
+1. **Queue name**: Use `retention-cleanup` (hyphen), not retention:cleanup. Matches QUEUE_NAMES.RETENTION_CLEANUP.
+2. **Tier for batch**: Expired projects are determined by the owner's current subscription: Subscription where status = 'active' and tier = job.data.tier; users with no active subscription count as 'free'. Run one batch job per tier (free, basic, premium) each day; skip enterprise.
+3. **Deletion order**: For each project, always delete S3 and Pinecone first, then delete ResearchProject (cascade removes all related rows). For hard_delete user: delete all projects (with S3/Pinecone) first, then delete User so cascades do not leave orphaned FKs.
+4. **User soft-delete**: Anonymize PII so 30-day recovery is possible without exposing data; hard_delete removes everything. Ensure anonymized email is unique (e.g. deleted_{userId}@deleted.local).
+5. **Prisma in worker**: Instantiate PrismaClient once in processor or index after dotenv; use same DATABASE_URL as backend.
+6. **Pinecone filter**: Use the same metadata key(s) as the embeddings worker when deleting (e.g. research_project_id). Vector IDs follow pattern mrp:{researchProjectId}:v{reportVersionId}:chunk:{index}.
+```
 
 ---
 
