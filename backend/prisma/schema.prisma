@@ -170,6 +170,7 @@ model ResearchProject {
   llmCallsLimit        Int?      @map("llm_calls_limit")
   llmTokensLimit       BigInt?   @map("llm_tokens_limit")
   budgetExceededAt     DateTime? @map("budget_exceeded_at") @db.Timestamp(6)
+  safetyMetadata       Json?     @map("safety_metadata") @db.JsonB
 
   // Relations
   owner             User               @relation("ProjectOwner", fields: [ownerId], references: [id], onDelete: Cascade)
@@ -210,6 +211,7 @@ model ResearchTask {
   resultData            Json?     @map("result_data") @db.JsonB
   markdownReport        String?   @map("markdown_report") @db.Text
   errorMessage          String?   @map("error_message") @db.Text
+  safetyMetadata        Json?     @map("safety_metadata") @db.JsonB
   createdAt             DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
   // Stalled-job recovery: CAS locking + attempt tracking
   version               Int       @default(0)
@@ -231,9 +233,33 @@ model ResearchTask {
   @@map("research_tasks")
 }
 
+model OutboxEvent {
+  id             String    @id @default(uuid()) @db.Uuid
+  idempotencyKey String    @unique(map: "ux_outbox_events_idempotency_key") @map("idempotency_key") @db.VarChar(255)
+  aggregateType  String?   @map("aggregate_type") @db.VarChar(100)
+  aggregateId    String?   @map("aggregate_id") @db.Uuid
+  eventType      String    @map("event_type") @db.VarChar(255)
+  payload        Json      @db.JsonB
+  metadata       Json?     @db.JsonB
+  status         String    @default("pending") @db.VarChar(30) // pending, publishing, published, failed, dead_letter
+  attemptsMade   Int       @default(0) @map("attempts_made")
+  nextAttemptAt  DateTime? @map("next_attempt_at") @db.Timestamp(6)
+  lastError      String?   @map("last_error") @db.Text
+  publishedAt    DateTime? @map("published_at") @db.Timestamp(6)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
+  updatedAt      DateTime  @updatedAt @map("updated_at") @db.Timestamp(6)
+
+  @@index([status, nextAttemptAt], name: "idx_outbox_events_status_next_attempt")
+  @@index([status, updatedAt], name: "idx_outbox_events_status_updated")
+  @@index([createdAt], name: "idx_outbox_events_created")
+  @@index([aggregateType, aggregateId], name: "idx_outbox_events_aggregate")
+  @@map("outbox_events")
+}
+
 model BenchmarkScore {
   id                        String   @id @default(uuid()) @db.Uuid
   researchProjectId         String   @map("research_project_id") @db.Uuid
+  reportVersionId           String   @map("report_version_id") @db.Uuid
   // Note: All score fields must be between 1 and 10 (inclusive) per build guide specification.
   // CHECK constraints are added via raw SQL migration (see add_benchmark_score_checks.sql)
   // Application-level validation should also enforce these constraints.
@@ -247,9 +273,11 @@ model BenchmarkScore {
 
   // Relations
   researchProject ResearchProject @relation(fields: [researchProjectId], references: [id], onDelete: Cascade)
+  reportVersion   ReportVersion   @relation(fields: [reportVersionId], references: [id], onDelete: Cascade)
 
-  @@unique([researchProjectId])
+  @@unique([reportVersionId])
   @@index([researchProjectId], name: "idx_benchmark_project")
+  @@index([reportVersionId], name: "idx_benchmark_report_version")
   @@map("benchmark_scores")
 }
 
@@ -288,6 +316,9 @@ model ReportVersion {
   markdownContent       String?  @map("markdown_content") @db.Text
   markdownChecksumSha256 String? @map("markdown_checksum_sha256") @db.VarChar(64)
   synthesisInputChecksum String? @map("synthesis_input_checksum") @db.VarChar(64)
+  synthesisPromptVersion String? @map("synthesis_prompt_version") @db.VarChar(64)
+  synthesisSchemaVersion String? @map("synthesis_schema_version") @db.VarChar(64)
+  safetyMetadata       Json?    @map("safety_metadata") @db.JsonB
   mrpPdfAttachmentId    String?  @map("mrp_pdf_attachment_id") @db.Uuid
   pageCount             Int?
   fileSizeBytes         BigInt?  @map("file_size_bytes")
@@ -299,6 +330,7 @@ model ReportVersion {
   childReportVersions ReportVersion[] @relation("ReportVersionParent")
   mrpPdfAttachment    Attachment?     @relation(fields: [mrpPdfAttachmentId], references: [id])
   mrpChunks           MrpChunk[]
+  benchmarkScore      BenchmarkScore?
   refinementTasks     ResearchTask[]  @relation("RefinementTasks")
 
   @@unique([researchProjectId, versionNumber])
@@ -584,8 +616,43 @@ model ResearchWorkflow {
 
   // Relations
   researchProject ResearchProject @relation(fields: [researchProjectId], references: [id], onDelete: Cascade)
+  steps           WorkflowStep[]
 
   @@index([phase], name: "idx_research_workflow_phase")
   @@index([createdAt], name: "idx_research_workflow_created")
   @@map("research_workflows")
+}
+
+/// Step 12 — durable workflow-step ownership.
+///
+/// Workflow steps are the per-phase execution ledger used in shadow mode first
+/// and cutover mode later. Project/task/report statuses remain the compatibility
+/// surface while these rows prove claims, heartbeats, retries, and outputs can be
+/// recovered deterministically.
+model WorkflowStep {
+  id              String   @id @default(uuid()) @db.Uuid
+  workflowId      String   @map("workflow_id") @db.Uuid
+  stepType        String   @map("step_type") @db.VarChar(50)
+  stepKey         String   @map("step_key") @db.VarChar(255)
+  status          String   @default("pending") @db.VarChar(30)
+  attemptsMade    Int      @default(0) @map("attempts_made")
+  maxAttempts     Int      @default(1) @map("max_attempts")
+  currentJobId    String?  @map("current_job_id") @db.VarChar(255)
+  inputChecksum   String?  @map("input_checksum") @db.VarChar(64)
+  outputChecksum  String?  @map("output_checksum") @db.VarChar(64)
+  lastHeartbeatAt DateTime? @map("last_heartbeat_at") @db.Timestamp(6)
+  failureCode     String?  @map("failure_code") @db.VarChar(100)
+  failureMessage  String?  @map("failure_message") @db.Text
+  metadata        Json?    @db.JsonB
+  version         Int      @default(0)
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamp(6)
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamp(6)
+
+  workflow ResearchWorkflow @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+
+  @@unique([workflowId, stepType, stepKey])
+  @@index([status, lastHeartbeatAt], name: "idx_workflow_steps_status_heartbeat")
+  @@index([stepType, status], name: "idx_workflow_steps_type_status")
+  @@index([currentJobId], name: "idx_workflow_steps_current_job")
+  @@map("workflow_steps")
 }
