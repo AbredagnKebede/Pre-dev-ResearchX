@@ -15,6 +15,7 @@ export const QUEUE_NAMES = {
   MONITORING_SCRAPE: 'monitoring-scrape',
   DIGESTS_WEEKLY: 'digests-weekly',
   PIPELINE_WATCHDOG: 'pipeline-watchdog',
+  OUTBOX_DISPATCH: 'outbox-dispatch',
   DEAD_LETTER: 'dead-letter',
 } as const;
 
