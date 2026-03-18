@@ -4,12 +4,18 @@
  */
 
 import type { CoverageTag } from '../validation/schemas/agent-output.schemas';
+import type {
+  RetrievedEvidence,
+  RetrievalMetadata,
+} from '../retrieval/retrieval.types';
 
 export interface TaskContext {
   task_id: string;
   task_name: string;
   assigned_agent: string;
   research_project_id: string;
+  tenant_id?: string;
+  tenant_tier?: string;
   research_project?: {
     title: string;
     description: string;
@@ -19,6 +25,8 @@ export interface TaskContext {
     budgetRange?: string;
     timelineGoal?: string;
   };
+  retrieved_evidence?: RetrievedEvidence[];
+  retrieval_meta?: RetrievalMetadata;
 }
 
 export interface AgentResult {
