@@ -22,6 +22,13 @@ export interface AgentExecutionOptions {
   skipValidation?: boolean;
   skipMarkdownGeneration?: boolean;
   customPromptContext?: Record<string, any>;
+  qualityRepair?: {
+    enabled?: boolean;
+    maxAttempts?: number;
+    threshold?: number;
+    targetWordRange?: [number, number];
+    minSources?: number;
+  };
 }
 
 /**
