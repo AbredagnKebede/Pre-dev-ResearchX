@@ -23,11 +23,40 @@ import {
 } from '../../validation/llm-output-pipeline';
 import { AGENT_OUTPUT_SCHEMAS } from '../../validation/schemas/agent-output.schemas';
 import {
+  LLMBaseError,
   LLMOutputValidationError,
   LLMSchemaValidationError,
 } from '../../llm/errors/llm.errors';
 import { BACKEND_FLAGS } from '../../../../common/feature-flags';
 import { agentValidationMetrics } from '../../validation/agent-validation-metrics';
+import {
+  formatEvidenceContractMarkdown,
+  formatEvidenceForPrompt,
+} from '../../retrieval/evidence-grounding';
+import {
+  attachAttemptMetadata,
+  buildAgentAttemptMetadata,
+} from '../../services/versioning/attempt-metadata';
+import type { RepairAttemptMetadata } from '../../services/versioning/attempt-metadata';
+import {
+  createQualityFindings,
+  scoreOutput,
+  type QualityFinding,
+} from '../quality/quality-scorer';
+
+export class AgentExecutionError extends Error {
+  readonly retryable = false;
+
+  constructor(
+    message: string,
+    public readonly agentId: string,
+    public readonly taskId: string,
+    public override readonly cause?: unknown,
+  ) {
+    super(message);
+    this.name = 'AgentExecutionError';
+  }
+}
 
 /**
  * Abstract Base Expert Agent
@@ -107,33 +136,80 @@ export abstract class BaseExpertAgent implements ExpertAgent {
     const maxAttempts = this.MAX_PARSE_CORRECTION_ATTEMPTS + 1;
     let lastParseError: Error | null = null;
     let lastRawContent: string | null = null;
+    let repairBaseOutput: Record<string, any> | null = null;
+    const repairAttempts: RepairAttemptMetadata[] = [];
 
     try {
       const systemPrompt = this.buildSystemPrompt(context);
       const userPrompt = this.buildUserPrompt(context, options);
+      const evidencePrompt = context.retrieved_evidence?.length
+        ? formatEvidenceForPrompt(context.retrieved_evidence)
+        : '';
 
       const messages: ChatMessage[] = [
         { role: 'system', content: systemPrompt },
-        { role: 'user', content: userPrompt },
+        { role: 'user', content: evidencePrompt ? `${userPrompt}\n${evidencePrompt}` : userPrompt },
       ];
+      const zodSchema = AGENT_OUTPUT_SCHEMAS[this.id];
+      const responseSchema = context.retrieved_evidence?.length
+        ? {
+            type: 'object',
+            properties: {
+              claims: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    claim: { type: 'string' },
+                    confidence: { type: 'string', enum: ['low', 'medium', 'high'] },
+                    evidence_ids: { type: 'array', items: { type: 'string' } },
+                  },
+                  required: ['claim', 'evidence_ids'],
+                },
+              },
+              sources: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    id: { type: 'string' },
+                    title: { type: 'string' },
+                    url: { type: 'string' },
+                    publisher: { type: 'string' },
+                    retrieved_at: { type: 'string' },
+                    source_type: { type: 'string' },
+                    credibility_score: { type: 'number' },
+                  },
+                  required: ['id', 'title', 'url', 'retrieved_at'],
+                },
+              },
+              assumptions: { type: 'array', items: { type: 'string' } },
+              limitations: { type: 'array', items: { type: 'string' } },
+              data_freshness: { type: 'string' },
+              confidence: { type: 'string', enum: ['low', 'medium', 'high'] },
+            },
+            required: ['sources', 'claims', 'assumptions', 'limitations', 'data_freshness', 'confidence'],
+          }
+        : { type: 'object' };
+      const preferredResponseFormat: ChatParams['response_format'] = zodSchema
+        ? {
+            type: 'json_schema',
+            json_schema: {
+              name: `${this.id}_output`,
+              schema: responseSchema,
+            },
+          }
+        : { type: 'json_object' };
 
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-        // On retry: append correction prompt so the LLM can fix its output
-        if (attempt > 1 && lastRawContent && lastParseError) {
-          messages.push({
-            role: 'user',
-            content: this.buildCorrectionPrompt(lastRawContent, lastParseError),
-          });
-
-          this.logger.warn(
-            `Parse/validation correction attempt ${attempt}/${maxAttempts} for ${context.task_id}`,
-          );
-        }
-
         // Step 10 — propagate research_project_id so the LLM adapter can
         // debit the per-project budget for THIS call.
         const llmResponse = await this.callLLM(messages, {
           researchProjectId: context.research_project_id,
+          tenant_id: context.tenant_id,
+          tenant_tier: context.tenant_tier,
+          response_format: preferredResponseFormat,
+          structured_output: { requirement: 'preferred' },
         });
 
         if (!llmResponse.content || llmResponse.content.trim().length === 0) {
@@ -145,11 +221,13 @@ export abstract class BaseExpertAgent implements ExpertAgent {
 
         try {
           // Use the unified validation pipeline: clean → repair → parse → Zod → semantic
-          const zodSchema = AGENT_OUTPUT_SCHEMAS[this.id];
           const cleaned = cleanLLMResponse(llmResponse.content);
-          const parsedResult = this.parseResponse(
+          const parsedPatch: Record<string, any> = this.parseResponse(
             repairJson(cleaned),
           );
+          const parsedResult: Record<string, any> = repairBaseOutput
+            ? this.mergeRepairPatch(repairBaseOutput, parsedPatch)
+            : parsedPatch;
 
           // ─────────────────────────────────────────────────────────────────
           // Step 9 — flag-gated 3-stage Zod migration.
@@ -244,9 +322,90 @@ export abstract class BaseExpertAgent implements ExpertAgent {
             }
           }
 
-          const markdownReport = options?.skipMarkdownGeneration
+          const baseMarkdownReport = options?.skipMarkdownGeneration
             ? this.getDefaultMarkdownReport(context, parsedResult)
             : this.generateMarkdownReport(parsedResult, context);
+          const evidenceMarkdown = formatEvidenceContractMarkdown(parsedResult);
+          const markdownReport = evidenceMarkdown
+            ? `${baseMarkdownReport.trim()}\n\n${evidenceMarkdown}`
+            : baseMarkdownReport;
+
+          if (this.shouldRunQualityRepair(options)) {
+            const qualityResult = scoreOutput(
+              markdownReport,
+              this.id,
+              parsedResult,
+              {
+                threshold: options?.qualityRepair?.threshold,
+                targetWordRange: options?.qualityRepair?.targetWordRange,
+                requiredFields: Object.keys(this.outputSchema.result_data ?? {}),
+                expectedSections: this.outputSchema.markdown_sections,
+                minSources: options?.qualityRepair?.minSources,
+              },
+            );
+
+            if (qualityResult.belowThreshold) {
+              const findings = createQualityFindings(
+                markdownReport,
+                parsedResult,
+                qualityResult,
+                {
+                  requiredFields: Object.keys(this.outputSchema.result_data ?? {}),
+                  expectedSections: this.outputSchema.markdown_sections,
+                  minSources: options?.qualityRepair?.minSources,
+                },
+              );
+
+              const maxRepairAttempts = options?.qualityRepair?.maxAttempts ?? 1;
+              const usedQualityRepairAttempts = repairAttempts.filter((entry) => entry.kind === 'quality').length;
+              if (usedQualityRepairAttempts < maxRepairAttempts && attempt < maxAttempts) {
+                repairBaseOutput = parsedResult;
+                repairAttempts.push({
+                  attempt: attempt + 1,
+                  kind: 'quality',
+                  findings: findings.map((finding) => ({
+                    type: finding.type,
+                    path: finding.path,
+                    message: finding.message,
+                  })),
+                });
+                messages.push({
+                  role: 'user',
+                  content: this.buildQualityRepairPrompt(parsedResult, findings),
+                });
+                this.logger.warn(
+                  `Quality repair attempt ${attempt + 1}/${maxAttempts} for ${context.task_id}`,
+                );
+                continue;
+              }
+
+              lastParseError = new LLMOutputValidationError(
+                `Quality repair failed after ${usedQualityRepairAttempts} repair attempt(s): ${findings.map((f) => f.message).join('; ')}`,
+                attempt,
+              );
+              lastRawContent = llmResponse.content;
+              break;
+            }
+          }
+
+          const resultDataWithMetadata = attachAttemptMetadata(
+            parsedResult,
+            buildAgentAttemptMetadata({
+              agentId: this.id,
+              messages,
+              params: {
+                temperature: this.config.temperature,
+                max_tokens: this.config.maxTokens,
+                response_format: preferredResponseFormat,
+              },
+              response: llmResponse,
+              parsedOutput: parsedResult,
+              markdownReport,
+              retrievalPolicyVersion: context.retrieval_meta?.retrieval_policy_version,
+              retrievalQueryFingerprint: context.retrieval_meta?.query_fingerprint,
+              repairAttempts,
+            }),
+          );
 
           const executionTime = Date.now() - startTime;
           this.logger.log(
@@ -254,7 +413,7 @@ export abstract class BaseExpertAgent implements ExpertAgent {
           );
 
           return {
-            result_data: parsedResult,
+            result_data: resultDataWithMetadata,
             markdown_report: markdownReport,
           };
         } catch (parseError) {
@@ -264,6 +423,21 @@ export abstract class BaseExpertAgent implements ExpertAgent {
           lastRawContent = llmResponse.content;
 
           if (attempt < maxAttempts) {
+            repairAttempts.push({
+              attempt: attempt + 1,
+              kind: 'parse_validation',
+              findings: [
+                {
+                  type: 'parse_validation',
+                  path: '$',
+                  message: lastParseError.message,
+                },
+              ],
+            });
+            messages.push({
+              role: 'user',
+              content: this.buildCorrectionPrompt(lastRawContent, lastParseError),
+            });
             this.logger.warn(
               `JSON parse/validation failed (attempt ${attempt}/${maxAttempts}): ${lastParseError.message}`,
             );
@@ -274,6 +448,10 @@ export abstract class BaseExpertAgent implements ExpertAgent {
 
       // All parse correction attempts exhausted — throw a retryable error so
       // BullMQ will retry the task on a fresh attempt (different model sampling / provider).
+      if (lastParseError instanceof LLMBaseError) {
+        throw lastParseError;
+      }
+
       throw new LLMOutputValidationError(
         `JSON parse/validation failed after ${maxAttempts} attempts: ${lastParseError?.message}`,
         maxAttempts,
@@ -369,6 +547,77 @@ export abstract class BaseExpertAgent implements ExpertAgent {
     }
   }
 
+  private shouldRunQualityRepair(options?: AgentExecutionOptions): boolean {
+    return options?.qualityRepair?.enabled === true && options.skipValidation !== true;
+  }
+
+  private buildQualityRepairPrompt(
+    currentOutput: Record<string, unknown>,
+    findings: QualityFinding[],
+  ): string {
+    const targetedFindings = findings.map((finding, index) =>
+      [
+        `${index + 1}. ${finding.type} at ${finding.path}`,
+        `   Problem: ${finding.message}`,
+        `   Required repair: ${finding.repairInstruction}`,
+      ].join('\n'),
+    );
+    const currentOutputPreview = JSON.stringify(currentOutput, null, 2);
+    const truncatedOutput = currentOutputPreview.length > 3000
+      ? `${currentOutputPreview.substring(0, 3000)}... [truncated]`
+      : currentOutputPreview;
+
+    return [
+      'Targeted repair required for the previous JSON output.',
+      '',
+      'Only change the fields/sections listed below. Preserve valid existing fields, evidence IDs, and source records.',
+      'Return ONLY a JSON object patch containing the repaired or added fields. Do not return markdown or explanatory text.',
+      '',
+      'Targeted findings:',
+      ...targetedFindings,
+      '',
+      'Current JSON output for context:',
+      '```json',
+      truncatedOutput,
+      '```',
+    ].join('\n');
+  }
+
+  private mergeRepairPatch(
+    original: Record<string, any>,
+    patch: Record<string, any>,
+  ): Record<string, any> {
+    const merged: Record<string, any> = { ...original };
+
+    for (const [key, value] of Object.entries(patch)) {
+      if (!this.isRepairValuePopulated(value)) {
+        continue;
+      }
+
+      const current = merged[key];
+      if (this.isPlainObject(current) && this.isPlainObject(value)) {
+        merged[key] = this.mergeRepairPatch(current, value);
+        continue;
+      }
+
+      merged[key] = value;
+    }
+
+    return merged;
+  }
+
+  private isRepairValuePopulated(value: unknown): boolean {
+    if (value === null || value === undefined) return false;
+    if (typeof value === 'string') return value.trim().length > 0;
+    if (Array.isArray(value)) return value.length > 0;
+    if (this.isPlainObject(value)) return Object.keys(value).length > 0;
+    return true;
+  }
+
+  private isPlainObject(value: unknown): value is Record<string, any> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+  }
+
   /**
    * Build a correction prompt that includes the raw LLM output and the parse error,
    * giving the LLM a chance to self-correct without a full re-prompt.
@@ -397,13 +646,24 @@ export abstract class BaseExpertAgent implements ExpertAgent {
    * Provides error recovery strategies and formatting
    */
   protected handleError(error: unknown, context: TaskContext): Error {
+    if (error instanceof LLMBaseError) {
+      return error;
+    }
+
     if (error instanceof Error) {
-      return new Error(
+      return new AgentExecutionError(
         `Agent ${this.id} execution failed for task ${context.task_id}: ${error.message}`,
+        this.id,
+        context.task_id,
+        error,
       );
     }
-    return new Error(
+
+    return new AgentExecutionError(
       `Agent ${this.id} execution failed for task ${context.task_id}: ${String(error)}`,
+      this.id,
+      context.task_id,
+      error,
     );
   }
 
