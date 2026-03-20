@@ -127,36 +127,6 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       cleaned = this.validateAndFixJson(cleaned);
       const parsed = JSON.parse(cleaned);
 
-      if (!parsed.target_audience || typeof parsed.target_audience !== 'object') {
-        parsed.target_audience = {
-          demographics: 'Not available',
-          motivations: [],
-          needs: [],
-          key_characteristics: [],
-        };
-      }
-
-      if (!parsed.pain_points || !Array.isArray(parsed.pain_points)) {
-        parsed.pain_points = [];
-      }
-
-      if (!parsed.psychographics || typeof parsed.psychographics !== 'object') {
-        parsed.psychographics = {
-          values: [],
-          attitudes: [],
-          lifestyle_factors: [],
-          decision_drivers: [],
-        };
-      }
-
-      if (!parsed.behavior_patterns || !Array.isArray(parsed.behavior_patterns)) {
-        parsed.behavior_patterns = [];
-      }
-
-      if (!parsed.user_personas || !Array.isArray(parsed.user_personas)) {
-        parsed.user_personas = [];
-      }
-
       return parsed;
     } catch (error) {
       this.logger.error(
