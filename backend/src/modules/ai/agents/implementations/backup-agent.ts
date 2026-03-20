@@ -154,26 +154,6 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       cleaned = this.validateAndFixJson(cleaned);
       const parsed = JSON.parse(cleaned);
 
-      if (!parsed.analysis_summary || typeof parsed.analysis_summary !== 'string') {
-        parsed.analysis_summary = 'Analysis completed';
-      }
-
-      if (!parsed.key_findings || !Array.isArray(parsed.key_findings)) {
-        parsed.key_findings = [];
-      }
-
-      if (!parsed.recommendations || !Array.isArray(parsed.recommendations)) {
-        parsed.recommendations = [];
-      }
-
-      if (!parsed.insights || !Array.isArray(parsed.insights)) {
-        parsed.insights = [];
-      }
-
-      if (!parsed.additional_data || typeof parsed.additional_data !== 'object') {
-        parsed.additional_data = {};
-      }
-
       return parsed;
     } catch (error) {
       this.logger.error(
