@@ -142,43 +142,6 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       cleaned = this.validateAndFixJson(cleaned);
       const parsed = JSON.parse(cleaned);
 
-      // Ensure required fields exist
-      if (!parsed.tech_stack || typeof parsed.tech_stack !== 'object') {
-        parsed.tech_stack = {
-          frontend: [],
-          backend: [],
-          database: [],
-          infrastructure: [],
-        };
-      }
-
-      if (!parsed.development_timeline || typeof parsed.development_timeline !== 'object') {
-        parsed.development_timeline = {
-          mvp: 'Not available',
-          full_product: 'Not available',
-        };
-      }
-
-      if (!parsed.team_requirements || typeof parsed.team_requirements !== 'object') {
-        parsed.team_requirements = {
-          developers: 0,
-          designers: 0,
-          devops: 0,
-          qa: 0,
-        };
-      }
-
-      if (!parsed.technical_risks || !Array.isArray(parsed.technical_risks)) {
-        parsed.technical_risks = [];
-      }
-
-      if (!parsed.architecture_recommendations || typeof parsed.architecture_recommendations !== 'object') {
-        parsed.architecture_recommendations = {
-          pattern: 'Not specified',
-          scalability_approach: 'Not specified',
-        };
-      }
-
       return parsed;
     } catch (error) {
       this.logger.error(
