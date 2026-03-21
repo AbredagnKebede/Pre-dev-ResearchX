@@ -135,38 +135,6 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       cleaned = this.validateAndFixJson(cleaned);
       const parsed = JSON.parse(cleaned);
 
-      // Ensure required fields exist
-      if (!parsed.startup_costs || typeof parsed.startup_costs !== 'object') {
-        parsed.startup_costs = {
-          initial_investment: 'Not available',
-          monthly_operating: 'Not available',
-          break_even_months: 0,
-        };
-      }
-
-      if (!parsed.revenue_projections || typeof parsed.revenue_projections !== 'object') {
-        parsed.revenue_projections = {
-          year_1: 'Not available',
-          year_2: 'Not available',
-          year_3: 'Not available',
-        };
-      }
-
-      if (!parsed.funding_options || !Array.isArray(parsed.funding_options)) {
-        parsed.funding_options = [];
-      }
-
-      if (!parsed.profitability_timeline) {
-        parsed.profitability_timeline = 'Not available';
-      }
-
-      if (!parsed.break_even_analysis || typeof parsed.break_even_analysis !== 'object') {
-        parsed.break_even_analysis = {
-          break_even_point: 'Not available',
-          break_even_months: 0,
-        };
-      }
-
       return parsed;
     } catch (error) {
       this.logger.error(
