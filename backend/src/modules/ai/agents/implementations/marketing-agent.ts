@@ -144,40 +144,6 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       cleaned = this.validateAndFixJson(cleaned);
       const parsed = JSON.parse(cleaned);
 
-      if (!parsed.go_to_market_strategy || typeof parsed.go_to_market_strategy !== 'object') {
-        parsed.go_to_market_strategy = {
-          positioning: 'Not available',
-          target_segments: [],
-          launch_phases: [],
-          key_milestones: [],
-        };
-      }
-
-      if (!parsed.marketing_channels || !Array.isArray(parsed.marketing_channels)) {
-        parsed.marketing_channels = [];
-      }
-
-      if (!parsed.messaging_framework || typeof parsed.messaging_framework !== 'object') {
-        parsed.messaging_framework = {
-          value_proposition: 'Not available',
-          key_messages: [],
-          differentiation: 'Not available',
-          tone_of_voice: 'Not available',
-        };
-      }
-
-      if (!parsed.growth_tactics || !Array.isArray(parsed.growth_tactics)) {
-        parsed.growth_tactics = [];
-      }
-
-      if (!parsed.budget_allocation || typeof parsed.budget_allocation !== 'object') {
-        parsed.budget_allocation = {
-          total_budget_guidance: 'Not available',
-          by_channel: [],
-          by_phase: [],
-        };
-      }
-
       return parsed;
     } catch (error) {
       this.logger.error(
