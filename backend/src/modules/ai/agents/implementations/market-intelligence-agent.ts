@@ -125,31 +125,6 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       cleaned = this.validateAndFixJson(cleaned);
       const parsed = JSON.parse(cleaned);
 
-      // Ensure required fields exist
-      if (!parsed.competitors || !Array.isArray(parsed.competitors)) {
-        parsed.competitors = [];
-      }
-      if (!parsed.market_size) {
-        parsed.market_size = 'Not available';
-      }
-      if (!parsed.growth_rate) {
-        parsed.growth_rate = 'Not available';
-      }
-      if (!parsed.market_gaps || !Array.isArray(parsed.market_gaps)) {
-        parsed.market_gaps = [];
-      }
-      if (!parsed.trends || !Array.isArray(parsed.trends)) {
-        parsed.trends = [];
-      }
-      if (!parsed.swot_analysis || typeof parsed.swot_analysis !== 'object') {
-        parsed.swot_analysis = {
-          strengths: [],
-          weaknesses: [],
-          opportunities: [],
-          threats: [],
-        };
-      }
-
       return parsed;
     } catch (error) {
       this.logger.error(
