@@ -125,48 +125,6 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       cleaned = this.validateAndFixJson(cleaned);
       const parsed = JSON.parse(cleaned);
 
-      if (!parsed.ip_analysis || typeof parsed.ip_analysis !== 'object') {
-        parsed.ip_analysis = {
-          patent_landscape_summary: 'Not available',
-          key_players: [],
-          white_spaces: [],
-          trademark_considerations: [],
-          prior_art_notes: 'Not available',
-        };
-      }
-
-      if (!parsed.funding_opportunities || !Array.isArray(parsed.funding_opportunities)) {
-        parsed.funding_opportunities = [];
-      }
-
-      if (!parsed.hiring_signals || typeof parsed.hiring_signals !== 'object') {
-        parsed.hiring_signals = {
-          competitor_hiring_trends: 'Not available',
-          skills_in_demand: [],
-          key_roles_observed: [],
-          implications: 'Not available',
-        };
-      }
-
-      if (!parsed.sentiment_analysis || typeof parsed.sentiment_analysis !== 'object') {
-        parsed.sentiment_analysis = {
-          overall_sentiment: 'Not available',
-          social_mentions_summary: 'Not available',
-          key_themes: [],
-          concerns_or_criticism: [],
-          opportunities_from_sentiment: [],
-        };
-      }
-
-      if (!parsed.competitive_intelligence || typeof parsed.competitive_intelligence !== 'object') {
-        parsed.competitive_intelligence = {
-          competitor_activity_summary: 'Not available',
-          market_moves: [],
-          partnerships_or_acquisitions: [],
-          key_insights: [],
-        };
-      }
-
       return parsed;
     } catch (error) {
       this.logger.error(
