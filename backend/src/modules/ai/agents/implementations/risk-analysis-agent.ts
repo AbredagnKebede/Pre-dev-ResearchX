@@ -148,36 +148,6 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       cleaned = this.validateAndFixJson(cleaned);
       const parsed = JSON.parse(cleaned);
 
-      if (!parsed.identified_risks || !Array.isArray(parsed.identified_risks)) {
-        parsed.identified_risks = [];
-      }
-
-      if (!parsed.risk_probability || typeof parsed.risk_probability !== 'object') {
-        parsed.risk_probability = {
-          summary: 'Not available',
-          high_probability_risks: [],
-          low_probability_high_impact: [],
-          overall_risk_level: 'Not available',
-        };
-      }
-
-      if (!parsed.mitigation_strategies || !Array.isArray(parsed.mitigation_strategies)) {
-        parsed.mitigation_strategies = [];
-      }
-
-      if (!parsed.contingency_plans || !Array.isArray(parsed.contingency_plans)) {
-        parsed.contingency_plans = [];
-      }
-
-      if (!parsed.risk_matrix || typeof parsed.risk_matrix !== 'object') {
-        parsed.risk_matrix = {
-          description: 'Not available',
-          high_priority: [],
-          medium_priority: [],
-          low_priority: [],
-        };
-      }
-
       return parsed;
     } catch (error) {
       this.logger.error(
