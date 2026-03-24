@@ -3,11 +3,15 @@
  *
  * Test matrix coverage:
  *   §7.14.a — quality scorer produces deterministic score for fixture inputs
- *   §7.14.b — score below threshold + QUALITY_AUTORERUN=true triggers reconciler re-run
- *   §7.14.c — re-run still below threshold + attempts_made >= MAX → accept, emit metric, no loop
+ *   §7.14.b — score below threshold gives the processor an actionable quality gate signal
+ *   §7.14.c — caller-side attempt guards can bound retries without changing scorer output
  */
 
-import { scoreOutput, type QualityResult } from './quality-scorer';
+import {
+  createQualityFindings,
+  scoreOutput,
+  type QualityResult,
+} from './quality-scorer';
 
 // ─── Fixtures ─────────────────────────────────────────────────────────────────
 
@@ -244,9 +248,9 @@ describe('Step 16.a — structure_score feature', () => {
   });
 });
 
-// ─── §7.14.b — below-threshold detection for auto-rerun ──────────────────────
+// ─── §7.14.b — below-threshold detection for pre-completion gate ─────────────
 
-describe('Step 16.b §7.14.b — belowThreshold flag drives auto-rerun decision', () => {
+describe('Step 16.b §7.14.b — belowThreshold flag drives quality-gate decisions', () => {
   it('sets belowThreshold=true when score < default threshold (0.4)', () => {
     const result = scoreOutput(BAD_MARKDOWN, 'agent', {});
     expect(result.belowThreshold).toBe(true);
@@ -265,57 +269,103 @@ describe('Step 16.b §7.14.b — belowThreshold flag drives auto-rerun decision'
   });
 });
 
-// ─── §7.14.c — re-run guard prevents infinite loops ──────────────────────────
+describe('Step 8 — structured quality findings for targeted repair', () => {
+  it('returns deterministic findings for missing sections, placeholders, sources, and empty fields', () => {
+    const markdown = '# Market Analysis\n\n[TODO]\n\nRecommendation: consider improving growth.';
+    const resultData = {
+      competitors: [],
+      sources: [],
+      claims: [{ claim: 'Demand is rising.', evidence_ids: [] }],
+    };
+    const quality = scoreOutput(markdown, 'market_analyst', resultData, {
+      threshold: 0.9,
+      requiredFields: ['competitors', 'market_size'],
+      expectedSections: ['Competitive Landscape', 'Market Size'],
+      minSources: 2,
+    });
 
-describe('Step 16.c §7.14.c — caller-side guard: accept below-threshold when attempts exhausted', () => {
+    const findings = createQualityFindings(markdown, resultData, quality, {
+      requiredFields: ['competitors', 'market_size'],
+      expectedSections: ['Competitive Landscape', 'Market Size'],
+      minSources: 2,
+    });
+
+    expect(findings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          type: 'missing_section',
+          path: 'markdown_sections.Competitive Landscape',
+        }),
+        expect.objectContaining({
+          type: 'schema_field_missing',
+          path: 'competitors',
+        }),
+        expect.objectContaining({
+          type: 'schema_field_missing',
+          path: 'market_size',
+        }),
+        expect.objectContaining({
+          type: 'placeholder',
+          path: 'markdown_report',
+        }),
+        expect.objectContaining({
+          type: 'too_few_sources',
+          path: 'sources',
+        }),
+        expect.objectContaining({
+          type: 'unsupported_claim',
+          path: 'claims.0.evidence_ids',
+        }),
+        expect.objectContaining({
+          type: 'vague_recommendation',
+          path: 'markdown_report.recommendations',
+        }),
+      ]),
+    );
+  });
+});
+
+// ─── §7.14.c — caller attempt guard prevents infinite loops ──────────────────
+
+describe('Step 16.c §7.14.c — caller-side guard: bound below-threshold retries', () => {
   /**
    * The guard logic lives in the task processor (not in the scorer), but we
    * verify the scorer's output shape is correct so the processor can implement:
-   *   if (result.belowThreshold && attempsMade < MAX && QUALITY_AUTORERUN) → trigger re-run
-   *   else → accept score as-is, emit metric
+   *   if (result.belowThreshold && attemptsMade < MAX) → retry before completion
+   *   else → terminally fail the task
    */
 
   function shouldRerun(
     result: QualityResult,
     attemptsMade: number,
     maxAttempts: number,
-    autoRerunEnabled: boolean,
   ): boolean {
-    return result.belowThreshold && attemptsMade < maxAttempts && autoRerunEnabled;
+    return result.belowThreshold && attemptsMade < maxAttempts;
   }
 
   it('triggers re-run when below threshold and attempts remain', () => {
     const result = scoreOutput(BAD_MARKDOWN, 'agent', {});
-    expect(shouldRerun(result, 1, 5, true)).toBe(true);
+    expect(shouldRerun(result, 1, 5)).toBe(true);
   });
 
   it('does NOT trigger re-run when attempts are exhausted (prevents infinite loop)', () => {
     const result = scoreOutput(BAD_MARKDOWN, 'agent', {});
-    expect(shouldRerun(result, 5, 5, true)).toBe(false);
-  });
-
-  it('does NOT trigger re-run when QUALITY_AUTORERUN flag is false', () => {
-    const result = scoreOutput(BAD_MARKDOWN, 'agent', {});
-    expect(shouldRerun(result, 1, 5, false)).toBe(false);
+    expect(shouldRerun(result, 5, 5)).toBe(false);
   });
 
   it('does NOT trigger re-run when score is above threshold', () => {
     const result = scoreOutput(GOOD_MARKDOWN, 'agent', {});
-    expect(shouldRerun(result, 1, 5, true)).toBe(false);
+    expect(shouldRerun(result, 1, 5)).toBe(false);
   });
 });
 
 // ─── X15 — auto-rerun + per-task retry don't double-count attempts ────────────
 
-describe('Step 16 X15 — quality auto-rerun and per-task retry use separate attempts_made paths', () => {
+describe('Step 16 X15 — quality gate and per-task retry share bounded attempts', () => {
   /**
-   * Quality auto-rerun goes through the reconciler path (re-enqueue the task
-   * from the watchdog, resetting task.attemptsMade to 0 — same as Step 12).
-   * Per-task retry (Step 12) also resets attemptsMade to 0.
-   *
-   * The guard is: `attemptsMade < MAX_TASK_ATTEMPTS` in BOTH cases. Because both
-   * actions reset attemptsMade, they cannot stack: a quality re-run that also
-   * hits the retry limit is bounded by the same MAX cap.
+   * Step 7 moves the quality decision before durable completion. The processor
+   * owns retry/fail semantics; the scorer only returns stable numeric evidence
+   * for that decision.
    *
    * This test verifies the scorer's output shape doesn't create ambiguity in
    * the processor's control flow.
