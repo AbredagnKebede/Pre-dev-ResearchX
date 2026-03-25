@@ -64,6 +64,7 @@ export interface BudgetMetricsSink {
 export interface BudgetServiceOptions {
   redis: Redis;
   defaultLimits: BudgetLimits;
+  hardLimits?: Partial<BudgetLimits>;
   /** Reservation TTL in seconds. Must exceed the worst-case LLM call latency. */
   reservationTtlSeconds?: number;
   metrics?: BudgetMetricsSink;
@@ -190,12 +191,14 @@ export class ProjectBudgetService {
   private readonly logger = new Logger(ProjectBudgetService.name);
   private readonly redis: Redis;
   private readonly defaultLimits: BudgetLimits;
+  private readonly hardLimits: Partial<BudgetLimits>;
   private readonly reservationTtlSeconds: number;
   private readonly metrics?: BudgetMetricsSink;
 
   constructor(opts: BudgetServiceOptions) {
     this.redis = opts.redis;
     this.defaultLimits = opts.defaultLimits;
+    this.hardLimits = opts.hardLimits ?? {};
     this.reservationTtlSeconds = opts.reservationTtlSeconds ?? DEFAULT_RESERVATION_TTL_SECONDS;
     this.metrics = opts.metrics;
   }
@@ -215,7 +218,9 @@ export class ProjectBudgetService {
     reservationId: string,
     overrideLimit?: number,
   ): Promise<ReservationResult> {
-    const limit = overrideLimit ?? this.defaultLimits[kind];
+    const softLimit = overrideLimit ?? this.defaultLimits[kind];
+    const hardLimit = this.hardLimits[kind];
+    const limit = hardLimit === undefined ? softLimit : Math.min(softLimit, hardLimit);
     const counterKey = this.counterKey(projectId, kind);
     const reservationKey = this.reservationKey(projectId, reservationId);
 
@@ -227,7 +232,11 @@ export class ProjectBudgetService {
       String(limit),
       String(amount),
       kind,
-      String(this.reservationTtlSeconds),
+      // Keep the reservation hash alive beyond the stale threshold so the
+      // sweeper still has the `amount` needed to refund orphaned optimistic
+      // charges. Without this grace window, Redis expiry can delete the only
+      // refund metadata before the sweeper observes it.
+      String(this.reservationTtlSeconds * 2),
       String(Date.now()),
     )) as [number, string, number, number];
 
@@ -328,14 +337,13 @@ export class ProjectBudgetService {
       const [next, keys] = await this.redis.scan(cursor, 'MATCH', pattern, 'COUNT', 200);
       cursor = next;
       for (const key of keys) {
-        const ttl = await this.redis.ttl(key);
-        // ttl < 0 → key has no TTL or doesn't exist; > reservationTtlSeconds
-        // means a freshly set key — neither qualifies for sweeping.
-        if (ttl <= 0 || ttl > this.reservationTtlSeconds) {
-          continue;
-        }
         const data = await this.redis.hgetall(key);
         if (!data || !data.amount || !data.kind) continue;
+        const createdAt = Number(data.createdAt ?? 0);
+        if (!Number.isFinite(createdAt) || createdAt <= 0) continue;
+        const ageMs = Date.now() - createdAt;
+        if (ageMs < this.reservationTtlSeconds * 1000) continue;
+
         const reservationId = key.split(':').pop() ?? '';
         const result = await this.finalize(
           projectId,

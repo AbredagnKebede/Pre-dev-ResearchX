@@ -155,6 +155,7 @@ describe('ProjectBudgetService', () => {
   let metricsSink: { increment: jest.Mock; setGauge: jest.Mock };
 
   beforeEach(() => {
+    jest.restoreAllMocks();
     redis = makeFakeRedis();
     metricsSink = { increment: jest.fn(), setGauge: jest.fn() };
     service = new ProjectBudgetService({
@@ -163,6 +164,10 @@ describe('ProjectBudgetService', () => {
       reservationTtlSeconds: 60,
       metrics: metricsSink,
     });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
   });
 
   describe('reserve()', () => {
@@ -210,6 +215,23 @@ describe('ProjectBudgetService', () => {
       expect(err.observed).toBe(10_000);
       expect(err.retryable).toBe(false);
     });
+
+    it('enforces hard limits independently of higher soft defaults', async () => {
+      service = new ProjectBudgetService({
+        redis,
+        defaultLimits: { llm_calls: 100, tokens: 10_000 },
+        hardLimits: { llm_calls: 1 },
+        reservationTtlSeconds: 60,
+        metrics: metricsSink,
+      });
+
+      expect((await service.reserve(PROJECT_ID, 'llm_calls', 1, 'hard-1')).ok).toBe(true);
+      const rejected = await service.reserve(PROJECT_ID, 'llm_calls', 1, 'hard-2');
+
+      expect(rejected.ok).toBe(false);
+      expect(rejected.limit).toBe(1);
+      expect(rejected.rejectedKind).toBe('llm_calls');
+    });
   });
 
   describe('finalize()', () => {
@@ -253,6 +275,33 @@ describe('ProjectBudgetService', () => {
       await service.finalize(PROJECT_ID, 'tokens', 'r2', 0, true);
       const usage = await service.getUsage(PROJECT_ID, 'tokens');
       expect(usage.used).toBeGreaterThanOrEqual(0);
+    });
+  });
+
+  describe('sweepProject()', () => {
+    it('does not refund active reservations before the stale threshold', async () => {
+      jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+      await service.reserve(PROJECT_ID, 'tokens', 500, 'active-r1');
+
+      const swept = await service.sweepProject(PROJECT_ID);
+
+      expect(swept).toBe(0);
+      expect(await service.getUsage(PROJECT_ID, 'tokens')).toMatchObject({
+        used: 500,
+      });
+    });
+
+    it('refunds reservations older than the stale threshold while metadata still exists', async () => {
+      jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+      await service.reserve(PROJECT_ID, 'tokens', 500, 'stale-r1');
+      (Date.now as jest.Mock).mockReturnValue(1_061_000);
+
+      const swept = await service.sweepProject(PROJECT_ID);
+
+      expect(swept).toBe(1);
+      expect(await service.getUsage(PROJECT_ID, 'tokens')).toMatchObject({
+        used: 0,
+      });
     });
   });
 
