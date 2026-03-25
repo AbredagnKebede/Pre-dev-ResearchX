@@ -18,6 +18,10 @@ import { PrismaService } from '../../../common/prisma/prisma.service';
 import { RedisService } from '../../../common/redis/redis.service';
 import { AgentRegistry } from '../agents/agent.registry';
 import { AgentInitializerService } from '../agents/agent-initializer.service';
+import { SourceNormalizerService } from '../retrieval/source-normalizer.service';
+import { BraveSearchAdapter } from '../retrieval/adapters/brave-search.adapter';
+import { WebContentFetcherAdapter } from '../retrieval/adapters/web-content-fetcher.adapter';
+import { RetrievalOrchestrationService } from '../retrieval/retrieval-orchestration.service';
 
 // -----------------------------------------------------------------------------
 // When `RESILIENCE_V1_SHARED_SERVICES` is ON the worker bootstrap constructs
@@ -71,7 +75,18 @@ async function getExpertAgentService(): Promise<ExpertAgentService> {
   );
   agentInitializer.onModuleInit();
 
-  lazyExpertAgentService = new ExpertAgentService(agentRegistry, prismaService);
+  const sourceNormalizer = new SourceNormalizerService();
+  const retrievalService = new RetrievalOrchestrationService(
+    sourceNormalizer,
+    new BraveSearchAdapter(configService),
+    new WebContentFetcherAdapter(configService),
+    configService,
+  );
+  lazyExpertAgentService = new ExpertAgentService(
+    agentRegistry,
+    prismaService,
+    retrievalService,
+  );
   return lazyExpertAgentService;
 }
 
