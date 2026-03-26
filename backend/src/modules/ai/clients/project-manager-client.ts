@@ -70,6 +70,9 @@ async function getProjectManagerService(): Promise<ProjectManagerAIService> {
 }
 
 export async function callProjectManagerAI(idea: {
+  researchProjectId?: string;
+  tenantId?: string;
+  subscriptionTier?: string;
   title: string;
   description: string;
   industry?: string;
