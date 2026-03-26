@@ -20,6 +20,7 @@ import { ResearchDataRepository } from '../services/repositories/research-data.r
 import { SynthesisOrchestrator } from '../services/orchestrators/synthesis.orchestrator';
 import { BenchmarkScoreService } from '../services/services/benchmark-score.service';
 import { ReportFormatter } from '../services/formatters/report.formatter';
+import type { SynthesisReportResult } from '../services/types/integration-ai.types';
 
 // See expert-agent-client.ts for the rationale behind the injection seam.
 let injectedIntegrationService: IntegrationAIService | null = null;
@@ -74,8 +75,14 @@ async function getIntegrationService(): Promise<IntegrationAIService> {
 }
 
 export async function callIntegrationAI(researchProjectId: string): Promise<string> {
+  return (await callIntegrationAIWithMetadata(researchProjectId)).markdownReport;
+}
+
+export async function callIntegrationAIWithMetadata(
+  researchProjectId: string,
+): Promise<SynthesisReportResult> {
   const service = await getIntegrationService();
-  return await service.synthesizeReport(researchProjectId);
+  return await service.synthesizeReportDetailed(researchProjectId);
 }
 
 export async function callIntegrationAIPartial(
@@ -97,8 +104,34 @@ export async function callIntegrationAIPartial(
     markdownReport: string;
   }>,
 ): Promise<string> {
+  return (await callIntegrationAIPartialWithMetadata(
+    researchProjectId,
+    updatedTasks,
+    cachedTasks,
+  )).markdownReport;
+}
+
+export async function callIntegrationAIPartialWithMetadata(
+  researchProjectId: string,
+  updatedTasks: Array<{
+    id: string;
+    taskId: string;
+    taskName: string;
+    assignedAgent: string;
+    resultData: any;
+    markdownReport: string;
+  }>,
+  cachedTasks: Array<{
+    id: string;
+    taskId: string;
+    taskName: string;
+    assignedAgent: string;
+    resultData: any;
+    markdownReport: string;
+  }>,
+): Promise<SynthesisReportResult> {
   const service = await getIntegrationService();
-  return await service.synthesizeReportPartial(
+  return await service.synthesizeReportPartialDetailed(
     researchProjectId,
     updatedTasks,
     cachedTasks,
