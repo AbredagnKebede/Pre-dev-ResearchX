@@ -44,6 +44,15 @@ export class AnthropicProvider implements LLMProvider {
     return 'anthropic';
   }
 
+  getCapabilities() {
+    return {
+      jsonObject: false,
+      jsonSchema: false,
+      strictJsonSchema: false,
+      toolCalls: true,
+    };
+  }
+
   async chat(params: ChatParams): Promise<ChatResponse> {
     if (!this.client) {
       throw new LLMProviderError('Anthropic client not initialized', 'anthropic');
@@ -71,6 +80,11 @@ export class AnthropicProvider implements LLMProvider {
             role: msg.role === 'assistant' ? 'assistant' : 'user',
             content: msg.content,
           })),
+          tools: params.tools?.map((tool) => ({
+            name: tool.function.name,
+            description: tool.function.description,
+            input_schema: tool.function.parameters,
+          })) as any,
         },
         { signal: controller?.signal },
       );
