@@ -43,6 +43,15 @@ export class GeminiProvider implements LLMProvider {
     return 'google';
   }
 
+  getCapabilities() {
+    return {
+      jsonObject: true,
+      jsonSchema: true,
+      strictJsonSchema: false,
+      toolCalls: false,
+    };
+  }
+
   async chat(params: ChatParams): Promise<ChatResponse> {
     if (!this.client) {
       throw new LLMProviderError('Gemini client not initialized', 'google');
@@ -76,6 +85,10 @@ export class GeminiProvider implements LLMProvider {
       // Handle JSON response format for Gemini
       if (params.response_format?.type === 'json_object') {
         generationConfig.responseMimeType = 'application/json';
+      }
+      if (params.response_format?.type === 'json_schema') {
+        generationConfig.responseMimeType = 'application/json';
+        generationConfig.responseSchema = params.response_format.json_schema.schema;
       }
       const result = await Promise.race([
         genModel.generateContent({
@@ -163,6 +176,7 @@ export class GeminiProvider implements LLMProvider {
         },
         model: modelName,
         provider: 'google',
+        finish_reason: response.candidates?.[0]?.finishReason,
       };
     } catch (error: any) {
       // Log detailed error information to help diagnose the issue
