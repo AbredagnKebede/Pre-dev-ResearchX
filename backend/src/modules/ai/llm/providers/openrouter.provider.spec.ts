@@ -31,4 +31,13 @@ describe('OpenRouterProvider error handling', () => {
     expect(error).toBeInstanceOf(LLMTimeoutError);
     expect(error.name).toBe('LLMTimeoutError');
   });
+
+  it('declares conservative structured-output capabilities for routed models', () => {
+    expect(createProvider().getCapabilities()).toEqual({
+      jsonObject: true,
+      jsonSchema: false,
+      strictJsonSchema: false,
+      toolCalls: false,
+    });
+  });
 });

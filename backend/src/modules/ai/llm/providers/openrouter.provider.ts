@@ -60,6 +60,15 @@ export class OpenRouterProvider implements LLMProvider {
     return 'openrouter';
   }
 
+  getCapabilities() {
+    return {
+      jsonObject: true,
+      jsonSchema: false,
+      strictJsonSchema: false,
+      toolCalls: false,
+    };
+  }
+
   async chat(params: ChatParams): Promise<ChatResponse> {
     if (!this.client) {
       throw new LLMProviderError('OpenRouter client not initialized', 'openrouter');
@@ -83,7 +92,9 @@ export class OpenRouterProvider implements LLMProvider {
           })),
           temperature: params.temperature,
           max_tokens: params.max_tokens,
-          response_format: params.response_format,
+          response_format: params.response_format as any,
+          tools: params.tools as any,
+          tool_choice: params.tool_choice as any,
         },
         { signal: controller?.signal },
       );
@@ -112,6 +123,8 @@ export class OpenRouterProvider implements LLMProvider {
         },
         model: response.model,
         provider: 'openrouter',
+        tool_calls: response.choices[0]?.message?.tool_calls as any,
+        finish_reason: response.choices[0]?.finish_reason ?? undefined,
       };
     } catch (error: any) {
       if (timeoutId) {
