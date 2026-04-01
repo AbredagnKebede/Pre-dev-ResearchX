@@ -4,7 +4,9 @@ import { Injectable, Logger } from '@nestjs/common';
 import { GeminiProvider } from '../providers/gemini.provider';
 import { GroqProvider } from '../providers/groq.provider';
 import { OpenRouterProvider } from '../providers/openrouter.provider';
-import { LLMProvider } from '../interfaces/llm-provider.interface';
+import {
+  LLMProvider,
+} from '../interfaces/llm-provider.interface';
 import {
   ChatParams,
   ChatResponse,
@@ -12,12 +14,14 @@ import {
   EmbedResponse,
   LLMProviderName,
   ProviderHealth,
+  StructuredOutputMode,
 } from '../types/llm.types';
 import {
   isRetryableError,
   shouldFailover,
   LLMAllProvidersFailedError,
   LLMResourceLimitError,
+  LLMPermanentError,
 } from '../errors/llm.errors';
 import { retryWithBackoff } from '../utils/retry.util';
 import { TokenUsageService } from './token-usage.service';
@@ -28,6 +32,20 @@ import { ProviderCircuitBreaker } from '../utils/circuit-breaker.util';
 import type { ICircuitBreaker } from '../utils/circuit-breaker.interface';
 import type { ProjectBudgetService } from '../../budget/project-budget.service';
 import { v4 as uuidv4 } from 'uuid';
+import { LLMResponseCacheService } from './llm-response-cache.service';
+import {
+  recordProviderFailover,
+  recordProviderFallbackUsed,
+  recordProviderSkipped,
+} from './llm-observability.metrics';
+import type { LLMAdapterMetrics } from './llm-observability.metrics';
+import { LLMProviderPolicy } from './llm-provider-policy';
+
+interface NegotiatedChatRequest {
+  params: ChatParams;
+  mode: StructuredOutputMode;
+  skipReason?: string;
+}
 
 @Injectable()
 export class LLMAdapterService {
@@ -41,6 +59,9 @@ export class LLMAdapterService {
    * and complete with v0 semantics — preserving the rollback contract.
    */
   private budgetService: ProjectBudgetService | undefined;
+  private responseCacheService: LLMResponseCacheService | undefined;
+  private metrics: LLMAdapterMetrics | undefined;
+  private providerPolicy: LLMProviderPolicy;
   private readonly maxRetries = 3;
   private readonly baseDelayMs = 1000;
   private readonly maxDelayMs = 10000;
@@ -68,6 +89,7 @@ export class LLMAdapterService {
     // metadata-free so the worker tsconfig — which intentionally does not
     // enable `experimentalDecorators` — can still compile it via path alias.
     this.circuitBreaker = new ProviderCircuitBreaker();
+    this.providerPolicy = new LLMProviderPolicy();
   }
 
   /**
@@ -92,9 +114,24 @@ export class LLMAdapterService {
     this.budgetService = budgetService;
   }
 
+  setResponseCacheService(responseCacheService: LLMResponseCacheService | undefined): void {
+    this.responseCacheService = responseCacheService;
+  }
+
+  setMetrics(metrics: LLMAdapterMetrics | undefined): void {
+    this.metrics = metrics;
+  }
+
+  setProviderPolicy(providerPolicy: LLMProviderPolicy): void {
+    this.providerPolicy = providerPolicy;
+  }
+
   async chat(params: ChatParams): Promise<ChatResponse> {
-    const primaryProvider = this.getPrimaryProvider();
-    const providersToTry = this.buildProviderChain(primaryProvider);
+    const providersToTry = this.buildProviderChain();
+    if (providersToTry.length === 0) {
+      throw new LLMPermanentError('LLM provider policy selected no registered providers');
+    }
+    const primaryProvider = this.resolvePrimaryProvider(providersToTry);
 
     // Estimate tokens before making request
     const estimatedTokens = TokenEstimator.estimateTokens(params.messages);
@@ -108,16 +145,20 @@ export class LLMAdapterService {
     //
     // Skipped when:
     //   - no budget service injected (flag OFF / API process), OR
-    //   - the call has no project context (PM AI decomposition for an idea
-    //     not yet attached to a project; benchmark scoring runs at the
-    //     project level and DOES carry research_project_id).
+    //   - the call has no project context (health checks / global admin calls).
+    // Research-pipeline calls after project creation must carry
+    // `research_project_id`; Step 9 test coverage guards PM, synthesis, and
+    // benchmark paths specifically.
     const projectId = params.research_project_id;
     const callsReservationId = `call-${uuidv4()}`;
     const tokensReservationId = `tok-${uuidv4()}`;
     let callsReservationLive = false;
     let tokensReservationLive = false;
 
-    if (this.budgetService && projectId) {
+    const reserveReservations = async (): Promise<void> => {
+      if (!this.budgetService || !projectId || callsReservationLive || tokensReservationLive) {
+        return;
+      }
       const callsRes = await this.budgetService.reserve(
         projectId,
         'llm_calls',
@@ -147,7 +188,7 @@ export class LLMAdapterService {
         throw this.budgetService.toRejectionError(projectId, tokensRes);
       }
       tokensReservationLive = true;
-    }
+    };
 
     const errors: Array<{ provider: string; error: Error }> = [];
 
@@ -178,6 +219,24 @@ export class LLMAdapterService {
     };
 
     for (const providerName of providersToTry) {
+      const policyDecision = this.providerPolicy.evaluateProvider(providerName);
+      if (!policyDecision.allowed) {
+        this.logger.warn(
+          `Skipping provider ${providerName} due to LLM provider policy (${policyDecision.reason})`,
+        );
+        recordProviderSkipped(this.metrics, {
+          providersToTry,
+          provider: providerName,
+          primaryProvider,
+          reason: 'policy_denied',
+        });
+        errors.push({
+          provider: providerName,
+          error: new Error(`LLM provider policy denied ${providerName}: ${policyDecision.reason}`),
+        });
+        continue;
+      }
+
       // Circuit breaker: skip providers in cooldown. With the Redis-backed
       // breaker this is now an awaited call; the in-memory variant resolves
       // synchronously so latency is unchanged when the flag is OFF.
@@ -185,6 +244,12 @@ export class LLMAdapterService {
         this.logger.debug(
           `Skipping provider ${providerName} (circuit open)`,
         );
+        recordProviderSkipped(this.metrics, {
+          providersToTry,
+          provider: providerName,
+          primaryProvider,
+          reason: 'circuit_open',
+        });
         errors.push({
           provider: providerName,
           error: new Error('Circuit breaker open — provider in cooldown'),
@@ -195,6 +260,12 @@ export class LLMAdapterService {
       const provider = this.providers.get(providerName);
       if (!provider) {
         this.logger.warn(`Provider ${providerName} not available`);
+        recordProviderSkipped(this.metrics, {
+          providersToTry,
+          provider: providerName,
+          primaryProvider,
+          reason: 'provider_unavailable',
+        });
         continue;
       }
 
@@ -209,6 +280,12 @@ export class LLMAdapterService {
         this.logger.warn(
           `No suitable model found for ${providerName} with ${estimatedTokens} tokens. Skipping provider.`,
         );
+        recordProviderSkipped(this.metrics, {
+          providersToTry,
+          provider: providerName,
+          primaryProvider,
+          reason: 'no_model',
+        });
         continue;
       }
 
@@ -217,13 +294,76 @@ export class LLMAdapterService {
         ? { ...params, model: selectedModel }
         : params;
 
+      const negotiated = this.negotiateStructuredOutput(
+        provider,
+        requestParams,
+      );
+      if (negotiated.skipReason) {
+        this.logger.warn(
+          `Skipping provider ${providerName}: ${negotiated.skipReason}`,
+        );
+        recordProviderSkipped(this.metrics, {
+          providersToTry,
+          provider: providerName,
+          primaryProvider,
+          reason: 'capability_unsupported',
+        });
+        errors.push({
+          provider: providerName,
+          error: new Error(negotiated.skipReason),
+        });
+        continue;
+      }
+
       if (selectedModel !== params.model) {
         this.logger.debug(
           `Selected model ${selectedModel} for ${providerName} (estimated ${estimatedTokens} tokens, requested: ${params.model || 'default'})`,
         );
       }
 
+      let concurrencyLease: { release: () => Promise<void> } | undefined;
       try {
+        const cacheEnabled = params.cache?.enabled === true && params.cache.unsafe !== true;
+        const responseCacheTtlSeconds = cacheEnabled
+          ? this.providerPolicy.capResponseCacheTtlSeconds(params.cache?.ttlSeconds)
+          : null;
+        const cacheKey = cacheEnabled && this.responseCacheService
+          ? this.responseCacheService.makeCacheKey({
+              projectId,
+              provider: providerName,
+              model: selectedModel,
+              params: negotiated.params,
+              schemaVersion: params.cache?.schemaVersion,
+              retrievalInputHash: params.cache?.retrievalInputHash,
+            })
+          : null;
+        if (cacheKey) {
+          const cached = this.responseCacheService?.get(cacheKey);
+          if (cached) {
+            this.logger.debug(`LLM response cache hit for ${providerName}/${selectedModel}`);
+            return {
+              ...cached,
+              llm_audit: this.providerPolicy.buildAuditMetadata({
+                params,
+                selectedProvider: providerName,
+                selectedModel: cached.model,
+                structuredOutputMode: cached.structured_output_mode ?? negotiated.mode,
+                cacheHit: true,
+                responseCacheTtlSeconds: responseCacheTtlSeconds ?? undefined,
+              }),
+            };
+          }
+        }
+
+        await reserveReservations();
+
+        concurrencyLease = await this.rateLimiter.acquireConcurrency({
+          provider: providerName,
+          tenantId: params.tenant_id ?? projectId,
+          tenantTier: params.tenant_tier,
+          fallback: providerName !== primaryProvider,
+        });
+
         // Acquire rate limit permission before making request
         await this.rateLimiter.acquire(providerName);
 
@@ -233,9 +373,21 @@ export class LLMAdapterService {
         const response = await this.tryChatWithModelRetry(
           provider,
           providerName,
-          requestParams,
+          negotiated.params,
           selectedModel,
         );
+        const responseWithStructuredMode: ChatResponse = {
+          ...response,
+          structured_output_mode: negotiated.mode,
+          llm_audit: this.providerPolicy.buildAuditMetadata({
+            params,
+            selectedProvider: providerName,
+            selectedModel: response.model,
+            structuredOutputMode: negotiated.mode,
+            cacheHit: false,
+            responseCacheTtlSeconds: responseCacheTtlSeconds ?? undefined,
+          }),
+        };
 
         // Step 15 — emit LLM span attributes via structured log so the
         // pipeline trace is observable without a full OTel collector.
@@ -244,28 +396,48 @@ export class LLMAdapterService {
           JSON.stringify({
             span: 'llm.chat',
             provider: providerName,
-            model: response.model,
-            tokens: response.usage.total_tokens,
+            model: responseWithStructuredMode.model,
+            tokens: responseWithStructuredMode.usage.total_tokens,
             durationMs: Date.now() - llmCallStart,
             status: 'ok',
             traceContext: params.traceparent ?? null,
+            structuredOutputMode: negotiated.mode,
+            audit: this.providerPolicy.redactAuditMetadata(responseWithStructuredMode.llm_audit!),
           }),
         );
 
         await this.circuitBreaker.recordSuccess(providerName);
 
         if (providerName !== primaryProvider) {
+          recordProviderFallbackUsed(this.metrics, {
+            primaryProvider,
+            provider: providerName,
+          });
           this.logger.warn(`Used fallback provider ${providerName} instead of ${primaryProvider}`);
         }
 
         await this.tokenUsageService.recordUsage({
-          provider: response.provider,
-          model: response.model,
+          provider: responseWithStructuredMode.provider,
+          model: responseWithStructuredMode.model,
           operation: 'chat',
-          promptTokens: response.usage.prompt_tokens,
-          completionTokens: response.usage.completion_tokens,
-          totalTokens: response.usage.total_tokens,
+          promptTokens: responseWithStructuredMode.usage.prompt_tokens,
+          completionTokens: responseWithStructuredMode.usage.completion_tokens,
+          totalTokens: responseWithStructuredMode.usage.total_tokens,
         });
+
+        if (
+          cacheKey &&
+          params.cache?.write === true &&
+          params.cache?.unsafe !== true &&
+          responseCacheTtlSeconds !== null &&
+          responseCacheTtlSeconds > 0
+        ) {
+          this.responseCacheService?.set(
+            cacheKey,
+            responseWithStructuredMode,
+            responseCacheTtlSeconds,
+          );
+        }
 
         // Step 10 — commit the call reservation and replace the optimistic
         // token estimate with the actual usage. Done AFTER tokenUsageService
@@ -283,7 +455,7 @@ export class LLMAdapterService {
                 projectId,
                 'tokens',
                 tokensReservationId,
-                response.usage.total_tokens,
+                responseWithStructuredMode.usage.total_tokens,
                 false,
               )
               .catch((err) => this.logger.warn(`Failed to commit tokens reservation: ${err}`));
@@ -291,13 +463,15 @@ export class LLMAdapterService {
           }
         }
 
-        return response;
+        return responseWithStructuredMode;
       } catch (error) {
         const err = error instanceof Error ? error : new Error(String(error));
         errors.push({ provider: providerName, error: err });
 
         await this.circuitBreaker.recordFailure(providerName);
-        this.logger.warn(`Provider ${providerName} failed: ${err.message}`);
+        this.logger.warn(
+          `Provider ${providerName} failed: ${this.providerPolicy.sanitizeProviderError(err.message)}`,
+        );
 
         // If it's a rate limit error, record it for cooldown
         if (err.name === 'LLMRateLimitError' || err.message.includes('Rate limit exceeded')) {
@@ -319,8 +493,18 @@ export class LLMAdapterService {
           throw err;
         }
 
+        recordProviderFailover(this.metrics, {
+          providersToTry,
+          fromProvider: providerName,
+          primaryProvider,
+          error: err,
+        });
         this.logger.debug(`Attempting failover to next provider after ${providerName} failure`);
         continue;
+      } finally {
+        await concurrencyLease?.release().catch((releaseError) =>
+          this.logger.warn(`Failed to release LLM concurrency lease: ${releaseError}`),
+        );
       }
     }
 
@@ -328,6 +512,12 @@ export class LLMAdapterService {
     // BullMQ retry on a fresh attempt (different sampling/provider) doesn't
     // double-charge the project.
     await refundReservations();
+    if (
+      errors.length > 0 &&
+      errors.every(({ error }) => error.message.startsWith('LLM provider policy denied'))
+    ) {
+      throw new LLMPermanentError('All LLM providers are blocked by provider policy');
+    }
     throw new LLMAllProvidersFailedError(errors);
   }
 
@@ -347,7 +537,8 @@ export class LLMAdapterService {
     // Try up to 3 model upgrades before giving up
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        const requestParams = { ...params, model: attemptModel };
+        const { cache: _cache, ...providerParams } = params;
+        const requestParams = { ...providerParams, model: attemptModel };
 
         const response = await retryWithBackoff(
           () => provider.chat(requestParams),
@@ -419,25 +610,167 @@ export class LLMAdapterService {
     throw lastError || new Error('All model upgrade attempts failed');
   }
 
+  private negotiateStructuredOutput(
+    provider: LLMProvider,
+    params: ChatParams,
+  ): NegotiatedChatRequest {
+    const capabilities = provider.getCapabilities();
+    const requirement = params.structured_output?.requirement ?? 'preferred';
+    const requiresNative = requirement === 'required';
+    const hasTools = (params.tools?.length ?? 0) > 0;
+    let nextParams: ChatParams = { ...params };
+    let mode: StructuredOutputMode = params.response_format?.type === 'text' ? 'text' : 'prompt_fallback';
+
+    if (hasTools) {
+      if (capabilities.toolCalls) {
+        mode = 'tool_calls';
+      } else if (requiresNative) {
+        return {
+          params,
+          mode: 'prompt_fallback',
+          skipReason: `${provider.getProviderName()} does not support tool calls required by request`,
+        };
+      } else {
+        const { tools: _tools, tool_choice: _toolChoice, ...rest } = nextParams;
+        nextParams = rest;
+        mode = 'prompt_fallback';
+      }
+    }
+
+    const responseFormat = nextParams.response_format;
+    if (!responseFormat || responseFormat.type === 'text') {
+      return {
+        params: nextParams,
+        mode,
+      };
+    }
+
+    if (responseFormat.type === 'json_object') {
+      if (capabilities.jsonObject) {
+        return { params: nextParams, mode: 'json_object' };
+      }
+      if (requiresNative) {
+        return {
+          params,
+          mode: 'prompt_fallback',
+          skipReason: `${provider.getProviderName()} does not support JSON object mode required by request`,
+        };
+      }
+      const { response_format: _responseFormat, ...rest } = nextParams;
+      return { params: rest, mode: 'prompt_fallback' };
+    }
+
+    if (responseFormat.type === 'json_schema') {
+      const strictRequired = responseFormat.json_schema.strict === true;
+      if (capabilities.jsonSchema && (!strictRequired || capabilities.strictJsonSchema)) {
+        return { params: nextParams, mode: 'json_schema' };
+      }
+      if (requiresNative) {
+        const strictReason = strictRequired && !capabilities.strictJsonSchema
+          ? 'strict JSON schema'
+          : 'JSON schema';
+        return {
+          params,
+          mode: 'prompt_fallback',
+          skipReason: `${provider.getProviderName()} does not support ${strictReason} required by request`,
+        };
+      }
+      if (capabilities.jsonObject) {
+        return {
+          params: {
+            ...nextParams,
+            response_format: { type: 'json_object' },
+          },
+          mode: 'json_object',
+        };
+      }
+      const { response_format: _responseFormat, ...rest } = nextParams;
+      return { params: rest, mode: 'prompt_fallback' };
+    }
+
+    return {
+      params: nextParams,
+      mode,
+    };
+  }
+
   async embed(params: EmbedParams): Promise<EmbedResponse> {
-    const primaryProvider = this.getPrimaryProvider();
     //const providersToTry = this.buildProviderChain(primaryProvider, true);
-    const providersToTry = this.buildProviderChain(primaryProvider);
+    const providersToTry = this.buildProviderChain();
+    if (providersToTry.length === 0) {
+      throw new LLMPermanentError('LLM provider policy selected no registered embedding providers');
+    }
+    const primaryProvider = this.resolvePrimaryProvider(providersToTry);
     const errors: Array<{ provider: string; error: Error }> = [];
 
     for (const providerName of providersToTry) {
-      const provider = this.providers.get(providerName);
-      if (!provider) {
-        this.logger.warn(`Provider ${providerName} not available`);
+      const policyDecision = this.providerPolicy.evaluateProvider(providerName);
+      if (!policyDecision.allowed) {
+        this.logger.warn(
+          `Skipping provider ${providerName} for embeddings due to LLM provider policy (${policyDecision.reason})`,
+        );
+        recordProviderSkipped(this.metrics, {
+          providersToTry,
+          provider: providerName,
+          primaryProvider,
+          reason: 'policy_denied',
+        });
+        errors.push({
+          provider: providerName,
+          error: new Error(`LLM provider policy denied ${providerName}: ${policyDecision.reason}`),
+        });
         continue;
       }
 
+      if (!(await this.circuitBreaker.isAvailable(providerName))) {
+        this.logger.debug(
+          `Skipping provider ${providerName} for embeddings (circuit open)`,
+        );
+        recordProviderSkipped(this.metrics, {
+          providersToTry,
+          provider: providerName,
+          primaryProvider,
+          reason: 'circuit_open',
+        });
+        errors.push({
+          provider: providerName,
+          error: new Error('Circuit breaker open — provider in cooldown'),
+        });
+        continue;
+      }
+
+      const provider = this.providers.get(providerName);
+      if (!provider) {
+        this.logger.warn(`Provider ${providerName} not available`);
+        recordProviderSkipped(this.metrics, {
+          providersToTry,
+          provider: providerName,
+          primaryProvider,
+          reason: 'provider_unavailable',
+        });
+        continue;
+      }
+
+      let concurrencyLease: { release: () => Promise<void> } | undefined;
       try {
         // Skip providers that don't support embeddings
         if (providerName === 'groq') {
           this.logger.debug('Groq does not support embeddings, skipping');
+          recordProviderSkipped(this.metrics, {
+            providersToTry,
+            provider: providerName,
+            primaryProvider,
+            reason: 'embedding_unsupported',
+          });
           continue;
         }
+
+        concurrencyLease = await this.rateLimiter.acquireConcurrency({
+          provider: providerName,
+          tenantId: params.tenant_id,
+          tenantTier: params.tenant_tier,
+          fallback: providerName !== primaryProvider,
+        });
 
         // Acquire rate limit permission before making request
         await this.rateLimiter.acquire(providerName);
@@ -453,6 +786,10 @@ export class LLMAdapterService {
         );
 
         if (providerName !== primaryProvider) {
+          recordProviderFallbackUsed(this.metrics, {
+            primaryProvider,
+            provider: providerName,
+          });
           this.logger.warn(`Used fallback provider ${providerName} instead of ${primaryProvider}`);
         }
 
@@ -469,7 +806,9 @@ export class LLMAdapterService {
         const err = error instanceof Error ? error : new Error(String(error));
         errors.push({ provider: providerName, error: err });
 
-        this.logger.warn(`Provider ${providerName} failed: ${err.message}`);
+        this.logger.warn(
+          `Provider ${providerName} failed: ${this.providerPolicy.sanitizeProviderError(err.message)}`,
+        );
 
         // If it's a rate limit error, record it for cooldown
         if (err.name === 'LLMRateLimitError' || err.message.includes('Rate limit exceeded')) {
@@ -490,17 +829,37 @@ export class LLMAdapterService {
           throw err;
         }
 
+        recordProviderFailover(this.metrics, {
+          providersToTry,
+          fromProvider: providerName,
+          primaryProvider,
+          error: err,
+        });
         this.logger.debug(`Attempting failover to next provider after ${providerName} failure`);
         continue;
+      } finally {
+        await concurrencyLease?.release().catch((releaseError) =>
+          this.logger.warn(`Failed to release LLM concurrency lease: ${releaseError}`),
+        );
       }
     }
 
+    if (
+      errors.length > 0 &&
+      errors.every(({ error }) => error.message.startsWith('LLM provider policy denied'))
+    ) {
+      throw new LLMPermanentError('All embedding providers are blocked by provider policy');
+    }
     throw new LLMAllProvidersFailedError(errors);
   }
 
   async checkHealth(): Promise<ProviderHealth[]> {
+    const providersToCheck = this.buildProviderChain().filter(
+      (providerName) => this.providerPolicy.evaluateProvider(providerName).allowed,
+    );
     const healthChecks = await Promise.all(
-      Array.from(this.providers.entries()).map(async ([name, provider]): Promise<ProviderHealth> => {
+      providersToCheck.map(async (name): Promise<ProviderHealth> => {
+        const provider = this.providers.get(name)!;
         try {
           const health = await provider.checkHealth();
           return {
@@ -524,27 +883,22 @@ export class LLMAdapterService {
     return healthChecks;
   }
 
-  private getPrimaryProvider(): LLMProviderName {
-    return 'google';
+  private resolvePrimaryProvider(providersToTry: LLMProviderName[]): LLMProviderName {
+    return providersToTry.find(
+      (provider) => this.providerPolicy.evaluateProvider(provider).allowed,
+    ) ?? providersToTry[0]!;
   }
 
   /**
    * Build provider failover chain
-   * Priority: google (primary) -> groq (first fallback) -> openrouter (last resort)
-   * Only includes providers that are actually registered and available
+   * Priority defaults to google -> groq -> openrouter, but can be narrowed or
+   * reordered by `LLM_PROVIDER_CHAIN`. Provider policy is still checked again
+   * inside the call loop so denylist decisions are visible in metrics/audit.
    */
-  private buildProviderChain(primary: LLMProviderName): LLMProviderName[] {
-    const allProviders: LLMProviderName[] = ['google', 'groq', 'openrouter'];
-    
-    // Move primary to front
-    const chain = [...allProviders];
-    const primaryIndex = chain.indexOf(primary);
-    if (primaryIndex > 0) {
-      chain.splice(primaryIndex, 1);
-      chain.unshift(primary);
-    }
-    
+  private buildProviderChain(): LLMProviderName[] {
+    const allProviders = this.providerPolicy.getProviderChain();
+
     // Filter to only include providers that are actually registered
-    return chain.filter((provider) => this.providers.has(provider));
+    return allProviders.filter((provider) => this.providers.has(provider));
   }
 }
