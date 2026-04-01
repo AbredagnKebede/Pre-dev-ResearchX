@@ -45,6 +45,15 @@ export class OpenAIProvider implements LLMProvider {
     return 'openai';
   }
 
+  getCapabilities() {
+    return {
+      jsonObject: true,
+      jsonSchema: true,
+      strictJsonSchema: true,
+      toolCalls: true,
+    };
+  }
+
   async chat(params: ChatParams): Promise<ChatResponse> {
     if (!this.client) {
       throw new LLMProviderError('OpenAI client not initialized', 'openai');
@@ -69,7 +78,9 @@ export class OpenAIProvider implements LLMProvider {
           })),
           temperature: params.temperature,
           max_tokens: params.max_tokens,
-          response_format: params.response_format,
+          response_format: params.response_format as any,
+          tools: params.tools as any,
+          tool_choice: params.tool_choice as any,
         },
         { signal: controller?.signal },
       );
@@ -90,6 +101,8 @@ export class OpenAIProvider implements LLMProvider {
         },
         model: response.model,
         provider: 'openai',
+        tool_calls: response.choices[0]?.message?.tool_calls as any,
+        finish_reason: response.choices[0]?.finish_reason ?? undefined,
       };
     } catch (error: any) {
       throw this.handleError(error, params.timeout);
