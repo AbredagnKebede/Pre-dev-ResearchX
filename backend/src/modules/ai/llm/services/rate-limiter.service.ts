@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { RedisService } from '../../../../common/redis/redis.service';
+import type { LLMAdapterMetrics } from './llm-observability.metrics';
 
 /**
  * Rate Limiter Service for LLM API Requests
@@ -20,21 +21,32 @@ export class RateLimiterService {
   private readonly logger = new Logger(RateLimiterService.name);
   
   private readonly providerLimits: Map<string, { rpm: number; safety: number }>;
+  private readonly providerConcurrencyLimits: Map<string, number>;
+  private readonly fallbackConcurrencyLimits: Map<string, number>;
   private readonly windowSeconds = 60;
   private readonly maxWaitTimeMs = 60000; // Max 60 seconds wait
   private readonly checkIntervalMs = 500; // Check every 500ms when waiting
+  private readonly concurrencyLeaseTtlSeconds = 300;
   
   // Cooldown tracking for when we get 429 errors
   private readonly cooldownKeyPrefix = 'llm:cooldown:';
   private readonly defaultCooldownSeconds = 120; // 2 minutes cooldown after 429
+  private metrics: LLMAdapterMetrics | undefined;
 
   constructor(
     private readonly redisService: RedisService,
     private readonly configService: ConfigService,
   ) {
     this.providerLimits = new Map();
+    this.providerConcurrencyLimits = new Map();
+    this.fallbackConcurrencyLimits = new Map();
     this.initializeProviderLimits();
+    this.initializeConcurrencyLimits();
     this.logProviderLimits();
+  }
+
+  setMetrics(metrics: LLMAdapterMetrics | undefined): void {
+    this.metrics = metrics;
   }
 
   /**
@@ -51,7 +63,7 @@ export class RateLimiterService {
       if (manualLimit > 0) {
         this.providerLimits.set('google', {
           rpm: manualLimit,
-          safety: Math.floor(manualLimit * 0.8),
+          safety: this.calculateSafetyMargin(manualLimit),
         });
       } else {
         this.providerLimits.set('google', geminiLimits);
@@ -67,7 +79,7 @@ export class RateLimiterService {
       if (manualLimit > 0) {
         this.providerLimits.set('groq', {
           rpm: manualLimit,
-          safety: Math.floor(manualLimit * 0.8),
+          safety: this.calculateSafetyMargin(manualLimit),
         });
       } else {
         this.providerLimits.set('groq', { rpm: 30, safety: 24 });
@@ -84,7 +96,7 @@ export class RateLimiterService {
       if (manualLimit > 0) {
         this.providerLimits.set('openrouter', {
           rpm: manualLimit,
-          safety: Math.floor(manualLimit * 0.8),
+          safety: this.calculateSafetyMargin(manualLimit),
         });
       } else {
         this.providerLimits.set('openrouter', { rpm: 20, safety: 16 });
@@ -92,6 +104,40 @@ export class RateLimiterService {
     } else {
       this.providerLimits.set('openrouter', { rpm: 20, safety: 16 });
     }
+  }
+
+  private calculateSafetyMargin(rpmLimit: number): number {
+    return Math.max(1, Math.floor(rpmLimit * 0.8));
+  }
+
+  private initializeConcurrencyLimits(): void {
+    const getLimit = (envName: string, fallback: number): number => {
+      const raw = this.configService.get<string>(envName);
+      const parsed = raw ? parseInt(raw, 10) : Number.NaN;
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+    };
+
+    this.providerConcurrencyLimits.set(
+      'google',
+      getLimit('LLM_PROVIDER_CONCURRENCY_GOOGLE', 4),
+    );
+    this.providerConcurrencyLimits.set(
+      'groq',
+      getLimit('LLM_PROVIDER_CONCURRENCY_GROQ', 2),
+    );
+    this.providerConcurrencyLimits.set(
+      'openrouter',
+      getLimit('LLM_PROVIDER_CONCURRENCY_OPENROUTER', 2),
+    );
+
+    this.fallbackConcurrencyLimits.set(
+      'groq',
+      getLimit('LLM_FALLBACK_CONCURRENCY_GROQ', 1),
+    );
+    this.fallbackConcurrencyLimits.set(
+      'openrouter',
+      getLimit('LLM_FALLBACK_CONCURRENCY_OPENROUTER', 1),
+    );
   }
 
   /**
@@ -216,6 +262,147 @@ export class RateLimiterService {
     throw new Error(
       `Rate limit acquisition timeout for ${provider}: Could not acquire permission within ${this.maxWaitTimeMs}ms`,
     );
+  }
+
+  async acquireConcurrency(args: {
+    provider: string;
+    tenantId?: string;
+    tenantTier?: string;
+    fallback?: boolean;
+  }): Promise<{ release: () => Promise<void> }> {
+    const provider = args.provider;
+    const tenantTier = this.normalizeTenantTier(args.tenantTier);
+    const providerKey = this.getProviderConcurrencyKey(provider);
+    const tenantKey = args.tenantId ? this.getTenantConcurrencyKey(args.tenantId) : null;
+    const fallbackKey = args.fallback ? this.getFallbackConcurrencyKey(provider) : null;
+    const providerLimit = this.getProviderConcurrencyLimit(provider);
+    const tenantLimit = this.getTenantConcurrencyLimit(tenantTier);
+    const fallbackLimit = fallbackKey ? this.getFallbackConcurrencyLimit(provider) : null;
+    const labels = {
+      provider,
+      tenant_id: args.tenantId ?? 'unknown',
+      tier: tenantTier,
+      fallback: String(args.fallback === true),
+    };
+    const startTime = Date.now();
+    const acquiredKeys: string[] = [];
+
+    while (Date.now() - startTime < this.maxWaitTimeMs) {
+      const acquired = await this.tryAcquireConcurrencyKeys([
+        { key: providerKey, limit: providerLimit },
+        ...(tenantKey ? [{ key: tenantKey, limit: tenantLimit }] : []),
+        ...(fallbackKey && fallbackLimit ? [{ key: fallbackKey, limit: fallbackLimit }] : []),
+      ]);
+
+      if (acquired.ok) {
+        acquiredKeys.push(...acquired.keys);
+        this.metrics?.increment('llm_concurrency_acquired_total', labels);
+        this.metrics?.setGauge?.('llm_concurrency_provider_inflight', acquired.counts[providerKey] ?? 0, {
+          provider,
+        });
+        if (tenantKey) {
+          this.metrics?.setGauge?.('llm_concurrency_tenant_inflight', acquired.counts[tenantKey] ?? 0, {
+            tenant_id: args.tenantId,
+            tier: tenantTier,
+          });
+        }
+        let released = false;
+        return {
+          release: async () => {
+            if (released) return;
+            released = true;
+            await Promise.all(acquiredKeys.map((key) => this.redisService.decrement(key)));
+            this.metrics?.increment('llm_concurrency_released_total', labels);
+          },
+        };
+      }
+
+      this.metrics?.increment('llm_concurrency_blocked_total', {
+        ...labels,
+        scope: acquired.blockedScope ?? 'unknown',
+      });
+      await this.delay(this.checkIntervalMs);
+    }
+
+    this.metrics?.increment('llm_concurrency_timeout_total', labels);
+    throw new Error(
+      `LLM concurrency acquisition timeout for ${provider} tenant ${args.tenantId ?? 'unknown'}`,
+    );
+  }
+
+  private async tryAcquireConcurrencyKeys(
+    entries: Array<{ key: string; limit: number }>,
+  ): Promise<
+    | { ok: true; keys: string[]; counts: Record<string, number> }
+    | { ok: false; blockedScope?: string }
+  > {
+    const acquiredKeys: string[] = [];
+    const counts: Record<string, number> = {};
+
+    for (const entry of entries) {
+      const count = await this.redisService.increment(
+        entry.key,
+        this.concurrencyLeaseTtlSeconds,
+      );
+      acquiredKeys.push(entry.key);
+      counts[entry.key] = count;
+
+      if (count > entry.limit) {
+        await Promise.all(acquiredKeys.map((key) => this.redisService.decrement(key)));
+        return { ok: false, blockedScope: this.concurrencyScopeFromKey(entry.key) };
+      }
+    }
+
+    return { ok: true, keys: acquiredKeys, counts };
+  }
+
+  private getTenantConcurrencyLimit(tier: string): number {
+    const envName = `LLM_TENANT_CONCURRENCY_${tier.toUpperCase()}`;
+    const configured = this.configService.get<string>(envName);
+    const parsed = configured ? parseInt(configured, 10) : Number.NaN;
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+
+    const defaults: Record<string, number> = {
+      free: 1,
+      basic: 2,
+      premium: 4,
+      enterprise: 8,
+    };
+    return defaults[tier] ?? defaults.free!;
+  }
+
+  private getProviderConcurrencyLimit(provider: string): number {
+    return this.providerConcurrencyLimits.get(provider) ?? 2;
+  }
+
+  private getFallbackConcurrencyLimit(provider: string): number {
+    return this.fallbackConcurrencyLimits.get(provider) ?? 1;
+  }
+
+  private normalizeTenantTier(tier?: string): string {
+    const normalized = (tier ?? 'free').toLowerCase();
+    return ['free', 'basic', 'premium', 'enterprise'].includes(normalized)
+      ? normalized
+      : 'free';
+  }
+
+  private getProviderConcurrencyKey(provider: string): string {
+    return `llm:concurrency:provider:${provider}`;
+  }
+
+  private getFallbackConcurrencyKey(provider: string): string {
+    return `llm:concurrency:fallback:${provider}`;
+  }
+
+  private getTenantConcurrencyKey(tenantId: string): string {
+    return `llm:concurrency:tenant:${tenantId}`;
+  }
+
+  private concurrencyScopeFromKey(key: string): string {
+    if (key.includes(':provider:')) return 'provider';
+    if (key.includes(':tenant:')) return 'tenant';
+    if (key.includes(':fallback:')) return 'fallback';
+    return 'unknown';
   }
 
   /**
