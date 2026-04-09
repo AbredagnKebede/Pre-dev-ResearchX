@@ -2,6 +2,7 @@ import { ExpertAgentService } from './expert-agent.service';
 import { AgentRegistry } from '../agents/agent.registry';
 import { PrismaService } from '../../../common/prisma/prisma.service';
 import { ExpertAgent, TaskContext, AgentResult } from '../agents/agent.interface';
+import { AgentExecutionError } from '../agents/base/base-expert-agent';
 import {
   LLMAllProvidersFailedError,
   LLMOutputValidationError,
@@ -10,11 +11,13 @@ import {
   LLMPermanentError,
   LLMProviderValidationError,
 } from '../llm/errors/llm.errors';
+import type { RetrievalResult } from '../retrieval/retrieval.types';
 
 describe('ExpertAgentService', () => {
   let service: ExpertAgentService;
   let agentRegistry: { get: jest.Mock };
   let prisma: { researchProject: { findUnique: jest.Mock } };
+  let retrievalService: { retrieveForExpertTask: jest.Mock };
 
   const PROJECT_ID = 'a1b2c3d4-e5f6-7890-abcd-ef1234567890';
   const TASK_ID = 'f9e8d7c6-b5a4-3210-fedc-ba0987654321';
@@ -39,6 +42,16 @@ describe('ExpertAgentService', () => {
     execute: jest.fn(),
   };
 
+  const mockOsintAgent: ExpertAgent = {
+    id: 'osint_ai',
+    name: 'OSINT AI',
+    description: 'Open-source intelligence',
+    capabilities: ['osint'],
+    knowledgeSources: ['public_web'],
+    outputSchema: { result_data: {}, markdown_sections: ['## OSINT'] },
+    execute: jest.fn(),
+  };
+
   const baseTask = {
     task_id: TASK_ID,
     task_name: 'Market Analysis',
@@ -48,6 +61,7 @@ describe('ExpertAgentService', () => {
 
   const mockProject = {
     id: PROJECT_ID,
+    ownerId: 'owner-1',
     title: 'EV Charging Network',
     description: 'Feasibility study for EV charging stations',
     industry: 'Energy',
@@ -62,10 +76,36 @@ describe('ExpertAgentService', () => {
     markdown_report: '# Market Analysis\n\n## Findings\nHigh demand.',
   };
 
+  const retrievalResult: RetrievalResult = {
+    sources: [
+      {
+        id: 'src-1',
+        title: 'EV market source',
+        url: 'https://example.com/ev-market',
+        publisher: 'example.com',
+        retrieved_at: '2026-05-08T00:00:00.000Z',
+        content_hash: 'hash-1',
+        source_type: 'web',
+        credibility_score: 0.7,
+        snippet: 'EV charging demand evidence',
+      },
+    ],
+    metadata: {
+      provider: 'fixture',
+      query: 'EV Charging Network Market Analysis',
+      query_fingerprint: 'query-hash',
+      retrieval_policy_version: 'retrieval-v1',
+      retrieved_at: '2026-05-08T00:00:00.000Z',
+      degraded: false,
+    },
+  };
+
   beforeEach(() => {
     jest.clearAllMocks();
+    delete process.env.RETRIEVAL_REQUIRED;
     agentRegistry = { get: jest.fn() };
     prisma = { researchProject: { findUnique: jest.fn() } };
+    retrievalService = { retrieveForExpertTask: jest.fn() };
     service = new ExpertAgentService(
       agentRegistry as unknown as AgentRegistry,
       prisma as unknown as PrismaService,
@@ -99,6 +139,7 @@ describe('ExpertAgentService', () => {
 
     it('returns error response when both primary and backup missing', async () => {
       agentRegistry.get.mockReturnValue(undefined);
+      prisma.researchProject.findUnique.mockResolvedValue(mockProject);
 
       const result = await service.executeTask(baseTask);
 
@@ -107,6 +148,81 @@ describe('ExpertAgentService', () => {
         expect.objectContaining({
           code: 'BACKUP_AGENT_NOT_FOUND',
           retryable: false,
+        }),
+      );
+    });
+  });
+
+  describe('Agent entitlement enforcement', () => {
+    it('denies osint_ai execution for non-Premium+ project owners', async () => {
+      prisma.researchProject.findUnique.mockResolvedValue({
+        ...mockProject,
+        owner: {
+          subscriptions: [{ tier: 'basic' }],
+        },
+      });
+
+      const result = await service.executeTask({
+        ...baseTask,
+        assigned_agent: 'osint_ai',
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.error).toEqual(
+        expect.objectContaining({
+          code: 'AGENT_ENTITLEMENT_REQUIRED',
+          retryable: false,
+        }),
+      );
+      expect(agentRegistry.get).not.toHaveBeenCalled();
+      expect(mockOsintAgent.execute).not.toHaveBeenCalled();
+    });
+
+    it('denies osint_ai execution when owner tier is missing', async () => {
+      prisma.researchProject.findUnique.mockResolvedValue({
+        ...mockProject,
+        owner: { subscriptions: [] },
+      });
+
+      const result = await service.executeTask({
+        ...baseTask,
+        assigned_agent: 'osint_ai',
+      });
+
+      expect(result.success).toBe(false);
+      expect(result.error).toEqual(
+        expect.objectContaining({
+          code: 'AGENT_ENTITLEMENT_REQUIRED',
+          retryable: false,
+        }),
+      );
+      expect(agentRegistry.get).not.toHaveBeenCalled();
+    });
+
+    it('allows osint_ai execution for Premium+ project owners', async () => {
+      prisma.researchProject.findUnique.mockResolvedValue({
+        ...mockProject,
+        owner: {
+          subscriptions: [{ tier: 'premium' }],
+        },
+      });
+      agentRegistry.get.mockReturnValue(mockOsintAgent);
+      (mockOsintAgent.execute as jest.Mock).mockResolvedValue(mockAgentResult);
+
+      const result = await service.executeTask({
+        ...baseTask,
+        assigned_agent: 'osint_ai',
+      });
+
+      expect(result.success).toBe(true);
+      expect(agentRegistry.get).toHaveBeenCalledWith('osint_ai');
+      expect(mockOsintAgent.execute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          assigned_agent: 'osint_ai',
+          research_project_id: PROJECT_ID,
+        }),
+        expect.objectContaining({
+          qualityRepair: expect.objectContaining({ enabled: true }),
         }),
       );
     });
@@ -178,6 +294,8 @@ describe('ExpertAgentService', () => {
         task_name: 'Market Analysis',
         assigned_agent: 'market_analysis_agent',
         research_project_id: PROJECT_ID,
+        tenant_id: 'owner-1',
+        tenant_tier: 'free',
         research_project: {
           title: 'EV Charging Network',
           description: 'Feasibility study for EV charging stations',
@@ -189,7 +307,167 @@ describe('ExpertAgentService', () => {
         },
       };
 
-      expect(mockAgent.execute).toHaveBeenCalledWith(expectedContext);
+      expect(mockAgent.execute).toHaveBeenCalledWith(
+        expectedContext,
+        expect.objectContaining({
+          qualityRepair: expect.objectContaining({
+            enabled: true,
+            maxAttempts: 1,
+            minSources: 0,
+          }),
+        }),
+      );
+    });
+
+    it('passes retrieved evidence into the agent context and attaches retrieval audit', async () => {
+      service = new ExpertAgentService(
+        agentRegistry as unknown as AgentRegistry,
+        prisma as unknown as PrismaService,
+        retrievalService as any,
+      );
+      agentRegistry.get.mockReturnValue(mockAgent);
+      retrievalService.retrieveForExpertTask.mockResolvedValue(retrievalResult);
+      (mockAgent.execute as jest.Mock).mockResolvedValue({
+        ...mockAgentResult,
+        result_data: {
+          sources: [
+            {
+              id: 'src-1',
+              title: 'EV market source',
+              url: 'https://example.com/ev-market',
+              retrieved_at: '2026-05-08T00:00:00.000Z',
+            },
+          ],
+          claims: [
+            {
+              claim: 'EV charging demand is growing.',
+              confidence: 'medium',
+              evidence_ids: ['src-1'],
+            },
+          ],
+          assumptions: ['Charging demand remains concentrated near urban corridors.'],
+          limitations: ['Only public market evidence was retrieved.'],
+          data_freshness: 'Sources retrieved on 2026-05-08.',
+          confidence: 'medium',
+        },
+      });
+      prisma.researchProject.findUnique.mockResolvedValue(mockProject);
+
+      const result = await service.executeTask(baseTask);
+
+      expect(retrievalService.retrieveForExpertTask).toHaveBeenCalledWith(
+        expect.objectContaining({
+          task_id: TASK_ID,
+          research_project: expect.objectContaining({ title: 'EV Charging Network' }),
+        }),
+      );
+      expect(mockAgent.execute).toHaveBeenCalledWith(
+        expect.objectContaining({
+          retrieved_evidence: retrievalResult.sources,
+          retrieval_meta: retrievalResult.metadata,
+        }),
+        expect.objectContaining({
+          qualityRepair: expect.objectContaining({
+            enabled: true,
+            minSources: 1,
+          }),
+        }),
+      );
+      expect(result.success).toBe(true);
+      expect(result.result_data.retrieval_audit).toMatchObject({
+        provider: 'fixture',
+        sources: retrievalResult.sources,
+      });
+    });
+
+    it('rejects agent output that does not ground claims in retrieved evidence', async () => {
+      service = new ExpertAgentService(
+        agentRegistry as unknown as AgentRegistry,
+        prisma as unknown as PrismaService,
+        retrievalService as any,
+      );
+      agentRegistry.get.mockReturnValue(mockAgent);
+      retrievalService.retrieveForExpertTask.mockResolvedValue(retrievalResult);
+      (mockAgent.execute as jest.Mock).mockResolvedValue({
+        ...mockAgentResult,
+        result_data: {
+          sources: [
+            {
+              id: 'src-1',
+              title: 'EV market source',
+              url: 'https://example.com/ev-market',
+              retrieved_at: '2026-05-08T00:00:00.000Z',
+            },
+          ],
+          claims: [
+            {
+              claim: 'Unsupported claim.',
+              confidence: 'low',
+              evidence_ids: ['unknown-source'],
+            },
+          ],
+          assumptions: [],
+          limitations: [],
+          data_freshness: 'Sources retrieved on 2026-05-08.',
+          confidence: 'low',
+        },
+      });
+      prisma.researchProject.findUnique.mockResolvedValue(mockProject);
+
+      const result = await service.executeTask(baseTask);
+
+      expect(result.success).toBe(false);
+      expect(result.error).toMatchObject({
+        code: 'EVIDENCE_GROUNDING_FAILED',
+        retryable: true,
+      });
+    });
+
+    it('skips retrieval when provider is unconfigured and strict retrieval is not required', async () => {
+      service = new ExpertAgentService(
+        agentRegistry as unknown as AgentRegistry,
+        prisma as unknown as PrismaService,
+        {
+          isConfigured: jest.fn(() => false),
+          retrieveForExpertTask: jest.fn(),
+        } as any,
+      );
+      agentRegistry.get.mockReturnValue(mockAgent);
+      (mockAgent.execute as jest.Mock).mockResolvedValue(mockAgentResult);
+      prisma.researchProject.findUnique.mockResolvedValue(mockProject);
+
+      const result = await service.executeTask(baseTask);
+
+      expect(result.success).toBe(true);
+      expect(mockAgent.execute).toHaveBeenCalledWith(
+        expect.not.objectContaining({
+          retrieved_evidence: expect.anything(),
+        }),
+        expect.objectContaining({
+          qualityRepair: expect.objectContaining({ enabled: true }),
+        }),
+      );
+    });
+
+    it('fails when retrieval is required and provider is unconfigured', async () => {
+      process.env.RETRIEVAL_REQUIRED = 'true';
+      service = new ExpertAgentService(
+        agentRegistry as unknown as AgentRegistry,
+        prisma as unknown as PrismaService,
+        {
+          isConfigured: jest.fn(() => false),
+          retrieveForExpertTask: jest.fn().mockRejectedValue(
+            new Error('provider not configured'),
+          ),
+        } as any,
+      );
+      agentRegistry.get.mockReturnValue(mockAgent);
+      prisma.researchProject.findUnique.mockResolvedValue(mockProject);
+
+      const result = await service.executeTask(baseTask);
+
+      expect(result.success).toBe(false);
+      expect(result.error).toBeDefined();
     });
   });
 
@@ -263,6 +541,24 @@ describe('ExpertAgentService', () => {
       expect(result.error!.code).toBe('AGENT_EXECUTION_FAILED');
     });
 
+    it('classifies structured LLM errors through an error cause chain', async () => {
+      const wrapped = new AgentExecutionError(
+        'Agent wrapper',
+        'market_analysis_agent',
+        TASK_ID,
+        new LLMTimeoutError('google', 30000),
+      );
+      (mockAgent.execute as jest.Mock).mockRejectedValue(wrapped);
+
+      const result = await service.executeTask(baseTask);
+
+      expect(result.error).toMatchObject({
+        code: 'LLM_TIMEOUT',
+        message: 'Request to google timed out after 30000ms',
+        retryable: true,
+      });
+    });
+
     // ── Retryability: driven by instanceof, not string matching ───────────
 
     it('marks LLMRateLimitError as retryable: true', async () => {
@@ -319,6 +615,24 @@ describe('ExpertAgentService', () => {
       );
       const result = await service.executeTask(baseTask);
       expect(result.error!.retryable).toBe(false);
+    });
+
+    it('marks permanent provider validation errors in a cause chain as non-retryable', async () => {
+      const wrapped = new AgentExecutionError(
+        'Agent wrapper',
+        'market_analysis_agent',
+        TASK_ID,
+        new LLMProviderValidationError('google', 'bad request', 400),
+      );
+      (mockAgent.execute as jest.Mock).mockRejectedValue(wrapped);
+
+      const result = await service.executeTask(baseTask);
+
+      expect(result.error).toMatchObject({
+        code: 'LLM_PROVIDER_VALIDATION_FAILED',
+        message: 'Validation error for google: bad request',
+        retryable: false,
+      });
     });
   });
 
