@@ -3,6 +3,9 @@ import {
   ResearchProjectData,
   TaskData,
   SynthesisResults,
+  SynthesisComponentResult,
+  SynthesisQualityResult,
+  SynthesisReportResult,
 } from './types/integration-ai.types';
 import { ResearchDataRepository } from './repositories/research-data.repository';
 import { SynthesisOrchestrator } from './orchestrators/synthesis.orchestrator';
@@ -45,6 +48,18 @@ export class IntegrationAIService {
     updatedTasks: TaskData[],
     cachedTasks: TaskData[],
   ): Promise<string> {
+    return (await this.synthesizeReportPartialDetailed(
+      researchProjectId,
+      updatedTasks,
+      cachedTasks,
+    )).markdownReport;
+  }
+
+  async synthesizeReportPartialDetailed(
+    researchProjectId: string,
+    updatedTasks: TaskData[],
+    cachedTasks: TaskData[],
+  ): Promise<SynthesisReportResult> {
     this.logger.log(`Starting partial synthesis for research project: ${researchProjectId}`);
 
     try {
@@ -65,10 +80,8 @@ export class IntegrationAIService {
       // This ensures executive summary and benchmark scores reflect the updated content
       const synthesisResults = await this.performSynthesis(projectData, allTasksData);
 
-      // Step 4: Store benchmark scores
-      await this.benchmarkScoreService.storeBenchmarkScores(researchProjectId, synthesisResults.benchmarkScores);
-
-      // Step 5: Assemble final report
+      // Step 4: Assemble final report. Benchmark persistence is owned by the
+      // report-version writer because scores are version-scoped.
       const finalReport = this.reportFormatter.assembleFinalReport(
         projectData,
         allTasksData,
@@ -77,7 +90,10 @@ export class IntegrationAIService {
 
       this.logger.log(`Successfully completed partial synthesis for project: ${researchProjectId}`);
 
-      return finalReport;
+      return {
+        markdownReport: finalReport,
+        synthesisResults,
+      };
     } catch (error) {
       this.logger.error(
         `Failed to synthesize report partially: ${error instanceof Error ? error.message : String(error)}`,
@@ -93,6 +109,10 @@ export class IntegrationAIService {
    * @returns Synthesized markdown report
    */
   async synthesizeReport(researchProjectId: string): Promise<string> {
+    return (await this.synthesizeReportDetailed(researchProjectId)).markdownReport;
+  }
+
+  async synthesizeReportDetailed(researchProjectId: string): Promise<SynthesisReportResult> {
     this.logger.log(`Starting synthesis for research project: ${researchProjectId}`);
 
     try {
@@ -108,10 +128,8 @@ export class IntegrationAIService {
       // Step 2: Perform synthesis
       const synthesisResults = await this.performSynthesis(projectData, tasksData);
 
-      // Step 3: Store benchmark scores
-      await this.benchmarkScoreService.storeBenchmarkScores(researchProjectId, synthesisResults.benchmarkScores);
-
-      // Step 4: Assemble final report
+      // Step 3: Assemble final report. Benchmark persistence is owned by the
+      // report-version writer because scores are version-scoped.
       const finalReport = this.reportFormatter.assembleFinalReport(
         projectData,
         tasksData,
@@ -120,7 +138,10 @@ export class IntegrationAIService {
 
       this.logger.log(`Successfully synthesized report for project: ${researchProjectId}`);
 
-      return finalReport;
+      return {
+        markdownReport: finalReport,
+        synthesisResults,
+      };
     } catch (error) {
       this.logger.error(
         `Failed to synthesize report: ${error instanceof Error ? error.message : String(error)}`,
@@ -141,9 +162,9 @@ export class IntegrationAIService {
     // Step 1: Perform holistic analysis and generate executive summary in parallel
     // These two calls are independent and can run concurrently to reduce total time
     this.logger.log('Starting parallel execution: holistic analysis and executive summary');
-    const [holisticAnalysis, executiveSummary] = await Promise.all([
-      this.synthesisOrchestrator.performHolisticAnalysis(projectData, tasksData),
-      this.synthesisOrchestrator.generateExecutiveSummary(projectData, tasksData),
+    const [holisticAnalysisComponent, executiveSummaryComponent] = await Promise.all([
+      this.synthesisOrchestrator.performHolisticAnalysisComponent(projectData, tasksData),
+      this.synthesisOrchestrator.generateExecutiveSummaryComponent(projectData, tasksData),
     ]);
 
     // Step 2: Calculate benchmark scores (depends on task data, can run after parallel calls)
@@ -153,17 +174,73 @@ export class IntegrationAIService {
     );
 
     // Step 3: Generate next steps (depends on benchmark scores)
-    const nextSteps = await this.synthesisOrchestrator.generateNextSteps(
+    const nextStepsComponent = await this.synthesisOrchestrator.generateNextStepsComponent(
       projectData,
       tasksData,
       benchmarkScores,
     );
 
-    return {
-      holisticAnalysis,
-      executiveSummary,
-      nextSteps,
+    const quality = this.evaluateSynthesisQuality(
+      tasksData,
+      holisticAnalysisComponent,
+      executiveSummaryComponent,
+      nextStepsComponent,
       benchmarkScores,
+    );
+
+    return {
+      holisticAnalysis: holisticAnalysisComponent.content,
+      executiveSummary: executiveSummaryComponent.content,
+      nextSteps: nextStepsComponent.content,
+      benchmarkScores,
+      components: {
+        holisticAnalysis: holisticAnalysisComponent,
+        executiveSummary: executiveSummaryComponent,
+        nextSteps: nextStepsComponent,
+      },
+      quality,
+    };
+  }
+
+  private evaluateSynthesisQuality(
+    tasksData: TaskData[],
+    holisticAnalysis: SynthesisComponentResult<unknown>,
+    executiveSummary: SynthesisComponentResult<string>,
+    nextSteps: SynthesisComponentResult<string>,
+    benchmarkScores: SynthesisResults['benchmarkScores'],
+  ): SynthesisQualityResult {
+    const findings: string[] = [];
+    const components = [holisticAnalysis, executiveSummary, nextSteps];
+    const fallbackComponents = components.filter((component) => component.status !== 'success');
+
+    fallbackComponents.forEach((component) => {
+      findings.push(component.degraded_reason ?? `${component.error_code ?? 'SYNTHESIS_COMPONENT_FAILED'} in synthesis component`);
+    });
+
+    const evidenceBackedTasks = tasksData.filter((task) => {
+      const result = task.resultData ?? {};
+      return Array.isArray(result.claims) || Array.isArray(result.sources);
+    });
+    if (evidenceBackedTasks.length > 0) {
+      const tasksWithClaims = evidenceBackedTasks.filter((task) =>
+        Array.isArray(task.resultData.claims) && task.resultData.claims.length > 0,
+      );
+      if (tasksWithClaims.length < evidenceBackedTasks.length) {
+        findings.push('Some evidence-backed tasks are missing claim mappings.');
+      }
+    }
+
+    const benchmarkValues = Object.values(benchmarkScores.scores);
+    if (benchmarkValues.some((score) => typeof score !== 'number' || score < 0)) {
+      findings.push('Benchmark scores are missing or invalid.');
+    }
+
+    const status = findings.length === 0 ? 'passed' : 'degraded';
+    return {
+      status,
+      score: status === 'passed' ? 1 : Math.max(0.5, 1 - findings.length * 0.2),
+      findings,
+      pdfAllowed: true,
     };
   }
 }
