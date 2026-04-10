@@ -6,6 +6,7 @@ import {
   BenchmarkScoresResponse,
   SynthesisResults,
 } from '../types/integration-ai.types';
+import { formatEvidenceContractMarkdown } from '../../retrieval/evidence-grounding';
 
 /**
  * Service responsible for formatting and assembling the final research report
@@ -30,6 +31,10 @@ export class ReportFormatter {
 
     // Executive Summary
     sections.push(`## Executive Summary\n\n${synthesisResults.executiveSummary}\n\n---\n\n`);
+
+    if (synthesisResults.quality?.status === 'degraded') {
+      sections.push(this.formatSynthesisQualityWarning(synthesisResults));
+    }
 
     // Table of Contents
     const toc = tasksData
@@ -60,6 +65,24 @@ export class ReportFormatter {
     return sections.join('\n');
   }
 
+  private formatSynthesisQualityWarning(synthesisResults: SynthesisResults): string {
+    const findings = synthesisResults.quality?.findings ?? [];
+    const details = findings.length > 0
+      ? findings.map((finding) => `- ${finding}`).join('\n')
+      : '- One or more synthesis components used a fallback path.';
+
+    return [
+      '## Synthesis Quality Warning',
+      '',
+      'This report was generated with explicit degraded synthesis metadata. Review the findings below before relying on the report as final.',
+      '',
+      details,
+      '',
+      '---',
+      '',
+    ].join('\n');
+  }
+
   /**
    * Inject cross-references into sections
    */
@@ -72,6 +95,12 @@ export class ReportFormatter {
     tasksData.forEach((task, index) => {
       const sectionNumber = index + 1;
       let sectionContent = task.markdownReport || '';
+      const evidenceContent = formatEvidenceContractMarkdown(task.resultData, {
+        headingLevel: 3,
+      });
+      if (evidenceContent && !sectionContent.includes('Evidence And Source Notes')) {
+        sectionContent = `${sectionContent.trim()}\n\n${evidenceContent}`;
+      }
 
       // Add cross-references based on holistic analysis
       const relevantCrossRefs = holisticAnalysis.cross_references.filter(
