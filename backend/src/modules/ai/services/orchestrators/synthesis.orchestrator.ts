@@ -9,6 +9,7 @@ import {
   TaskData,
   HolisticAnalysisResult,
   BenchmarkScoresResponse,
+  SynthesisComponentResult,
 } from '../types/integration-ai.types';
 import {
   HOLISTIC_ANALYSIS_SYSTEM_PROMPT,
@@ -19,6 +20,7 @@ import {
   buildNextStepsUserPrompt,
 } from '../prompts/integration-ai-prompts';
 import { HolisticAnalysisSchema } from '../../validation/schemas/agent-output.schemas';
+import { formatEvidenceContractMarkdown } from '../../retrieval/evidence-grounding';
 
 /**
  * Service responsible for orchestrating LLM calls for synthesis
@@ -48,7 +50,10 @@ export class SynthesisOrchestrator {
   } {
     const taskTokens = tasksData.map((task) => ({
       task,
-      tokens: TokenEstimator.estimateTokensFromString(task.markdownReport || ''),
+      tokens: TokenEstimator.estimateTokensFromString([
+        task.markdownReport || '',
+        formatEvidenceContractMarkdown(task.resultData, { headingLevel: 4 }),
+      ].filter(Boolean).join('\n\n')),
     }));
 
     const totalTokens = taskTokens.reduce((sum, t) => sum + t.tokens, 0);
@@ -92,6 +97,13 @@ export class SynthesisOrchestrator {
     projectData: ResearchProjectData,
     tasksData: TaskData[],
   ): Promise<HolisticAnalysisResult> {
+    return (await this.performHolisticAnalysisComponent(projectData, tasksData)).content;
+  }
+
+  async performHolisticAnalysisComponent(
+    projectData: ResearchProjectData,
+    tasksData: TaskData[],
+  ): Promise<SynthesisComponentResult<HolisticAnalysisResult>> {
     this.logger.log('Performing holistic analysis');
 
     const { tasks: fittedTasks, truncated } = this.fitTasksToContextWindow(tasksData);
@@ -113,19 +125,26 @@ export class SynthesisOrchestrator {
         temperature: INTEGRATION_AI_CONFIG.DEFAULT_TEMPERATURE,
         max_tokens: INTEGRATION_AI_CONFIG.DEFAULT_MAX_TOKENS,
         response_format: { type: 'json_object' },
+        research_project_id: projectData.id,
       });
 
-      return this.parseHolisticAnalysisResponse(response.content);
-    } catch (error) {
-      this.logger.warn(
-        `Holistic analysis failed: ${error instanceof Error ? error.message : String(error)}`,
-      );
-      // Return empty analysis on failure
+      const content = this.parseHolisticAnalysisResponse(response.content);
       return {
-        gaps: [],
-        cross_references: [],
-        thematic_connections: [],
-        coherence_issues: [],
+        status: 'success',
+        content,
+        quality_score: this.scoreHolisticAnalysis(content),
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn(
+        `Holistic analysis failed: ${message}`,
+      );
+      return {
+        status: 'fallback',
+        content: this.getFallbackHolisticAnalysis(),
+        error_code: this.classifySynthesisError(error),
+        quality_score: 0,
+        degraded_reason: message,
       };
     }
   }
@@ -137,6 +156,13 @@ export class SynthesisOrchestrator {
     projectData: ResearchProjectData,
     tasksData: TaskData[],
   ): Promise<string> {
+    return (await this.generateExecutiveSummaryComponent(projectData, tasksData)).content;
+  }
+
+  async generateExecutiveSummaryComponent(
+    projectData: ResearchProjectData,
+    tasksData: TaskData[],
+  ): Promise<SynthesisComponentResult<string>> {
     this.logger.log('Generating executive summary');
 
     const { tasks: fittedTasks } = this.fitTasksToContextWindow(tasksData);
@@ -155,14 +181,29 @@ export class SynthesisOrchestrator {
         temperature: INTEGRATION_AI_CONFIG.DEFAULT_TEMPERATURE,
         max_tokens: INTEGRATION_AI_CONFIG.DEFAULT_MAX_TOKENS,
         response_format: { type: 'text' },
+        research_project_id: projectData.id,
       });
 
-      return response.content.trim();
+      const content = response.content.trim();
+      return {
+        status: content.length > 0 ? 'success' : 'fallback',
+        content: content.length > 0 ? content : this.getFallbackExecutiveSummary(projectData),
+        error_code: content.length > 0 ? undefined : 'EMPTY_SYNTHESIS_COMPONENT',
+        quality_score: this.scoreTextComponent(content),
+        degraded_reason: content.length > 0 ? undefined : 'Executive summary response was empty.',
+      };
     } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
       this.logger.warn(
-        `Executive summary generation failed: ${error instanceof Error ? error.message : String(error)}`,
+        `Executive summary generation failed: ${message}`,
       );
-      return this.getFallbackExecutiveSummary(projectData);
+      return {
+        status: 'fallback',
+        content: this.getFallbackExecutiveSummary(projectData),
+        error_code: this.classifySynthesisError(error),
+        quality_score: 0,
+        degraded_reason: message,
+      };
     }
   }
 
@@ -174,6 +215,14 @@ export class SynthesisOrchestrator {
     tasksData: TaskData[],
     benchmarkScores: BenchmarkScoresResponse,
   ): Promise<string> {
+    return (await this.generateNextStepsComponent(projectData, tasksData, benchmarkScores)).content;
+  }
+
+  async generateNextStepsComponent(
+    projectData: ResearchProjectData,
+    tasksData: TaskData[],
+    benchmarkScores: BenchmarkScoresResponse,
+  ): Promise<SynthesisComponentResult<string>> {
     this.logger.log('Generating next steps');
 
     const { tasks: fittedTasks } = this.fitTasksToContextWindow(tasksData);
@@ -193,14 +242,29 @@ export class SynthesisOrchestrator {
         max_tokens: INTEGRATION_AI_CONFIG.DEFAULT_MAX_TOKENS,
         response_format: { type: 'text' },
         timeout: INTEGRATION_AI_CONFIG.NEXT_STEPS_TIMEOUT_MS,
+        research_project_id: projectData.id,
       });
 
-      return response.content.trim();
+      const content = response.content.trim();
+      return {
+        status: content.length > 0 ? 'success' : 'fallback',
+        content: content.length > 0 ? content : this.getFallbackNextSteps(),
+        error_code: content.length > 0 ? undefined : 'EMPTY_SYNTHESIS_COMPONENT',
+        quality_score: this.scoreTextComponent(content),
+        degraded_reason: content.length > 0 ? undefined : 'Next steps response was empty.',
+      };
     } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
       this.logger.warn(
-        `Next steps generation failed: ${error instanceof Error ? error.message : String(error)}`,
+        `Next steps generation failed: ${message}`,
       );
-      return this.getFallbackNextSteps();
+      return {
+        status: 'fallback',
+        content: this.getFallbackNextSteps(),
+        error_code: this.classifySynthesisError(error),
+        quality_score: 0,
+        degraded_reason: message,
+      };
     }
   }
 
@@ -220,24 +284,48 @@ export class SynthesisOrchestrator {
         return validated.data as HolisticAnalysisResult;
       }
 
-      this.logger.warn(
-        `Holistic analysis schema issues (falling back to raw): ${validated.error.issues.map((i) => i.message).join('; ')}`,
-      );
-      return {
-        gaps: parsed.gaps || [],
-        cross_references: parsed.cross_references || [],
-        thematic_connections: parsed.thematic_connections || [],
-        coherence_issues: parsed.coherence_issues || [],
-      };
+      const issues = validated.error.issues.map((i) => i.message).join('; ');
+      throw new Error(`Holistic analysis schema validation failed: ${issues}`);
     } catch (error) {
-      this.logger.warn(`Failed to parse holistic analysis: ${error instanceof Error ? error.message : String(error)}`);
-      return {
-        gaps: [],
-        cross_references: [],
-        thematic_connections: [],
-        coherence_issues: [],
-      };
+      throw new Error(
+        `Failed to parse holistic analysis: ${error instanceof Error ? error.message : String(error)}`,
+      );
     }
+  }
+
+  private getFallbackHolisticAnalysis(): HolisticAnalysisResult {
+    return {
+      gaps: [],
+      cross_references: [],
+      thematic_connections: [],
+      coherence_issues: [],
+    };
+  }
+
+  private scoreTextComponent(content: string): number {
+    const words = content.trim().split(/\s+/).filter(Boolean).length;
+    if (words === 0) return 0;
+    if (words < 40) return 0.5;
+    return 1;
+  }
+
+  private scoreHolisticAnalysis(content: HolisticAnalysisResult): number {
+    const signals =
+      content.gaps.length +
+      content.cross_references.length +
+      content.thematic_connections.length +
+      content.coherence_issues.length;
+    return signals > 0 ? 1 : 0.75;
+  }
+
+  private classifySynthesisError(error: unknown): string {
+    if (!(error instanceof Error)) {
+      return 'SYNTHESIS_COMPONENT_FAILED';
+    }
+    if (error.name) {
+      return error.name;
+    }
+    return 'SYNTHESIS_COMPONENT_FAILED';
   }
 
   /**
