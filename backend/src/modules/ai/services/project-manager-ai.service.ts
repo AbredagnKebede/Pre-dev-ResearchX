@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { LLMAdapterService } from '../llm/services/llm-adapter.service';
 import { ChatMessage } from '../llm/types/llm.types';
 import { AgentRegistry } from '../agents/agent.registry';
+import type { AgentMetadata } from '../agents/agent.interface';
 import {
   IdeaInput,
   TaskDecompositionResponse,
@@ -25,13 +26,17 @@ import {
   COVERAGE_TAGS,
 } from '../validation/schemas/agent-output.schemas';
 import {
-  requiredTagsFor,
+  requiredTagsForTier,
   missingTags,
   defaultTaskFor,
   detectAgentSkew,
 } from '../utils/coverage-policy';
 import { BACKEND_FLAGS } from '../../../common/feature-flags';
 import { agentValidationMetrics } from '../validation/agent-validation-metrics';
+import {
+  filterCoverageTagsByTier,
+  routeAgentForTier,
+} from '../entitlements/agent-entitlements';
 
 @Injectable()
 export class ProjectManagerAIService {
@@ -65,15 +70,25 @@ export class ProjectManagerAIService {
    */
   async decomposeIntoTasks(idea: IdeaInput): Promise<TaskOutput[]> {
     this.logger.log(`Analyzing idea: "${idea.title}"`);
+    const ownerTier = this.resolveSubscriptionTier(idea);
 
     const required = BACKEND_FLAGS.COVERAGE
-      ? requiredTagsFor(idea.implementationIntent, idea.industry)
+      ? requiredTagsForTier(
+          idea.implementationIntent,
+          idea.industry,
+          ownerTier,
+        )
       : [];
 
-    const response = await this.callLLMForDecomposition(idea, required);
+    const response = await this.callLLMForDecomposition(
+      idea,
+      required,
+      ownerTier,
+    );
+    this.sanitizeUnauthorizedRouting(response.tasks, ownerTier);
 
     if (BACKEND_FLAGS.COVERAGE) {
-      await this.enforceCoveragePolicy(idea, response, required);
+      await this.enforceCoveragePolicy(idea, response, required, ownerTier);
     }
 
     const tasks = this.processLLMResponse(response, idea);
@@ -88,13 +103,13 @@ export class ProjectManagerAIService {
   private async callLLMForDecomposition(
     idea: IdeaInput,
     requiredTags: readonly CoverageTag[] = [],
+    ownerTier: string = 'free',
   ): Promise<TaskDecompositionResponse> {
-    // Keep the backup agent out of decomposition choices; it is intended as a safety net,
-    // not a default assignment target when specialized agents exist.
-    const agents = this.agentRegistry
-      .getAllMetadata()
-      .filter((agent) => agent.id !== 'backup_agent');
-    const systemPrompt = buildSystemPrompt(agents);
+    const agents = this.getProjectManagerAgents(ownerTier);
+    const systemPrompt = buildSystemPrompt(
+      agents,
+      this.allowedCoverageTags(ownerTier),
+    );
     const userPrompt = buildUserPrompt(idea, requiredTags);
 
     const messages: ChatMessage[] = [
@@ -109,6 +124,11 @@ export class ProjectManagerAIService {
       temperature: PROJECT_MANAGER_AI_CONFIG.DEFAULT_TEMPERATURE,
       max_tokens: PROJECT_MANAGER_AI_CONFIG.DEFAULT_MAX_TOKENS,
       response_format: { type: 'json_object' },
+      ...(idea.researchProjectId
+        ? { research_project_id: idea.researchProjectId }
+        : {}),
+      tenant_id: idea.tenantId ?? idea.researchProjectId,
+      tenant_tier: ownerTier,
     });
 
     return this.parseAndValidateResponse(response.content);
@@ -155,10 +175,11 @@ export class ProjectManagerAIService {
     idea: IdeaInput,
     response: TaskDecompositionResponse,
     required: readonly CoverageTag[],
+    ownerTier: string,
   ): Promise<void> {
     if (required.length === 0) return;
 
-    this.backfillCoverageTagsFromAgents(response.tasks);
+    this.backfillCoverageTagsFromAgents(response.tasks, ownerTier);
 
     const stillMissingAfterBackfill = missingTags(
       required,
@@ -183,6 +204,7 @@ export class ProjectManagerAIService {
         idea,
         response.tasks,
         stillMissingAfterBackfill,
+        ownerTier,
       );
       response.tasks.push(...repair);
     } catch (err) {
@@ -224,16 +246,17 @@ export class ProjectManagerAIService {
    * gatekeeper). Tasks routed to backup_agent stay with an empty array
    * UNLESS we explicitly assign a tag (see backup template injection).
    */
-  private backfillCoverageTagsFromAgents(tasks: DecomposedTask[]): void {
-    const validTagSet = new Set<CoverageTag>(COVERAGE_TAGS);
+  private backfillCoverageTagsFromAgents(
+    tasks: DecomposedTask[],
+    ownerTier: string,
+  ): void {
     for (const task of tasks) {
       if (task.coverage_tags && task.coverage_tags.length > 0) continue;
 
-      const agent = this.agentRegistry.getMetadata(task.assigned_agent);
-      const inferred = (agent?.coverageTags ?? []).filter((t): t is CoverageTag =>
-        validTagSet.has(t),
+      task.coverage_tags = this.coverageTagsForAgent(
+        task.assigned_agent,
+        ownerTier,
       );
-      task.coverage_tags = inferred;
     }
   }
 
@@ -241,12 +264,14 @@ export class ProjectManagerAIService {
     idea: IdeaInput,
     previousTasks: DecomposedTask[],
     missing: readonly CoverageTag[],
+    ownerTier: string,
   ): Promise<DecomposedTask[]> {
-    const agents = this.agentRegistry
-      .getAllMetadata()
-      .filter((agent) => agent.id !== 'backup_agent');
+    const agents = this.getProjectManagerAgents(ownerTier);
 
-    const systemPrompt = buildSystemPrompt(agents);
+    const systemPrompt = buildSystemPrompt(
+      agents,
+      this.allowedCoverageTags(ownerTier),
+    );
     const userPrompt = buildCoverageRepairPrompt(
       idea,
       missing,
@@ -261,6 +286,11 @@ export class ProjectManagerAIService {
       temperature: PROJECT_MANAGER_AI_CONFIG.DEFAULT_TEMPERATURE,
       max_tokens: PROJECT_MANAGER_AI_CONFIG.DEFAULT_MAX_TOKENS,
       response_format: { type: 'json_object' },
+      ...(idea.researchProjectId
+        ? { research_project_id: idea.researchProjectId }
+        : {}),
+      tenant_id: idea.tenantId ?? idea.researchProjectId,
+      tenant_tier: ownerTier,
     });
 
     const parsed = parseJsonResponse<{ tasks?: DecomposedTask[] }>(
@@ -278,17 +308,18 @@ export class ProjectManagerAIService {
 
     for (const t of parsed.tasks) {
       if (!t.task_name || !t.assigned_agent) continue;
-      if (!this.agentRegistry.validateAgent(t.assigned_agent)) {
-        t.assigned_agent = 'backup_agent';
-      }
-      const tags = (t.coverage_tags ?? []).filter(
+      const assignedAgent = this.authorizedAgentForTask(t, ownerTier);
+      const finalAgent = this.agentRegistry.validateAgent(assignedAgent)
+        ? assignedAgent
+        : 'backup_agent';
+      const tags = filterCoverageTagsByTier(t.coverage_tags, ownerTier).filter(
         (tag): tag is CoverageTag => validTagSet.has(tag) && missingSet.has(tag),
       );
       if (tags.length === 0) continue;
 
       cleaned.push({
         task_name: t.task_name,
-        assigned_agent: t.assigned_agent,
+        assigned_agent: finalAgent,
         coverage_tags: tags,
         metadata: t.metadata,
       });
@@ -346,6 +377,71 @@ export class ProjectManagerAIService {
     }
 
     return tasks;
+  }
+
+  private resolveSubscriptionTier(idea: IdeaInput): string {
+    return idea.subscriptionTier || 'free';
+  }
+
+  private allowedCoverageTags(ownerTier: string): CoverageTag[] {
+    return filterCoverageTagsByTier(COVERAGE_TAGS, ownerTier) as CoverageTag[];
+  }
+
+  private getProjectManagerAgents(ownerTier: string): AgentMetadata[] {
+    // Keep the backup agent out of decomposition choices; it is intended as a safety net,
+    // not a default assignment target when specialized agents exist.
+    return this.agentRegistry
+      .getAllMetadata()
+      .filter((agent) => agent.id !== 'backup_agent')
+      .map((agent) => ({
+        ...agent,
+        coverageTags: filterCoverageTagsByTier(
+          agent.coverageTags,
+          ownerTier,
+        ) as CoverageTag[],
+      }))
+      .filter((agent) => routeAgentForTier(agent.id, ownerTier).agentId === agent.id);
+  }
+
+  private sanitizeUnauthorizedRouting(
+    tasks: DecomposedTask[],
+    ownerTier: string,
+  ): void {
+    for (const task of tasks) {
+      task.assigned_agent = this.authorizedAgentForTask(task, ownerTier);
+      task.coverage_tags = filterCoverageTagsByTier(
+        task.coverage_tags,
+        ownerTier,
+      ) as CoverageTag[];
+    }
+  }
+
+  private authorizedAgentForTask(
+    task: Pick<DecomposedTask, 'assigned_agent'>,
+    ownerTier: string,
+  ): string {
+    const decision = routeAgentForTier(task.assigned_agent, ownerTier);
+    if (!decision.changed) {
+      return decision.agentId;
+    }
+
+    this.logger.warn(
+      `PM output assigned unauthorized agent ${decision.originalAgentId} for ${ownerTier} tier; routing to ${decision.agentId}`,
+    );
+    agentValidationMetrics.recordUnauthorizedPmAgent(
+      decision.originalAgentId,
+      decision.agentId,
+      ownerTier,
+    );
+    return decision.agentId;
+  }
+
+  private coverageTagsForAgent(agentId: string, ownerTier: string): CoverageTag[] {
+    const validTagSet = new Set<CoverageTag>(COVERAGE_TAGS);
+    const agent = this.agentRegistry.getMetadata(agentId);
+    return filterCoverageTagsByTier(agent?.coverageTags, ownerTier).filter(
+      (tag): tag is CoverageTag => validTagSet.has(tag),
+    );
   }
 
 }

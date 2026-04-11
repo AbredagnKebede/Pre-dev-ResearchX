@@ -92,6 +92,15 @@ const AGENTS: MockedAgent[] = [
     coverageTags: ['gtm', 'consumer'],
   },
   {
+    id: 'osint_ai',
+    name: 'OSINT AI',
+    description: 'open-source intelligence',
+    capabilities: ['osint'],
+    knowledgeSources: [],
+    outputSchema: { result_data: {}, markdown_sections: [] },
+    coverageTags: ['osint', 'market'],
+  },
+  {
     id: 'backup_agent',
     name: 'Backup Agent',
     description: 'fallback',
@@ -101,6 +110,8 @@ const AGENTS: MockedAgent[] = [
     coverageTags: [],
   },
 ];
+
+const PROJECT_ID = 'project-step-9';
 
 function makeAgentRegistryMock(): any {
   return {
@@ -171,6 +182,37 @@ describe('ProjectManagerAIService — Step 11 coverage policy', () => {
       expect(result).toHaveLength(2);
       // Flag OFF — coverage_tags is always [] regardless of agent metadata
       expect(result.every((t) => t.coverage_tags.length === 0)).toBe(true);
+    });
+
+    it('passes project context to the decomposition LLM call for budget enforcement', async () => {
+      const { ProjectManagerAIService } = await import(
+        './project-manager-ai.service'
+      );
+
+      const llm = {
+        chat: jest.fn().mockResolvedValueOnce(
+          makeLLMResponse({
+            tasks: [
+              {
+                task_name: 'Market Scan',
+                assigned_agent: 'market_intelligence_ai',
+              },
+            ],
+          }),
+        ),
+      };
+      const registry = makeAgentRegistryMock();
+      const svc = new ProjectManagerAIService(llm as any, registry);
+
+      await svc.decomposeIntoTasks({
+        researchProjectId: PROJECT_ID,
+        title: 't',
+        description: 'd',
+      });
+
+      expect(llm.chat).toHaveBeenCalledWith(
+        expect.objectContaining({ research_project_id: PROJECT_ID }),
+      );
     });
   });
 
@@ -268,12 +310,21 @@ describe('ProjectManagerAIService — Step 11 coverage policy', () => {
       const svc = new ProjectManagerAIService(llm as any, registry);
 
       const result = await svc.decomposeIntoTasks({
+        researchProjectId: PROJECT_ID,
         title: 't',
         description: 'd',
         implementationIntent: 'launch',
       });
 
       expect(llm.chat).toHaveBeenCalledTimes(2);
+      expect(llm.chat).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ research_project_id: PROJECT_ID }),
+      );
+      expect(llm.chat).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ research_project_id: PROJECT_ID }),
+      );
       const allTags = new Set(result.flatMap((t) => t.coverage_tags));
       ['market', 'tech', 'risk', 'financial', 'consumer', 'gtm'].forEach((tag) =>
         expect(allTags.has(tag as any)).toBe(true),
@@ -403,6 +454,332 @@ describe('ProjectManagerAIService — Step 11 coverage policy', () => {
       // for investigate intent with risk covered via skew). In our fixture
       // 'risk' is missing → 1 backup task is injected, leaving 3/5 = 60% skew.
       expect(skewKey).toBeDefined();
+    });
+  });
+
+  describe('Step 6 entitlement-aware PM routing', () => {
+    beforeEach(() => {
+      withCoverageFlag(false);
+      jest.resetModules();
+    });
+
+    it('hides OSINT agent metadata and OSINT coverage tags for non-Premium+ projects', async () => {
+      const { ProjectManagerAIService } = await import(
+        './project-manager-ai.service'
+      );
+
+      const llm = {
+        chat: jest.fn().mockResolvedValueOnce(
+          makeLLMResponse({
+            tasks: [
+              {
+                task_name: 'Market Scan',
+                assigned_agent: 'market_intelligence_ai',
+              },
+            ],
+          }),
+        ),
+      };
+      const registry = makeAgentRegistryMock();
+      const svc = new ProjectManagerAIService(llm as any, registry);
+
+      await svc.decomposeIntoTasks({
+        title: 't',
+        description: 'd',
+        subscriptionTier: 'basic',
+      });
+
+      const systemPrompt = llm.chat.mock.calls[0][0].messages[0].content;
+      expect(systemPrompt).not.toContain('osint_ai');
+      expect(systemPrompt).not.toContain('osint');
+    });
+
+    it('allows Premium+ PM routing to see and return OSINT tasks', async () => {
+      const { ProjectManagerAIService } = await import(
+        './project-manager-ai.service'
+      );
+
+      const llm = {
+        chat: jest.fn().mockResolvedValueOnce(
+          makeLLMResponse({
+            tasks: [
+              {
+                task_name: 'Open-Source Intelligence Brief',
+                assigned_agent: 'osint_ai',
+                coverage_tags: ['osint'],
+              },
+            ],
+          }),
+        ),
+      };
+      const registry = makeAgentRegistryMock();
+      const svc = new ProjectManagerAIService(llm as any, registry);
+
+      const result = await svc.decomposeIntoTasks({
+        title: 't',
+        description: 'd',
+        subscriptionTier: 'premium',
+      });
+
+      const systemPrompt = llm.chat.mock.calls[0][0].messages[0].content;
+      expect(systemPrompt).toContain('osint_ai');
+      expect(systemPrompt).toContain('osint');
+      expect(result).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            assigned_agent: 'osint_ai',
+            coverage_tags: ['osint'],
+          }),
+        ]),
+      );
+    });
+
+    it('rewrites hallucinated OSINT assignments for non-Premium+ projects and records a metric', async () => {
+      const { ProjectManagerAIService } = await import(
+        './project-manager-ai.service'
+      );
+      const { agentValidationMetrics } = await import(
+        '../validation/agent-validation-metrics'
+      );
+      agentValidationMetrics.resetForTest();
+
+      const llm = {
+        chat: jest.fn().mockResolvedValueOnce(
+          makeLLMResponse({
+            tasks: [
+              {
+                task_name: 'Open-Source Intelligence Brief',
+                assigned_agent: 'osint_ai',
+                coverage_tags: ['osint'],
+              },
+            ],
+          }),
+        ),
+      };
+      const registry = makeAgentRegistryMock();
+      const svc = new ProjectManagerAIService(llm as any, registry);
+
+      const result = await svc.decomposeIntoTasks({
+        title: 't',
+        description: 'd',
+        subscriptionTier: 'free',
+      });
+
+      expect(result).toEqual([
+        expect.objectContaining({
+          assigned_agent: 'market_intelligence_ai',
+          coverage_tags: [],
+        }),
+      ]);
+      const snap = agentValidationMetrics.snapshot();
+      const key = Object.keys(snap).find((k) =>
+        k.includes(
+          'pm_unauthorized_agent_total{agent="osint_ai",replacement="market_intelligence_ai",tier="free"}',
+        ),
+      );
+      expect(key).toBeDefined();
+      expect(snap[key!]).toBe(1);
+    });
+
+    it('does not require OSINT coverage for lower-tier fundraise projects', async () => {
+      withCoverageFlag(true);
+      jest.resetModules();
+      const { ProjectManagerAIService } = await import(
+        './project-manager-ai.service'
+      );
+
+      const llm = {
+        chat: jest.fn().mockResolvedValueOnce(
+          makeLLMResponse({
+            tasks: [
+              {
+                task_name: 'Market',
+                assigned_agent: 'market_intelligence_ai',
+                coverage_tags: ['market'],
+              },
+              {
+                task_name: 'Tech',
+                assigned_agent: 'engineering_ai',
+                coverage_tags: ['tech'],
+              },
+              {
+                task_name: 'Risk',
+                assigned_agent: 'risk_analysis_ai',
+                coverage_tags: ['risk'],
+              },
+              {
+                task_name: 'Finance',
+                assigned_agent: 'finance_ai',
+                coverage_tags: ['financial'],
+              },
+              {
+                task_name: 'Consumer',
+                assigned_agent: 'consumer_psychology_ai',
+                coverage_tags: ['consumer'],
+              },
+              {
+                task_name: 'GTM',
+                assigned_agent: 'marketing_ai',
+                coverage_tags: ['gtm'],
+              },
+            ],
+          }),
+        ),
+      };
+      const registry = makeAgentRegistryMock();
+      const svc = new ProjectManagerAIService(llm as any, registry);
+
+      const result = await svc.decomposeIntoTasks({
+        title: 't',
+        description: 'd',
+        implementationIntent: 'fundraise',
+        subscriptionTier: 'basic',
+      });
+
+      expect(llm.chat).toHaveBeenCalledTimes(1);
+      expect(result.flatMap((t) => t.coverage_tags)).not.toContain('osint');
+    });
+
+    it('sanitizes unauthorized OSINT assignments returned by the coverage repair call', async () => {
+      withCoverageFlag(true);
+      jest.resetModules();
+      const { ProjectManagerAIService } = await import(
+        './project-manager-ai.service'
+      );
+      const { agentValidationMetrics } = await import(
+        '../validation/agent-validation-metrics'
+      );
+      agentValidationMetrics.resetForTest();
+
+      const llm = {
+        chat: jest
+          .fn()
+          .mockResolvedValueOnce(
+            makeLLMResponse({
+              tasks: [
+                {
+                  task_name: 'Tech',
+                  assigned_agent: 'engineering_ai',
+                  coverage_tags: ['tech'],
+                },
+                {
+                  task_name: 'Risk',
+                  assigned_agent: 'risk_analysis_ai',
+                  coverage_tags: ['risk'],
+                },
+              ],
+            }),
+          )
+          .mockResolvedValueOnce(
+            makeLLMResponse({
+              tasks: [
+                {
+                  task_name: 'Market Repair',
+                  assigned_agent: 'osint_ai',
+                  coverage_tags: ['market', 'osint'],
+                },
+              ],
+            }),
+          ),
+      };
+      const registry = makeAgentRegistryMock();
+      const svc = new ProjectManagerAIService(llm as any, registry);
+
+      const result = await svc.decomposeIntoTasks({
+        title: 't',
+        description: 'd',
+        implementationIntent: 'investigate',
+        subscriptionTier: 'basic',
+      });
+
+      expect(llm.chat).toHaveBeenCalledTimes(2);
+      expect(result).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            assigned_agent: 'market_intelligence_ai',
+            coverage_tags: ['market'],
+          }),
+        ]),
+      );
+      expect(result.flatMap((t) => t.coverage_tags)).not.toContain('osint');
+      const snap = agentValidationMetrics.snapshot();
+      const key = Object.keys(snap).find((k) =>
+        k.includes(
+          'pm_unauthorized_agent_total{agent="osint_ai",replacement="market_intelligence_ai",tier="basic"}',
+        ),
+      );
+      expect(key).toBeDefined();
+    });
+
+    it('can require and preserve OSINT coverage for Premium+ fundraise projects', async () => {
+      withCoverageFlag(true);
+      jest.resetModules();
+      const { ProjectManagerAIService } = await import(
+        './project-manager-ai.service'
+      );
+
+      const llm = {
+        chat: jest.fn().mockResolvedValueOnce(
+          makeLLMResponse({
+            tasks: [
+              {
+                task_name: 'Market',
+                assigned_agent: 'market_intelligence_ai',
+                coverage_tags: ['market'],
+              },
+              {
+                task_name: 'Tech',
+                assigned_agent: 'engineering_ai',
+                coverage_tags: ['tech'],
+              },
+              {
+                task_name: 'Risk',
+                assigned_agent: 'risk_analysis_ai',
+                coverage_tags: ['risk'],
+              },
+              {
+                task_name: 'Finance',
+                assigned_agent: 'finance_ai',
+                coverage_tags: ['financial'],
+              },
+              {
+                task_name: 'Consumer',
+                assigned_agent: 'consumer_psychology_ai',
+                coverage_tags: ['consumer'],
+              },
+              {
+                task_name: 'GTM',
+                assigned_agent: 'marketing_ai',
+                coverage_tags: ['gtm'],
+              },
+              {
+                task_name: 'Open-Source Intelligence Brief',
+                assigned_agent: 'osint_ai',
+                coverage_tags: ['osint'],
+              },
+            ],
+          }),
+        ),
+      };
+      const registry = makeAgentRegistryMock();
+      const svc = new ProjectManagerAIService(llm as any, registry);
+
+      const result = await svc.decomposeIntoTasks({
+        title: 't',
+        description: 'd',
+        implementationIntent: 'fundraise',
+        subscriptionTier: 'premium',
+      });
+
+      expect(llm.chat).toHaveBeenCalledTimes(1);
+      expect(result).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            assigned_agent: 'osint_ai',
+            coverage_tags: ['osint'],
+          }),
+        ]),
+      );
     });
   });
 });
