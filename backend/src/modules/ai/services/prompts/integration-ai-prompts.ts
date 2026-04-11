@@ -11,6 +11,7 @@ import {
   TaskData,
   BenchmarkScoresResponse,
 } from '../types/integration-ai.types';
+import { formatEvidenceContractMarkdown } from '../../retrieval/evidence-grounding';
 
 // ============================================================================
 // System Prompts (Static - no dynamic data)
@@ -123,7 +124,10 @@ export function formatTaskSectionsForPrompt(
         ? `### Section ${index + 1}: ${task.taskName}\n**Agent:** ${task.assignedAgent}`
         : `### ${task.taskName}`;
       const content = task.markdownReport || 'No content available';
-      return `${sectionHeader}\n${content}`;
+      const evidenceContext = formatEvidenceContractMarkdown(task.resultData, {
+        headingLevel: 4,
+      });
+      return `${sectionHeader}\n${content}${evidenceContext ? `\n\n${evidenceContext}` : ''}`;
     })
     .join('\n\n---\n\n');
 }
