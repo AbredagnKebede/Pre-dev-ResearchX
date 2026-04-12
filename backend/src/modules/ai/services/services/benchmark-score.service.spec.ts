@@ -5,10 +5,18 @@ import { BenchmarkScoresResponse } from '../types/integration-ai.types';
 
 describe('BenchmarkScoreService', () => {
   let service: BenchmarkScoreService;
-  let prisma: { benchmarkScore: { upsert: jest.Mock; create: jest.Mock } };
+  let prisma: {
+    benchmarkScore: {
+      upsert: jest.Mock;
+      create: jest.Mock;
+      findFirst: jest.Mock;
+    };
+  };
   let llmAdapter: { chat: jest.Mock };
 
   const PROJECT_ID = 'c3d4e5f6-a1b2-7890-abcd-ef1234567890';
+  const REPORT_VERSION_ID = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  const REFINEMENT_REPORT_VERSION_ID = 'bbbbbbbb-cccc-dddd-eeee-ffffffffffff';
 
   const mockBenchmarkScores: BenchmarkScoresResponse = {
     scores: {
@@ -57,6 +65,7 @@ describe('BenchmarkScoreService', () => {
       benchmarkScore: {
         upsert: jest.fn().mockResolvedValue(undefined),
         create: jest.fn().mockResolvedValue(undefined),
+        findFirst: jest.fn().mockResolvedValue(undefined),
       },
     };
     llmAdapter = { chat: jest.fn() };
@@ -66,24 +75,230 @@ describe('BenchmarkScoreService', () => {
     );
   });
 
+  describe('calculateBenchmarkScores - budget context', () => {
+    it('passes research_project_id to the benchmark LLM call', async () => {
+      llmAdapter.chat.mockResolvedValueOnce({
+        content: JSON.stringify(mockBenchmarkScores),
+      });
+
+      await service.calculateBenchmarkScores(
+        {
+          id: PROJECT_ID,
+          title: 'EV charging network',
+          description: 'Build a charging network',
+          industry: 'Energy',
+          targetLocations: [],
+          constraints: [],
+          budgetRange: null,
+          timelineGoal: null,
+        },
+        [
+          {
+            id: 'task-1',
+            taskId: 'ST-001',
+            taskName: 'Market Analysis',
+            assignedAgent: 'market_intelligence_ai',
+            resultData: {},
+            markdownReport: '## Market Analysis',
+          },
+        ],
+      );
+
+      expect(llmAdapter.chat).toHaveBeenCalledWith(
+        expect.objectContaining({ research_project_id: PROJECT_ID }),
+      );
+    });
+
+    it('normalizes incomplete score reasoning instead of failing synthesis', async () => {
+      llmAdapter.chat.mockResolvedValueOnce({
+        content: JSON.stringify({
+          scores: {
+            market_viability: 8,
+          },
+          reasoning: {},
+        }),
+      });
+
+      const result = await service.calculateBenchmarkScores(
+        {
+          id: PROJECT_ID,
+          title: 'EV charging network',
+          description: 'Build a charging network',
+          industry: 'Energy',
+          targetLocations: [],
+          constraints: [],
+          budgetRange: null,
+          timelineGoal: null,
+        },
+        [],
+      );
+
+      expect(result.scores.market_viability).toBe(8);
+      expect(result.scores.implementation_difficulty).toBe(5);
+      expect(result.reasoning.market_viability.factors).toEqual([
+        'Reasoning data unavailable',
+      ]);
+    });
+
+    it('retries malformed JSON with a correction prompt before accepting a valid response', async () => {
+      jest.spyOn(service as any, 'delay').mockResolvedValue(undefined);
+      llmAdapter.chat
+        .mockResolvedValueOnce({ content: 'not-json' })
+        .mockResolvedValueOnce({ content: JSON.stringify(mockBenchmarkScores) });
+
+      await service.calculateBenchmarkScores(
+        {
+          id: PROJECT_ID,
+          title: 'EV charging network',
+          description: 'Build a charging network',
+          industry: 'Energy',
+          targetLocations: [],
+          constraints: [],
+          budgetRange: null,
+          timelineGoal: null,
+        },
+        [],
+      );
+
+      expect(llmAdapter.chat).toHaveBeenCalledTimes(2);
+      const retryMessages = llmAdapter.chat.mock.calls[1][0].messages;
+      expect(retryMessages[retryMessages.length - 1].content).toContain(
+        'The previous response you generated for benchmark scores was not valid JSON',
+      );
+    });
+
+    it('returns fallback scores for recoverable provider failures', async () => {
+      const timeout = new Error('provider timed out');
+      timeout.name = 'LLMTimeoutError';
+      llmAdapter.chat.mockRejectedValueOnce(timeout);
+
+      const result = await service.calculateBenchmarkScores(
+        {
+          id: PROJECT_ID,
+          title: 'EV charging network',
+          description: 'Build a charging network',
+          industry: 'Energy',
+          targetLocations: [],
+          constraints: [],
+          budgetRange: null,
+          timelineGoal: null,
+        },
+        [],
+      );
+
+      expect(result.scores.overall_success_probability).toBe(5);
+      expect(result.reasoning.market_viability.concerns).toEqual([
+        'Scores are fallback values and may not reflect actual analysis',
+      ]);
+    });
+
+    it('returns fallback scores for recoverable provider failure messages', async () => {
+      llmAdapter.chat.mockRejectedValueOnce(new Error('all LLM providers failed'));
+
+      const result = await service.calculateBenchmarkScores(
+        {
+          id: PROJECT_ID,
+          title: 'EV charging network',
+          description: 'Build a charging network',
+          industry: 'Energy',
+          targetLocations: [],
+          constraints: [],
+          budgetRange: null,
+          timelineGoal: null,
+        },
+        [],
+      );
+
+      expect(result.scores.market_viability).toBe(5);
+    });
+
+    it('throws for non-recoverable benchmark calculation failures', async () => {
+      llmAdapter.chat.mockRejectedValueOnce(new Error('bad request'));
+
+      await expect(
+        service.calculateBenchmarkScores(
+          {
+            id: PROJECT_ID,
+            title: 'EV charging network',
+            description: 'Build a charging network',
+            industry: 'Energy',
+            targetLocations: [],
+            constraints: [],
+            budgetRange: null,
+            timelineGoal: null,
+          },
+          [],
+        ),
+      ).rejects.toThrow('Failed to calculate benchmark scores: bad request');
+    });
+
+    it('throws for non-error benchmark calculation failures', async () => {
+      llmAdapter.chat.mockRejectedValueOnce('string failure');
+
+      await expect(
+        service.calculateBenchmarkScores(
+          {
+            id: PROJECT_ID,
+            title: 'EV charging network',
+            description: 'Build a charging network',
+            industry: 'Energy',
+            targetLocations: [],
+            constraints: [],
+            budgetRange: null,
+            timelineGoal: null,
+          },
+          [],
+        ),
+      ).rejects.toThrow('Failed to calculate benchmark scores: string failure');
+    });
+
+    it('throws after repeated structurally invalid benchmark responses', async () => {
+      jest.spyOn(service as any, 'delay').mockResolvedValue(undefined);
+      llmAdapter.chat.mockResolvedValue({
+        content: JSON.stringify({
+          scores: {
+            market_viability: 8,
+          },
+        }),
+      });
+
+      await expect(
+        service.calculateBenchmarkScores(
+          {
+            id: PROJECT_ID,
+            title: 'EV charging network',
+            description: 'Build a charging network',
+            industry: 'Energy',
+            targetLocations: [],
+            constraints: [],
+            budgetRange: null,
+            timelineGoal: null,
+          },
+          [],
+        ),
+      ).rejects.toThrow('Failed to calculate benchmark scores');
+      expect(llmAdapter.chat).toHaveBeenCalledTimes(3);
+    });
+  });
+
   // ─── storeBenchmarkScores — Upsert Behavior ──────────────────────
   describe('storeBenchmarkScores - upsert behavior', () => {
     it('calls prisma.benchmarkScore.upsert (NOT create)', async () => {
-      await service.storeBenchmarkScores(PROJECT_ID, mockBenchmarkScores);
+      await service.storeBenchmarkScores(PROJECT_ID, REPORT_VERSION_ID, mockBenchmarkScores);
 
       expect(prisma.benchmarkScore.upsert).toHaveBeenCalledTimes(1);
       expect(prisma.benchmarkScore.create).not.toHaveBeenCalled();
     });
 
     it('passes researchProjectId in where clause', async () => {
-      await service.storeBenchmarkScores(PROJECT_ID, mockBenchmarkScores);
+      await service.storeBenchmarkScores(PROJECT_ID, REPORT_VERSION_ID, mockBenchmarkScores);
 
       const upsertArg = prisma.benchmarkScore.upsert.mock.calls[0][0];
-      expect(upsertArg.where).toEqual({ researchProjectId: PROJECT_ID });
+      expect(upsertArg.where).toEqual({ reportVersionId: REPORT_VERSION_ID });
     });
 
     it('maps snake_case score fields to camelCase DB fields', async () => {
-      await service.storeBenchmarkScores(PROJECT_ID, mockBenchmarkScores);
+      await service.storeBenchmarkScores(PROJECT_ID, REPORT_VERSION_ID, mockBenchmarkScores);
 
       const upsertArg = prisma.benchmarkScore.upsert.mock.calls[0][0];
       const { create, update } = upsertArg;
@@ -102,16 +317,18 @@ describe('BenchmarkScoreService', () => {
     });
 
     it('create includes researchProjectId + scoreData, update includes only scoreData', async () => {
-      await service.storeBenchmarkScores(PROJECT_ID, mockBenchmarkScores);
+      await service.storeBenchmarkScores(PROJECT_ID, REPORT_VERSION_ID, mockBenchmarkScores);
 
       const upsertArg = prisma.benchmarkScore.upsert.mock.calls[0][0];
 
       expect(upsertArg.create.researchProjectId).toBe(PROJECT_ID);
+      expect(upsertArg.create.reportVersionId).toBe(REPORT_VERSION_ID);
       expect(upsertArg.update.researchProjectId).toBeUndefined();
+      expect(upsertArg.update.reportVersionId).toBeUndefined();
     });
 
     it('includes serialized reasoning in both create and update', async () => {
-      await service.storeBenchmarkScores(PROJECT_ID, mockBenchmarkScores);
+      await service.storeBenchmarkScores(PROJECT_ID, REPORT_VERSION_ID, mockBenchmarkScores);
 
       const upsertArg = prisma.benchmarkScore.upsert.mock.calls[0][0];
 
@@ -125,18 +342,57 @@ describe('BenchmarkScoreService', () => {
       prisma.benchmarkScore.upsert.mockRejectedValue(dbError);
 
       await expect(
-        service.storeBenchmarkScores(PROJECT_ID, mockBenchmarkScores),
+        service.storeBenchmarkScores(PROJECT_ID, REPORT_VERSION_ID, mockBenchmarkScores),
       ).rejects.toThrow('Unique constraint violation');
     });
   });
 
-  // ─── storeBenchmarkScores — Idempotency ───────────────────────────
-  describe('storeBenchmarkScores - idempotency', () => {
-    it('second call with same projectId does not throw (upsert handles it)', async () => {
-      await service.storeBenchmarkScores(PROJECT_ID, mockBenchmarkScores);
-      await service.storeBenchmarkScores(PROJECT_ID, mockBenchmarkScores);
+  describe('storeBenchmarkScores - report-version idempotency', () => {
+    it('second call with same reportVersionId updates the same version-scoped row', async () => {
+      await service.storeBenchmarkScores(PROJECT_ID, REPORT_VERSION_ID, mockBenchmarkScores);
+      await service.storeBenchmarkScores(PROJECT_ID, REPORT_VERSION_ID, mockBenchmarkScores);
 
       expect(prisma.benchmarkScore.upsert).toHaveBeenCalledTimes(2);
+      expect(prisma.benchmarkScore.upsert.mock.calls[0][0].where).toEqual({
+        reportVersionId: REPORT_VERSION_ID,
+      });
+      expect(prisma.benchmarkScore.upsert.mock.calls[1][0].where).toEqual({
+        reportVersionId: REPORT_VERSION_ID,
+      });
+    });
+
+    it('stores refinement scores in a separate report-version row without overwriting prior scores', async () => {
+      await service.storeBenchmarkScores(PROJECT_ID, REPORT_VERSION_ID, mockBenchmarkScores);
+      await service.storeBenchmarkScores(
+        PROJECT_ID,
+        REFINEMENT_REPORT_VERSION_ID,
+        mockBenchmarkScores,
+      );
+
+      expect(prisma.benchmarkScore.upsert).toHaveBeenCalledTimes(2);
+      expect(prisma.benchmarkScore.upsert.mock.calls.map((call) => call[0].where)).toEqual([
+        { reportVersionId: REPORT_VERSION_ID },
+        { reportVersionId: REFINEMENT_REPORT_VERSION_ID },
+      ]);
+    });
+
+    it('queries the latest score by report version ordering', async () => {
+      const latest = {
+        id: 'score-latest',
+        researchProjectId: PROJECT_ID,
+        reportVersionId: REFINEMENT_REPORT_VERSION_ID,
+      };
+      prisma.benchmarkScore.findFirst.mockResolvedValue(latest);
+
+      await expect(service.getLatestBenchmarkScore(PROJECT_ID)).resolves.toBe(latest);
+
+      expect(prisma.benchmarkScore.findFirst).toHaveBeenCalledWith({
+        where: { researchProjectId: PROJECT_ID },
+        orderBy: [
+          { reportVersion: { versionNumber: 'desc' } },
+          { createdAt: 'desc' },
+        ],
+      });
     });
   });
 });

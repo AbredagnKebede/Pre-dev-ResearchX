@@ -15,6 +15,17 @@ import {
   buildBenchmarkScoresUserPrompt,
 } from '../prompts/integration-ai-prompts';
 
+export function buildBenchmarkScoreData(benchmarkScores: BenchmarkScoresResponse) {
+  return {
+    marketViability: benchmarkScores.scores.market_viability,
+    implementationDifficulty: benchmarkScores.scores.implementation_difficulty,
+    competitiveAdvantage: benchmarkScores.scores.competitive_advantage,
+    financialFeasibility: benchmarkScores.scores.financial_feasibility,
+    overallSuccessProbability: benchmarkScores.scores.overall_success_probability,
+    reasoning: JSON.parse(JSON.stringify(benchmarkScores.reasoning)),
+  };
+}
+
 /**
  * Service responsible for calculating and storing benchmark scores
  * Separates benchmark score logic from main synthesis orchestration
@@ -60,6 +71,7 @@ export class BenchmarkScoreService {
           temperature: INTEGRATION_AI_CONFIG.DEFAULT_TEMPERATURE,
           max_tokens: INTEGRATION_AI_CONFIG.BENCHMARK_MAX_TOKENS,
           response_format: { type: 'json_object' },
+          research_project_id: projectData.id,
         });
 
         try {
@@ -121,24 +133,19 @@ export class BenchmarkScoreService {
    */
   async storeBenchmarkScores(
     researchProjectId: string,
+    reportVersionId: string,
     benchmarkScores: BenchmarkScoresResponse,
   ): Promise<void> {
     this.logger.log('Storing benchmark scores');
 
-    const scoreData = {
-      marketViability: benchmarkScores.scores.market_viability,
-      implementationDifficulty: benchmarkScores.scores.implementation_difficulty,
-      competitiveAdvantage: benchmarkScores.scores.competitive_advantage,
-      financialFeasibility: benchmarkScores.scores.financial_feasibility,
-      overallSuccessProbability: benchmarkScores.scores.overall_success_probability,
-      reasoning: JSON.parse(JSON.stringify(benchmarkScores.reasoning)),
-    };
+    const scoreData = buildBenchmarkScoreData(benchmarkScores);
 
     try {
-      // Upsert: one benchmark score per project (prevents unbounded duplicate rows)
+      // Upsert by report version so refinements preserve historical scores
+      // while retries for the same version remain idempotent.
       await this.prisma.benchmarkScore.upsert({
-        where: { researchProjectId },
-        create: { researchProjectId, ...scoreData },
+        where: { reportVersionId },
+        create: { researchProjectId, reportVersionId, ...scoreData },
         update: scoreData,
       });
 
@@ -149,6 +156,16 @@ export class BenchmarkScoreService {
       );
       throw error;
     }
+  }
+
+  async getLatestBenchmarkScore(researchProjectId: string) {
+    return this.prisma.benchmarkScore.findFirst({
+      where: { researchProjectId },
+      orderBy: [
+        { reportVersion: { versionNumber: 'desc' } },
+        { createdAt: 'desc' },
+      ],
+    });
   }
 
   /**
