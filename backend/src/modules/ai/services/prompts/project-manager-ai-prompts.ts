@@ -108,9 +108,12 @@ export function formatAgentList(agents: AgentMetadata[]): string {
  * The COVERAGE_VOCAB block enumerates the closed Step 11 tag set so the
  * LLM cannot invent new tags (Zod will also reject them post-parse).
  */
-export function buildSystemPrompt(agents: AgentMetadata[]): string {
+export function buildSystemPrompt(
+  agents: AgentMetadata[],
+  allowedCoverageTags: readonly CoverageTag[] = COVERAGE_TAGS,
+): string {
   const agentList = formatAgentList(agents);
-  const coverageVocab = COVERAGE_TAGS.join(', ');
+  const coverageVocab = allowedCoverageTags.join(', ');
   return TASK_DECOMPOSITION_SYSTEM_PROMPT_TEMPLATE.replace(
     '{AGENT_LIST}',
     agentList,
