@@ -8,6 +8,9 @@
 import type { CoverageTag } from '../../validation/schemas/agent-output.schemas';
 
 export interface IdeaInput {
+  researchProjectId?: string;
+  tenantId?: string;
+  subscriptionTier?: string;
   title: string;
   description: string;
   industry?: string;
