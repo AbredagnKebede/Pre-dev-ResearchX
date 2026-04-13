@@ -67,10 +67,38 @@ export interface BenchmarkScoresResponse {
   };
 }
 
+export type SynthesisComponentStatus = 'success' | 'fallback' | 'failed';
+
+export interface SynthesisComponentResult<TContent> {
+  status: SynthesisComponentStatus;
+  content: TContent;
+  error_code?: string;
+  quality_score: number;
+  degraded_reason?: string;
+}
+
+export interface SynthesisQualityResult {
+  status: 'passed' | 'degraded' | 'failed';
+  score: number;
+  findings: string[];
+  pdfAllowed: boolean;
+}
+
 export interface SynthesisResults {
   holisticAnalysis: HolisticAnalysisResult;
   executiveSummary: string;
   nextSteps: string;
   benchmarkScores: BenchmarkScoresResponse;
+  components?: {
+    holisticAnalysis: SynthesisComponentResult<HolisticAnalysisResult>;
+    executiveSummary: SynthesisComponentResult<string>;
+    nextSteps: SynthesisComponentResult<string>;
+  };
+  quality?: SynthesisQualityResult;
+}
+
+export interface SynthesisReportResult {
+  markdownReport: string;
+  synthesisResults: SynthesisResults;
 }
 
