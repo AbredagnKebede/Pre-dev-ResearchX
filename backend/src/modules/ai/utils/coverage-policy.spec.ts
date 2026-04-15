@@ -1,5 +1,6 @@
 import {
   requiredTagsFor,
+  requiredTagsForTier,
   missingTags,
   defaultTaskFor,
   detectAgentSkew,
@@ -41,6 +42,15 @@ describe('coverage-policy', () => {
       const tags = requiredTagsFor('fundraise', undefined);
       expect(tags).toEqual(
         expect.arrayContaining(['financial', 'osint', 'consumer', 'gtm']),
+      );
+    });
+
+    it('removes OSINT from the required floor below Premium+', () => {
+      expect(requiredTagsForTier('fundraise', undefined, 'basic')).not.toContain(
+        'osint',
+      );
+      expect(requiredTagsForTier('fundraise', undefined, 'premium')).toContain(
+        'osint',
       );
     });
 

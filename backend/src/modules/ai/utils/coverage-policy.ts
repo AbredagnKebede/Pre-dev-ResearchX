@@ -2,6 +2,7 @@ import {
   COVERAGE_TAGS,
   CoverageTag,
 } from '../validation/schemas/agent-output.schemas';
+import { filterCoverageTagsByTier } from '../entitlements/agent-entitlements';
 
 /**
  =====================================================================
@@ -97,6 +98,17 @@ export function requiredTagsFor(
 
   if (baseTags.includes('regulatory')) return [...baseTags];
   return [...baseTags, 'regulatory'];
+}
+
+export function requiredTagsForTier(
+  implementationIntent: ImplementationIntent | undefined | null,
+  industry: string | undefined | null,
+  tier: string | null | undefined,
+): CoverageTag[] {
+  return filterCoverageTagsByTier(
+    requiredTagsFor(implementationIntent, industry),
+    tier,
+  ) as CoverageTag[];
 }
 
 /**
