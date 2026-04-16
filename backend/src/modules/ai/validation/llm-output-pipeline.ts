@@ -190,6 +190,8 @@ const PLACEHOLDER_PATTERNS = [
   /lorem ipsum/i,
 ];
 
+const VAGUE_SENTINEL_PATTERN = /"([^"]+)":"\s*(not available|n\/a|unknown|tbd|not specified|analysis completed)\s*"/i;
+
 const ECHO_PATTERNS = [
   'you are an expert',
   'please provide',
@@ -219,6 +221,11 @@ export function validateSemantics(
     if (pattern.test(text)) {
       errors.push(`Output contains placeholder text: ${pattern}`);
     }
+  }
+
+  const vagueSentinel = text.match(VAGUE_SENTINEL_PATTERN);
+  if (vagueSentinel) {
+    errors.push(`Output contains vague placeholder content: "${vagueSentinel[2]}"`);
   }
 
   // Suspiciously short analysis for complex tasks
