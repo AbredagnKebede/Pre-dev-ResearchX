@@ -15,6 +15,7 @@ import { Logger } from '@nestjs/common';
  *   - `zod_vs_validateResponse_disagreement_total{}`   (Stage 9b DoD)
  *   - `coverage_gap_total{stage,count}`                (Step 11)
  *   - `agent_skew_warning_total{agent}`                (Step 11 §11.6)
+ *   - `pm_unauthorized_agent_total{agent,replacement,tier}` (Step 6)
  *
  * Contract: increment-only counters, no decay. Tests can assert via `snapshot()`.
  */
@@ -58,6 +59,20 @@ class AgentValidationMetrics {
     this.logger.debug(
       `Agent skew metric for ${agentId} (share=${share.toFixed(2)})`,
     );
+  }
+
+  /**
+   * Step 6 — the PM LLM should never see unauthorized agents, but this metric
+   * records any hallucinated or stale unauthorized assignment that deterministic
+   * post-processing had to rewrite before task persistence.
+   */
+  recordUnauthorizedPmAgent(
+    agentId: string,
+    replacementAgentId: string,
+    tier: string,
+  ): void {
+    const key = `pm_unauthorized_agent_total{agent="${agentId}",replacement="${replacementAgentId}",tier="${tier}"}`;
+    this.counters.set(key, (this.counters.get(key) ?? 0) + 1);
   }
 
   snapshot(): Record<string, number> {
