@@ -55,8 +55,99 @@ const coercedNumberOrString = z.preprocess(
 
 const coercedNumber = z.preprocess(coerceNumeric, z.number());
 
-const nonEmptyString = z.string().trim().min(1);
-const stringArray = z.array(z.string());
+const VAGUE_SENTINEL_VALUES = new Set([
+  'not available',
+  'n/a',
+  'unknown',
+  'tbd',
+  'not specified',
+  'analysis completed',
+]);
+
+const nonEmptyString = z.string().trim().min(1).refine(
+  (value) => !VAGUE_SENTINEL_VALUES.has(value.toLowerCase()),
+  'Field must contain specific content, not a vague placeholder.',
+);
+const stringArray = z.array(nonEmptyString);
+
+export const EvidenceConfidenceSchema = z.enum(['low', 'medium', 'high']);
+
+export const EvidenceClaimSchema = z.object({
+  claim: nonEmptyString,
+  confidence: EvidenceConfidenceSchema.optional(),
+  evidence_ids: z.array(nonEmptyString).min(1),
+});
+
+export const EvidenceSourceRefSchema = z.object({
+  id: nonEmptyString,
+  title: nonEmptyString.optional(),
+  url: z.string().trim().url().optional(),
+  publisher: nonEmptyString.optional(),
+  retrieved_at: nonEmptyString.optional(),
+  source_type: nonEmptyString.optional(),
+  credibility_score: coercedNumber.pipe(z.number().min(0).max(1)).optional(),
+});
+
+const EvidenceContractBaseSchema = z.object({
+  sources: z.array(EvidenceSourceRefSchema).min(1),
+  claims: z.array(EvidenceClaimSchema).min(1),
+  assumptions: z.array(nonEmptyString).default([]),
+  limitations: z.array(nonEmptyString).default([]),
+  data_freshness: nonEmptyString,
+  confidence: EvidenceConfidenceSchema,
+});
+
+export const EvidenceContractSchema = EvidenceContractBaseSchema.superRefine((value, ctx) => {
+  const sourceIds = new Set<string>();
+
+  value.sources.forEach((source, index) => {
+    if (sourceIds.has(source.id)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['sources', index, 'id'],
+        message: `Duplicate evidence source ID "${source.id}".`,
+      });
+    }
+    sourceIds.add(source.id);
+
+    if (!source.url) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['sources', index, 'url'],
+        message: 'Evidence source URL is required when source metadata is available.',
+      });
+    }
+
+    if (!source.retrieved_at) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['sources', index, 'retrieved_at'],
+        message: 'Evidence source retrieved_at is required for current/web sources.',
+      });
+    }
+  });
+
+  value.claims.forEach((claim, claimIndex) => {
+    claim.evidence_ids.forEach((evidenceId, evidenceIndex) => {
+      if (!sourceIds.has(evidenceId)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['claims', claimIndex, 'evidence_ids', evidenceIndex],
+          message: `Claim references unknown source ID "${evidenceId}".`,
+        });
+      }
+    });
+  });
+});
+
+const evidenceFields = {
+  claims: EvidenceContractBaseSchema.shape.claims.optional(),
+  sources: EvidenceContractBaseSchema.shape.sources.optional(),
+  assumptions: EvidenceContractBaseSchema.shape.assumptions.optional(),
+  limitations: EvidenceContractBaseSchema.shape.limitations.optional(),
+  data_freshness: EvidenceContractBaseSchema.shape.data_freshness.optional(),
+  confidence: EvidenceContractBaseSchema.shape.confidence.optional(),
+};
 
 const riskEntry = z.object({
   risk: nonEmptyString,
@@ -101,6 +192,7 @@ export const EngineeringOutputSchema = z
       security_considerations: stringArray.optional(),
       performance_optimizations: stringArray.optional(),
     }).optional(),
+    ...evidenceFields,
   })
   .passthrough()
   .superRefine((value, ctx) => {
@@ -154,6 +246,7 @@ export const FinanceOutputSchema = z
       break_even_months: coercedNumberOrString.optional(),
       key_assumptions: stringArray.optional(),
     }).optional(),
+    ...evidenceFields,
   })
   .passthrough()
   .superRefine((value, ctx) => {
@@ -181,6 +274,7 @@ export const MarketingOutputSchema = z
     messaging_framework: z.union([z.string().min(10), z.record(z.unknown())]),
     growth_tactics: z.array(z.unknown()).optional(),
     budget_allocation: z.unknown().optional(),
+    ...evidenceFields,
   })
   .passthrough();
 
@@ -209,6 +303,7 @@ export const MarketIntelligenceOutputSchema = z
       opportunities: stringArray.default([]),
       threats: stringArray.default([]),
     }).optional(),
+    ...evidenceFields,
   })
   .passthrough()
   .superRefine((value, ctx) => {
@@ -227,13 +322,40 @@ export const MarketIntelligenceOutputSchema = z
 // Backup Agent (catch-all)
 // ─────────────────────────────────────────────────────────────────────────────
 
+const backupFinding = z.union([
+  nonEmptyString,
+  z.object({
+    finding: nonEmptyString,
+    significance: nonEmptyString.optional(),
+    evidence: nonEmptyString.optional(),
+  }),
+]);
+
+const backupRecommendation = z.union([
+  nonEmptyString,
+  z.object({
+    recommendation: nonEmptyString,
+    rationale: nonEmptyString.optional(),
+    priority: z.enum(['high', 'medium', 'low']).optional(),
+  }),
+]);
+
+const backupInsight = z.union([
+  nonEmptyString,
+  z.object({
+    insight: nonEmptyString,
+    implication: nonEmptyString.optional(),
+  }),
+]);
+
 export const BackupOutputSchema = z
   .object({
     analysis_summary: nonEmptyString,
-    key_findings: stringArray.default([]),
-    recommendations: stringArray.default([]),
-    insights: stringArray.optional(),
+    key_findings: z.array(backupFinding).default([]),
+    recommendations: z.array(backupRecommendation).default([]),
+    insights: z.array(backupInsight).optional(),
     additional_data: z.unknown().optional(),
+    ...evidenceFields,
   })
   .passthrough();
 
@@ -248,6 +370,7 @@ export const OsintOutputSchema = z
     hiring_signals: z.unknown().optional(),
     sentiment_analysis: z.unknown().optional(),
     competitive_intelligence: z.unknown().optional(),
+    ...evidenceFields,
   })
   .passthrough();
 
@@ -273,6 +396,7 @@ export const RiskAnalysisOutputSchema = z
       medium_priority: z.array(riskMatrixEntry).optional(),
       low_priority: z.array(riskMatrixEntry).optional(),
     }).optional(),
+    ...evidenceFields,
   })
   .passthrough();
 
@@ -287,6 +411,7 @@ export const ConsumerPsychologyOutputSchema = z
     psychographics: z.union([nonEmptyString, z.record(z.unknown())]),
     behavior_patterns: z.array(z.unknown()).optional(),
     user_personas: z.array(z.unknown()).optional(),
+    ...evidenceFields,
   })
   .passthrough();
 
@@ -301,6 +426,7 @@ export const LegalPolicyOutputSchema = z
     legal_risks: z.array(z.unknown()).optional(),
     permits_licenses: z.array(z.unknown()).optional(),
     data_privacy_requirements: z.array(z.unknown()).optional(),
+    ...evidenceFields,
   })
   .passthrough();
 
@@ -398,11 +524,19 @@ export const BenchmarkScoresSchema = z.object({
 // ─────────────────────────────────────────────────────────────────────────────
 
 export const AGENT_OUTPUT_SCHEMAS: Record<string, z.ZodSchema> = {
+  engineering_ai: EngineeringOutputSchema,
+  finance_ai: FinanceOutputSchema,
+  marketing_ai: MarketingOutputSchema,
+  market_intelligence_ai: MarketIntelligenceOutputSchema,
+  backup_agent: BackupOutputSchema,
+  osint_ai: OsintOutputSchema,
+  risk_analysis_ai: RiskAnalysisOutputSchema,
+  consumer_psychology_ai: ConsumerPsychologyOutputSchema,
+  legal_policy_ai: LegalPolicyOutputSchema,
   engineering_agent: EngineeringOutputSchema,
   finance_agent: FinanceOutputSchema,
   marketing_agent: MarketingOutputSchema,
   market_intelligence_agent: MarketIntelligenceOutputSchema,
-  backup_agent: BackupOutputSchema,
   osint_agent: OsintOutputSchema,
   risk_analysis_agent: RiskAnalysisOutputSchema,
   consumer_psychology_agent: ConsumerPsychologyOutputSchema,

@@ -12,7 +12,74 @@ import {
   HolisticAnalysisSchema,
   BenchmarkScoresSchema,
   AGENT_OUTPUT_SCHEMAS,
+  EvidenceContractSchema,
 } from './agent-output.schemas';
+
+describe('EvidenceContractSchema', () => {
+  const validContract = {
+    sources: [
+      {
+        id: 'src-1',
+        title: 'Market report',
+        url: 'https://example.com/report',
+        publisher: 'example.com',
+        retrieved_at: '2026-05-08T00:00:00.000Z',
+      },
+    ],
+    claims: [
+      {
+        claim: 'Demand is increasing in the target market.',
+        confidence: 'medium' as const,
+        evidence_ids: ['src-1'],
+      },
+    ],
+    assumptions: ['Pricing remains within the stated range.'],
+    limitations: ['Only public web sources were available.'],
+    data_freshness: 'Sources retrieved on 2026-05-08.',
+    confidence: 'medium' as const,
+  };
+
+  it('accepts a complete evidence-backed source and claim mapping', () => {
+    expect(EvidenceContractSchema.parse(validContract)).toMatchObject(validContract);
+  });
+
+  it('rejects a source without URL metadata', () => {
+    expect(() =>
+      EvidenceContractSchema.parse({
+        ...validContract,
+        sources: [{ ...validContract.sources[0], url: undefined }],
+      }),
+    ).toThrow(/URL is required/);
+  });
+
+  it('rejects a source without retrieved_at metadata', () => {
+    expect(() =>
+      EvidenceContractSchema.parse({
+        ...validContract,
+        sources: [{ ...validContract.sources[0], retrieved_at: undefined }],
+      }),
+    ).toThrow(/retrieved_at is required/);
+  });
+
+  it('rejects claim evidence IDs that do not exist in sources', () => {
+    expect(() =>
+      EvidenceContractSchema.parse({
+        ...validContract,
+        claims: [{ ...validContract.claims[0], evidence_ids: ['missing'] }],
+      }),
+    ).toThrow(/unknown source ID/);
+  });
+
+  it('keeps unsupported statements in assumptions instead of claims', () => {
+    const result = EvidenceContractSchema.parse({
+      ...validContract,
+      claims: [{ ...validContract.claims[0], evidence_ids: ['src-1'] }],
+      assumptions: ['The team can hire two senior engineers in Q1.'],
+    });
+
+    expect(result.assumptions).toContain('The team can hire two senior engineers in Q1.');
+  });
+});
 
 // ─────────────────────────────────────────────────────────────────────────────
 // EngineeringOutputSchema
@@ -756,6 +823,14 @@ describe('BenchmarkScoresSchema', () => {
 
 describe('AGENT_OUTPUT_SCHEMAS registry', () => {
   const expectedAgentIds = [
+    'engineering_ai',
+    'finance_ai',
+    'marketing_ai',
+    'market_intelligence_ai',
+    'osint_ai',
+    'risk_analysis_ai',
+    'consumer_psychology_ai',
+    'legal_policy_ai',
     'engineering_agent',
     'finance_agent',
     'marketing_agent',
@@ -767,14 +842,14 @@ describe('AGENT_OUTPUT_SCHEMAS registry', () => {
     'legal_policy_agent',
   ];
 
-  it('contains entries for all 9 expected agent IDs', () => {
+  it('contains entries for current production IDs and legacy aliases', () => {
     expect(Object.keys(AGENT_OUTPUT_SCHEMAS).sort()).toEqual(
       expectedAgentIds.sort(),
     );
   });
 
-  it('has exactly 9 entries', () => {
-    expect(Object.keys(AGENT_OUTPUT_SCHEMAS)).toHaveLength(9);
+  it('has exactly 17 entries', () => {
+    expect(Object.keys(AGENT_OUTPUT_SCHEMAS)).toHaveLength(17);
   });
 
   it.each(expectedAgentIds)(
