@@ -84,6 +84,8 @@ export class ChatService {
 
     const queryEmbedding = await this.llmAdapter.embed({
       input: dto.message,
+      tenant_id: project.ownerId,
+      tenant_tier: tier,
     });
 
     const [queryVector] = queryEmbedding.embeddings;
@@ -129,6 +131,9 @@ export class ChatService {
       ],
       model: 'gemini-2.5-flash',
       temperature: 0.3,
+      research_project_id: researchProjectId,
+      tenant_id: project.ownerId,
+      tenant_tier: tier,
     });
 
     const assistantContent = chatResponse.content;
