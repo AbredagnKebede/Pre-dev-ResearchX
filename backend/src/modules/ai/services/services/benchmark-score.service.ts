@@ -85,15 +85,10 @@ export class BenchmarkScoreService {
           }
         }
       } catch (error) {
-        // Check if this is a rate limit or provider failure
         const errorMessage = error instanceof Error ? error.message : String(error);
-        const isRateLimitError = errorMessage.includes('Rate limit') || errorMessage.includes('rate_limit');
-        const isProviderError = errorMessage.includes('All LLM providers failed');
-
-        if (isRateLimitError || isProviderError) {
-          // For rate limits or provider failures, use fallback immediately
+        if (this.isRecoverableLLMFailure(error)) {
           this.logger.warn(
-            `LLM provider failure (${errorMessage}), using fallback benchmark scores`,
+            `Recoverable LLM failure during benchmark scoring (${errorMessage}), using fallback benchmark scores`,
           );
           return this.getFallbackBenchmarkScores();
         }
@@ -394,5 +389,37 @@ export class BenchmarkScoreService {
    */
   private delay(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  /**
+   * Detect provider-side failures where fallback scores are preferable to failing synthesis.
+   */
+  private isRecoverableLLMFailure(error: unknown): boolean {
+    if (!(error instanceof Error)) {
+      return false;
+    }
+
+    const name = error.name.toLowerCase();
+    const message = error.message.toLowerCase();
+
+    if (
+      name === 'llmratelimiterror' ||
+      name === 'llmtimeouterror' ||
+      name === 'llmserviceunavailableerror' ||
+      name === 'llmallprovidersfailederror'
+    ) {
+      return true;
+    }
+
+    return (
+      message.includes('all llm providers failed') ||
+      message.includes('rate limit') ||
+      message.includes('timeout') ||
+      message.includes('timed out') ||
+      message.includes('service unavailable') ||
+      message.includes('econn') ||
+      message.includes('enotfound') ||
+      message.includes('fetch failed')
+    );
   }
 }

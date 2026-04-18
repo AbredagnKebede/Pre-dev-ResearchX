@@ -24,6 +24,9 @@ const synthesisQueue = new Queue('research-synthesis', {
   connection: redisConnection,
 });
 
+const SYNTHESIS_ATTEMPTS = parseInt(process.env.SYNTHESIS_JOB_ATTEMPTS || '3', 10);
+const SYNTHESIS_BACKOFF_DELAY_MS = parseInt(process.env.SYNTHESIS_BACKOFF_DELAY_MS || '30000', 10);
+
 /**
  * Process research task job
  * - Call Expert Agent Service (backend client)
@@ -101,6 +104,13 @@ export async function processTask(job: Job) {
         },
         {
           jobId: `synthesis-${research_project_id}`,
+          attempts: SYNTHESIS_ATTEMPTS,
+          backoff: {
+            type: 'exponential',
+            delay: SYNTHESIS_BACKOFF_DELAY_MS,
+          },
+          removeOnComplete: 50,
+          removeOnFail: 100,
         },
       );
     }

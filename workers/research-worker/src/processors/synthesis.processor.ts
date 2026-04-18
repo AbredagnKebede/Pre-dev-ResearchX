@@ -53,11 +53,20 @@ export async function processSynthesis(job: Job) {
     // Call Integration AI Service (from backend) - combines all task outputs
     const combinedReport = await callIntegrationAI(research_project_id);
 
-    // Create report_versions record
-    const reportVersion = await prisma.reportVersion.create({
-      data: {
+    // Idempotent version creation is required because synthesis jobs can be retried.
+    const reportVersion = await prisma.reportVersion.upsert({
+      where: {
+        researchProjectId_versionNumber: {
+          researchProjectId: research_project_id,
+          versionNumber: report_version_number,
+        },
+      },
+      create: {
         researchProjectId: research_project_id,
         versionNumber: report_version_number,
+        status: 'generating',
+      },
+      update: {
         status: 'generating',
       },
     });
