@@ -2,6 +2,7 @@ import {
   Controller,
   Post,
   Get,
+  Delete,
   Body,
   Param,
   Query,
@@ -16,7 +17,7 @@ import { ResearchService } from './research.service';
 import { SubmitResearchDto } from './dto/submit-research.dto';
 import { RefineResearchDto } from './dto/refine-research.dto';
 import { RefineResearchResponseDto } from './dto/refine-research-response.dto';
-import { ResearchProjectResponseDto, ResearchStatusResponseDto, ResearchListResponseDto, AvailableSectionsResponseDto, VersionHistoryResponseDto, RollbackResponseDto, ExportResponseDto, ExportDownloadResponseDto } from './dto/research-response.dto';
+import { ResearchProjectResponseDto, ResearchStatusResponseDto, ResearchListResponseDto, AvailableSectionsResponseDto, VersionHistoryResponseDto, RollbackResponseDto, ExportResponseDto, ExportDownloadResponseDto, DeleteResearchResponseDto } from './dto/research-response.dto';
 import { RollbackResearchDto } from './dto/rollback-research.dto';
 import { ExportResearchDto } from './dto/export-research.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
@@ -89,6 +90,23 @@ export class ResearchController {
     @Param('id') researchId: string,
   ): Promise<ResearchStatusResponseDto> {
     return this.researchService.getResearchStatus(researchId, userId);
+  }
+
+  @Delete(':id')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({ summary: 'Delete a research project' })
+  @ApiResponse({
+    status: 202,
+    description: 'Research project deletion queued successfully',
+    type: DeleteResearchResponseDto,
+  })
+  @ApiResponse({ status: 403, description: 'Only project owners can delete projects' })
+  @ApiResponse({ status: 404, description: 'Research project not found' })
+  async deleteResearch(
+    @CurrentUser('sub') userId: string,
+    @Param('id') researchId: string,
+  ): Promise<DeleteResearchResponseDto> {
+    return this.researchService.deleteResearchProject(researchId, userId);
   }
 
   @Get(':id/download')
