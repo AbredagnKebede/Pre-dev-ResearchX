@@ -36,7 +36,7 @@ let HttpStatus: typeof HttpStatusType;
 let NotFoundException: typeof NotFoundExceptionType;
 
 function makePrisma() {
-  return {
+  const prisma: any = {
     researchProject: {
       findUnique: jest.fn(),
     },
@@ -44,7 +44,14 @@ function makePrisma() {
       findUnique: jest.fn(),
       updateMany: jest.fn(),
     },
+    outboxEvent: {
+      upsert: jest.fn().mockResolvedValue(undefined),
+    },
   };
+  prisma.$transaction = jest.fn(async (callback: (tx: unknown) => Promise<unknown>) =>
+    callback(prisma),
+  );
+  return prisma;
 }
 
 function makeQueues(): any {
@@ -93,6 +100,13 @@ async function buildService(opts: {
     {} as any,
     {} as any,
     rateLimiter,
+    {
+      checkResearchInput: jest.fn((payload) => ({
+        action: 'allow',
+        sanitized: payload,
+        metadata: { action: 'allow', findings: [] },
+      })),
+    } as any,
   );
   return { service, prisma, queues, rateLimiter };
 }
@@ -372,15 +386,26 @@ describe('ResearchService.retrySingleTask — Step 12 guardrails', () => {
         }),
       );
 
-      expect(queues.tasksQueue.add).toHaveBeenCalledWith(
-        'process-task',
+      expect(prisma.outboxEvent.upsert).toHaveBeenCalledWith(
         expect.objectContaining({
-          research_project_id: 'project-1',
-          task_row_id: 'task-1',
-          retry_origin: 'per_section_endpoint',
+          where: { idempotencyKey: result.job_id },
+          create: expect.objectContaining({
+            aggregateType: 'research_task',
+            aggregateId: 'task-1',
+            payload: expect.objectContaining({
+              queueName: 'research-tasks',
+              jobName: 'process-task',
+              data: expect.objectContaining({
+                research_project_id: 'project-1',
+                task_row_id: 'task-1',
+                retry_origin: 'per_section_endpoint',
+              }),
+              options: expect.objectContaining({ jobId: result.job_id }),
+            }),
+          }),
         }),
-        expect.objectContaining({ jobId: result.job_id }),
       );
+      expect(queues.tasksQueue.add).not.toHaveBeenCalled();
     });
   });
 });
