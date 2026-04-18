@@ -73,6 +73,7 @@ import {
   processRetentionCleanup,
   processBatchCleanup,
   processUserDeletion,
+  processProjectCleanup,
 } from './retention.processor';
 
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
@@ -146,6 +147,20 @@ describe('processRetentionCleanup - input validation', () => {
         makeJob({ mode: 'batch', tier: 'free', dry_run: 'true' }),
       ),
     ).rejects.toThrow(/dry_run must be boolean/);
+  });
+
+  it('rejects project mode without research_project_id', async () => {
+    await expect(processRetentionCleanup(makeJob({ mode: 'project' }))).rejects.toThrow(
+      /research_project_id is required/,
+    );
+  });
+
+  it('rejects project mode with non-string requested_by', async () => {
+    await expect(
+      processRetentionCleanup(
+        makeJob({ mode: 'project', research_project_id: 'p1', requested_by: 123 }),
+      ),
+    ).rejects.toThrow(/requested_by must be string/);
   });
 });
 
@@ -544,6 +559,77 @@ describe('processBatchCleanup - dry run vs real delete', () => {
   });
 });
 
+describe('processProjectCleanup', () => {
+  it('deletes project artifacts then project row', async () => {
+    artifactMocks.getS3KeysForProject.mockResolvedValue(['a.pdf']);
+    artifactMocks.deleteS3Keys.mockResolvedValue(1);
+    artifactMocks.deletePineconeVectorsByProject.mockResolvedValue(2);
+    prismaMocks.researchProject.delete.mockResolvedValue({});
+
+    const result = await processProjectCleanup({
+      mode: 'project',
+      research_project_id: 'p1',
+      requested_by: 'u1',
+    });
+
+    expect(result).toMatchObject({
+      mode: 'project',
+      research_project_id: 'p1',
+      requested_by: 'u1',
+      deletedProject: true,
+      s3KeysDeleted: 1,
+      vectorsDeleted: 2,
+    });
+
+    const s3Order = artifactMocks.deleteS3Keys.mock.invocationCallOrder[0];
+    const dbOrder = prismaMocks.researchProject.delete.mock.invocationCallOrder[0];
+    if (s3Order === undefined || dbOrder === undefined) {
+      throw new Error('expected both S3 cleanup and project delete to be called');
+    }
+    expect(s3Order).toBeLessThan(dbOrder);
+  });
+
+  it('returns skipped=project_not_found when project is already gone', async () => {
+    artifactMocks.getS3KeysForProject.mockResolvedValue([]);
+    artifactMocks.deleteS3Keys.mockResolvedValue(0);
+    artifactMocks.deletePineconeVectorsByProject.mockResolvedValue(0);
+    prismaMocks.researchProject.delete.mockRejectedValue(
+      new MockPrismaClientKnownRequestError('gone', { code: 'P2025' }),
+    );
+
+    const result = await processProjectCleanup({
+      mode: 'project',
+      research_project_id: 'p2',
+      requested_by: 'u2',
+    });
+
+    expect(result).toMatchObject({
+      mode: 'project',
+      research_project_id: 'p2',
+      requested_by: 'u2',
+      deletedProject: false,
+      skipped: true,
+      reason: 'project_not_found',
+      s3KeysDeleted: 0,
+      vectorsDeleted: 0,
+    });
+  });
+
+  it('propagates non-P2025 errors from project deletion', async () => {
+    artifactMocks.getS3KeysForProject.mockResolvedValue([]);
+    artifactMocks.deleteS3Keys.mockResolvedValue(0);
+    artifactMocks.deletePineconeVectorsByProject.mockResolvedValue(0);
+    prismaMocks.researchProject.delete.mockRejectedValue(new Error('db offline'));
+
+    await expect(
+      processProjectCleanup({
+        mode: 'project',
+        research_project_id: 'p3',
+      }),
+    ).rejects.toThrow(/db offline/);
+  });
+});
+
 describe('processRetentionCleanup - dispatcher', () => {
   it('dispatches user jobs to processUserDeletion', async () => {
     prismaMocks.user.findUnique.mockResolvedValue(null);
@@ -563,5 +649,23 @@ describe('processRetentionCleanup - dispatcher', () => {
     );
 
     expect(result).toMatchObject({ mode: 'batch', dry_run: true, count: 0 });
+  });
+
+  it('dispatches project jobs to processProjectCleanup', async () => {
+    artifactMocks.getS3KeysForProject.mockResolvedValue([]);
+    artifactMocks.deleteS3Keys.mockResolvedValue(0);
+    artifactMocks.deletePineconeVectorsByProject.mockResolvedValue(0);
+    prismaMocks.researchProject.delete.mockResolvedValue({});
+
+    const result = await processRetentionCleanup(
+      makeJob({ mode: 'project', research_project_id: 'p4', requested_by: 'u4' }),
+    );
+
+    expect(result).toMatchObject({
+      mode: 'project',
+      research_project_id: 'p4',
+      requested_by: 'u4',
+      deletedProject: true,
+    });
   });
 });

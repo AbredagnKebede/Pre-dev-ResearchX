@@ -325,6 +325,40 @@ describe('retention worker - integration (real Postgres + S3 mock fs)', () => {
     ).not.toBeNull();
   });
 
+  it('project cleanup deletes a single project with artifacts', async () => {
+    if (!dbAvailable) return;
+
+    const seed = await seedUserAndProject({
+      tier: 'free',
+      projectCreatedAtDaysAgo: 1,
+    });
+    createdUserIds.push(seed.user.id);
+
+    const result = await processRetentionCleanup(
+      asJob({
+        mode: 'project',
+        research_project_id: seed.project.id,
+        requested_by: seed.user.id,
+      }),
+    );
+
+    expect(result).toMatchObject({
+      mode: 'project',
+      research_project_id: seed.project.id,
+      requested_by: seed.user.id,
+      deletedProject: true,
+      s3KeysDeleted: 2,
+    });
+
+    expect(
+      await prisma.researchProject.findUnique({ where: { id: seed.project.id } }),
+    ).toBeNull();
+    expect(await fileExists(seed.attachmentFullPath)).toBe(false);
+    if (seed.pdfAttachmentFullPath) {
+      expect(await fileExists(seed.pdfAttachmentFullPath)).toBe(false);
+    }
+  });
+
   it('batch cleanup for basic tier does NOT pick up free-tier users', async () => {
     if (!dbAvailable) return;
 
