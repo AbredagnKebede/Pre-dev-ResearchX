@@ -142,7 +142,29 @@ export class DeleteResearchResponseDto {
 
 export class ExportResponseDto {
   @ApiProperty({ description: 'Export job ID (attachment ID after completion)' })
-  export_id!: string;  @ApiProperty({ description: 'Export status', enum: ['queued'] })
+  export_id!: string;
+
+  @ApiProperty({ description: 'Export status', enum: ['queued'] })
+  status!: 'queued';
+
+  @ApiProperty({ description: 'Estimated completion time in seconds' })
+  estimated_completion_seconds!: number;
+}
+
+export class RetryPdfGenerationResponseDto {
+  @ApiProperty({ description: 'Research project ID' })
+  research_project_id!: string;
+
+  @ApiProperty({ description: 'Report version ID being retried' })
+  report_version_id!: string;
+
+  @ApiProperty({ description: 'Report version number being retried' })
+  version_number!: number;
+
+  @ApiProperty({ description: 'Retry queue job ID' })
+  job_id!: string;
+
+  @ApiProperty({ description: 'Retry queue status', enum: ['queued'] })
   status!: 'queued';
 
   @ApiProperty({ description: 'Estimated completion time in seconds' })
