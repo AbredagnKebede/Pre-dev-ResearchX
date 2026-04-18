@@ -12,6 +12,7 @@ if (!process.env.DATABASE_URL) {
 import { Job } from 'bullmq';
 import { PrismaClient } from '@prisma/client';
 import { Queue } from 'bullmq';
+import { createHash } from 'crypto';
 import { callIntegrationAI } from '@backend/modules/ai/clients/integration-client';
 import { createConnection } from '@workers/shared/redis';
 
@@ -22,6 +23,9 @@ const redisConnection = createConnection();
 const pdfQueue = new Queue('pdf-generation', {
   connection: redisConnection,
 });
+
+const PDF_JOB_ATTEMPTS = parseInt(process.env.PDF_JOB_ATTEMPTS || '3', 10);
+const PDF_JOB_BACKOFF_DELAY_MS = parseInt(process.env.PDF_JOB_BACKOFF_DELAY_MS || '10000', 10);
 
 /**
  * Process research synthesis job
@@ -53,6 +57,8 @@ export async function processSynthesis(job: Job) {
     // Call Integration AI Service (from backend) - combines all task outputs
     const combinedReport = await callIntegrationAI(research_project_id);
 
+    const markdownChecksumSha256 = createHash('sha256').update(combinedReport).digest('hex');
+
     // Idempotent version creation is required because synthesis jobs can be retried.
     const reportVersion = await prisma.reportVersion.upsert({
       where: {
@@ -65,9 +71,13 @@ export async function processSynthesis(job: Job) {
         researchProjectId: research_project_id,
         versionNumber: report_version_number,
         status: 'generating',
+        markdownContent: combinedReport,
+        markdownChecksumSha256,
       },
       update: {
         status: 'generating',
+        markdownContent: combinedReport,
+        markdownChecksumSha256,
       },
     });
 
@@ -88,6 +98,13 @@ export async function processSynthesis(job: Job) {
       },
       {
         jobId: `pdf-${research_project_id}-v${report_version_number}`,
+        attempts: PDF_JOB_ATTEMPTS,
+        backoff: {
+          type: 'exponential',
+          delay: PDF_JOB_BACKOFF_DELAY_MS,
+        },
+        removeOnComplete: 100,
+        removeOnFail: 200,
       },
     );
 

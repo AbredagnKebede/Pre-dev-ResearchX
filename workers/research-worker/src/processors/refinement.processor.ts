@@ -13,6 +13,7 @@ if (!process.env.DATABASE_URL) {
 import { Job } from 'bullmq';
 import { PrismaClient } from '@prisma/client';
 import { Queue } from 'bullmq';
+import { createHash } from 'crypto';
 //import { callExpertAgent } from '@backend/modules/ai/clients/expert-agent-client';
 import { callIntegrationAIPartial } from '@backend/modules/ai/clients/integration-client';
 import { createConnection } from '@workers/shared/redis';
@@ -29,6 +30,9 @@ const tasksQueue = new Queue('research-tasks', {
 const pdfQueue = new Queue('pdf-generation', {
   connection: redisConnection,
 });
+
+const PDF_JOB_ATTEMPTS = parseInt(process.env.PDF_JOB_ATTEMPTS || '3', 10);
+const PDF_JOB_BACKOFF_DELAY_MS = parseInt(process.env.PDF_JOB_BACKOFF_DELAY_MS || '10000', 10);
 
 /**
  * Process refinement job
@@ -229,10 +233,13 @@ export async function processRefinement(job: Job) {
     // 10. Update report version with synthesized content
     // Note: In a real system, we might store the markdown in a separate table
     // For now, we'll pass it to PDF generation
+    const markdownChecksumSha256 = createHash('sha256').update(combinedReport).digest('hex');
     await prisma.reportVersion.update({
       where: { id: report_version_id },
       data: {
         status: 'generating', // Will be updated to 'ready' after PDF generation
+        markdownContent: combinedReport,
+        markdownChecksumSha256,
       },
     });
 
@@ -251,6 +258,13 @@ export async function processRefinement(job: Job) {
       },
       {
         jobId: pdfJobId,
+        attempts: PDF_JOB_ATTEMPTS,
+        backoff: {
+          type: 'exponential',
+          delay: PDF_JOB_BACKOFF_DELAY_MS,
+        },
+        removeOnComplete: 100,
+        removeOnFail: 200,
       },
     );
     console.log(`[Refinement Processor] Enqueued PDF generation job: ${pdfJobId}`);
