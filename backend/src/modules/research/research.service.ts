@@ -7,10 +7,14 @@ import { S3Service } from '../../common/s3/s3.service';
 import { SubmitResearchDto } from './dto/submit-research.dto';
 import { RefineResearchDto } from './dto/refine-research.dto';
 import { ExportResearchDto } from './dto/export-research.dto';
+import { RetryPdfGenerationDto } from './dto/retry-pdf-generation.dto';
 import { RefinementService } from './services/refinement.service';
 import { VectorCleanupService } from './services/vector-cleanup.service';
 import { PrismaClientKnownRequestError } from '@prisma/client/runtime/library';
 import { v4 as uuidv4 } from 'uuid';
+
+const PDF_JOB_ATTEMPTS = parseInt(process.env.PDF_JOB_ATTEMPTS || '3', 10);
+const PDF_JOB_BACKOFF_DELAY_MS = parseInt(process.env.PDF_JOB_BACKOFF_DELAY_MS || '10000', 10);
 
 @Injectable()
 export class ResearchService {
@@ -748,6 +752,138 @@ export class ResearchService {
         total_count: totalCount,
         total_pages: totalPages,
       },
+    };
+  }
+
+  /**
+   * Retry PDF generation for a failed report version.
+   *
+   * This endpoint is intentionally strict: it only retries failures at the PDF stage
+   * where report markdown is already persisted on the target report version.
+   */
+  async retryPdfGeneration(
+    researchProjectId: string,
+    userId: string,
+    dto: RetryPdfGenerationDto,
+  ) {
+    const project = await this.checkProjectAccess(researchProjectId, userId);
+
+    const reportVersionRetrySelect = {
+      id: true,
+      researchProjectId: true,
+      versionNumber: true,
+      status: true,
+      mrpPdfAttachmentId: true,
+      markdownContent: true,
+    } as const;
+
+    const targetVersion = dto.version_number
+      ? await this.prisma.reportVersion.findUnique({
+          where: {
+            researchProjectId_versionNumber: {
+              researchProjectId,
+              versionNumber: dto.version_number,
+            },
+          },
+          select: reportVersionRetrySelect,
+        })
+      : await this.prisma.reportVersion.findFirst({
+          where: {
+            researchProjectId,
+            status: 'failed',
+          },
+          orderBy: {
+            versionNumber: 'desc',
+          },
+          select: reportVersionRetrySelect,
+        });
+
+    if (!targetVersion) {
+      throw new NotFoundException(
+        dto.version_number
+          ? `Report version ${dto.version_number} not found for this research project`
+          : 'No failed report version found for this research project',
+      );
+    }
+
+    if (targetVersion.status !== 'failed') {
+      throw new BadRequestException(
+        `Report version ${targetVersion.versionNumber} is not eligible for retry. Status: ${targetVersion.status}`,
+      );
+    }
+
+    if (targetVersion.mrpPdfAttachmentId) {
+      throw new BadRequestException(
+        `Report version ${targetVersion.versionNumber} already has a PDF attachment and is not eligible for retry.`,
+      );
+    }
+
+    if (!targetVersion.markdownContent) {
+      throw new BadRequestException(
+        `Report version ${targetVersion.versionNumber} cannot be retried because markdown content is unavailable. Please re-run refinement to regenerate this version.`,
+      );
+    }
+
+    const failedTaskCount = await this.prisma.researchTask.count({
+      where: {
+        researchProjectId,
+        status: 'failed',
+      },
+    });
+
+    if (failedTaskCount > 0) {
+      throw new BadRequestException(
+        'Cannot retry PDF generation because one or more research tasks failed. Resolve upstream task failures and regenerate the report first.',
+      );
+    }
+
+    await this.prisma.reportVersion.update({
+      where: { id: targetVersion.id },
+      data: { status: 'generating' },
+    });
+
+    if (project.status === 'failed') {
+      await this.prisma.researchProject.update({
+        where: { id: researchProjectId },
+        data: {
+          status: 'processing',
+          completedAt: null,
+        },
+      });
+    }
+
+    const retryJobId = `pdf-retry-${researchProjectId}-v${targetVersion.versionNumber}-${Date.now()}`;
+    await this.researchQueue.pdfQueue.add(
+      'generate-pdf',
+      {
+        job_id: uuidv4(),
+        research_project_id: researchProjectId,
+        report_version_id: targetVersion.id,
+        markdown_content: targetVersion.markdownContent,
+      },
+      {
+        jobId: retryJobId,
+        attempts: PDF_JOB_ATTEMPTS,
+        backoff: {
+          type: 'exponential',
+          delay: PDF_JOB_BACKOFF_DELAY_MS,
+        },
+        removeOnComplete: { count: 1000 },
+        removeOnFail: { count: 1000 },
+      },
+    );
+
+    this.logger.log(
+      `Queued PDF retry for project ${researchProjectId}, report version ${targetVersion.id}, job ${retryJobId}`,
+    );
+
+    return {
+      research_project_id: researchProjectId,
+      report_version_id: targetVersion.id,
+      version_number: targetVersion.versionNumber,
+      job_id: retryJobId,
+      status: 'queued' as const,
+      estimated_completion_seconds: 90,
     };
   }
 
