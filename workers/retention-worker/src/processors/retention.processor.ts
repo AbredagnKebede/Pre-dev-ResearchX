@@ -347,6 +347,7 @@ export async function processBatchCleanup(
   let projectsDeleted = 0;
   let s3KeysDeleted = 0;
   let vectorsDeleted = 0;
+  const deletedProjectIds: string[] = [];
   const failedProjectIds: string[] = [];
 
   for (const projectId of projectIds) {
@@ -354,6 +355,7 @@ export async function processBatchCleanup(
       const projectResult = await deleteProjectWithArtifacts(projectId);
       if (projectResult.deletedProject) {
         projectsDeleted += 1;
+        deletedProjectIds.push(projectId);
       }
       s3KeysDeleted += projectResult.s3KeysDeleted;
       vectorsDeleted += projectResult.vectorsDeleted;
@@ -371,6 +373,7 @@ export async function processBatchCleanup(
     s3KeysDeleted,
     vectorsDeleted,
     batchProcessed: projectIds.length,
+    projectIds: deletedProjectIds,
     failedProjectIds,
   };
 }
