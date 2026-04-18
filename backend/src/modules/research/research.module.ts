@@ -10,6 +10,7 @@ import { S3Module } from '../../common/s3/s3.module';
 import { PineconeModule } from '../../common/pinecone/pinecone.module';
 import { RedisModule } from '../../common/redis/redis.module';
 import { BillingModule } from '../billing/billing.module';
+import { SafetyService } from '../ai/safety/safety.service';
 
 @Module({
   imports: [
@@ -26,6 +27,7 @@ import { BillingModule } from '../billing/billing.module';
     RefinementService,
     VectorCleanupService,
     RetryRateLimiter,
+    SafetyService,
   ],
   exports: [ResearchService],
 })
