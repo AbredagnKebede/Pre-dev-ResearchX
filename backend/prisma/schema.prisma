@@ -265,6 +265,8 @@ model ReportVersion {
   createdBy             String?  @map("created_by") @db.Uuid
   parentReportVersionId String?  @map("parent_report_version_id") @db.Uuid
   notes                 String?  @db.Text
+  markdownContent       String?  @map("markdown_content") @db.Text
+  markdownChecksumSha256 String? @map("markdown_checksum_sha256") @db.VarChar(64)
   mrpPdfAttachmentId    String?  @map("mrp_pdf_attachment_id") @db.Uuid
   pageCount             Int?
   fileSizeBytes         BigInt?  @map("file_size_bytes")

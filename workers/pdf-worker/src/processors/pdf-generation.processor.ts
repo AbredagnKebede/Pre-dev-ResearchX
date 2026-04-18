@@ -14,6 +14,7 @@ import { PrismaClient } from '@prisma/client';
 import puppeteer from 'puppeteer';
 import * as fs from 'fs/promises';
 import * as path from 'path';
+import { createHash } from 'crypto';
 import { Queue } from 'bullmq';
 import { createConnection } from '@workers/shared/redis';
 import { QUEUE_NAMES } from '../../../../backend/src/common/queues/queue-names';
@@ -202,6 +203,32 @@ export async function processPdfGeneration(job: Job) {
 
   let browser;
   try {
+    const reportVersion = await prisma.reportVersion.findUnique({
+      where: { id: report_version_id },
+      select: {
+        id: true,
+        versionNumber: true,
+        status: true,
+        mrpPdfAttachmentId: true,
+      },
+    });
+
+    if (!reportVersion) {
+      throw new Error(`Report version not found: ${report_version_id}`);
+    }
+
+    if (reportVersion.status === 'ready' && reportVersion.mrpPdfAttachmentId) {
+      console.log(
+        `[PDF Processor] Report version ${report_version_id} is already ready. Skipping duplicate processing.`,
+      );
+      return {
+        research_project_id,
+        report_version_id,
+        attachment_id: reportVersion.mrpPdfAttachmentId,
+        status: 'completed',
+      };
+    }
+
     // Get research project details
     const project = await prisma.researchProject.findUnique({
       where: { id: research_project_id },
@@ -237,24 +264,41 @@ export async function processPdfGeneration(job: Job) {
 
     await browser.close();
 
-    // Generate S3 key
-    const s3Key = `mrp/${research_project_id}/v1/master.pdf`;
-    const fileName = `${project.title.replace(/[^a-z0-9]/gi, '_')}_v1.pdf`;
+    const versionNumber = reportVersion.versionNumber;
+
+    // Generate S3 key with report version to avoid cross-version overwrites.
+    const s3Key = `mrp/${research_project_id}/v${versionNumber}/master.pdf`;
+    const fileName = `${project.title.replace(/[^a-z0-9]/gi, '_')}_v${versionNumber}.pdf`;
+    const checksumSha256 = createHash('sha256').update(pdfBuffer).digest('hex');
 
     // Upload to S3 (mock)
     await uploadToS3(s3Key, pdfBuffer);
 
-    // Create attachments record
-    const attachment = await prisma.attachment.create({
-      data: {
-        researchProjectId: research_project_id,
-        kind: 'generated_report',
-        fileName,
-        contentType: 'application/pdf',
-        sizeBytes: BigInt(pdfBuffer.length),
-        s3Key,
-      },
-    });
+    // Keep attachment operations idempotent for retry jobs.
+    const attachment = reportVersion.mrpPdfAttachmentId
+      ? await prisma.attachment.update({
+          where: { id: reportVersion.mrpPdfAttachmentId },
+          data: {
+            fileName,
+            contentType: 'application/pdf',
+            sizeBytes: BigInt(pdfBuffer.length),
+            checksumSha256,
+            s3Key,
+            status: 'completed',
+          },
+        })
+      : await prisma.attachment.create({
+          data: {
+            researchProjectId: research_project_id,
+            kind: 'generated_report',
+            fileName,
+            contentType: 'application/pdf',
+            sizeBytes: BigInt(pdfBuffer.length),
+            checksumSha256,
+            s3Key,
+            status: 'completed',
+          },
+        });
 
     // Update report_version with attachment
     await prisma.reportVersion.update({
