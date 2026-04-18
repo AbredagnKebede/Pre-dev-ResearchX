@@ -129,6 +129,17 @@ export class RollbackResponseDto {
   research_project_id!: string;
 }
 
+export class DeleteResearchResponseDto {
+  @ApiProperty({ description: 'Deletion request ID' })
+  deletion_id!: string;
+
+  @ApiProperty({ description: 'Deletion job status', enum: ['queued'] })
+  status!: 'queued';
+
+  @ApiProperty({ description: 'Deletion queue acknowledgement message' })
+  message!: string;
+}
+
 export class ExportResponseDto {
   @ApiProperty({ description: 'Export job ID (attachment ID after completion)' })
   export_id!: string;  @ApiProperty({ description: 'Export status', enum: ['queued'] })

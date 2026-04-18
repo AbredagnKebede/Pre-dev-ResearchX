@@ -2,6 +2,7 @@ import { Injectable, Logger, NotFoundException, BadRequestException, ConflictExc
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { ResearchQueue } from '../../common/queues/research.queue';
 import { ExportsQueue } from '../../common/queues/exports.queue';
+import { RetentionQueue } from '../../common/queues/retention.queue';
 import { S3Service } from '../../common/s3/s3.service';
 import { SubmitResearchDto } from './dto/submit-research.dto';
 import { RefineResearchDto } from './dto/refine-research.dto';
@@ -19,6 +20,7 @@ export class ResearchService {
     private prisma: PrismaService,
     private researchQueue: ResearchQueue,
     private exportsQueue: ExportsQueue,
+    private retentionQueue: RetentionQueue,
     private refinementService: RefinementService,
     private vectorCleanupService: VectorCleanupService,
     private s3Service: S3Service,
@@ -895,6 +897,36 @@ export class ResearchService {
     return {
       download_url: downloadUrl,
       expires_in: expiresIn,
+    };
+  }
+
+  /**
+   * Queue deletion for a single research project.
+   *
+   * The actual deletion is handled by retention worker so artifact cleanup
+   * (S3/Pinecone) stays centralized and consistent with retention policies.
+   */
+  async deleteResearchProject(researchProjectId: string, userId: string) {
+    await this.checkProjectOwner(researchProjectId, userId);
+
+    const deletionId = uuidv4();
+    await this.retentionQueue.cleanupQueue.add(
+      'cleanup-project',
+      {
+        job_id: deletionId,
+        mode: 'project',
+        research_project_id: researchProjectId,
+        requested_by: userId,
+      },
+      {
+        jobId: `retention-project-delete-${researchProjectId}`,
+      },
+    );
+
+    return {
+      deletion_id: deletionId,
+      status: 'queued' as const,
+      message: 'Research project deletion queued successfully.',
     };
   }
 

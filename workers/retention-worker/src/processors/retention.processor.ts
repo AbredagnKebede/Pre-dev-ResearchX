@@ -6,7 +6,7 @@ import {
   getS3KeysForProject,
 } from '../services/artifact-cleanup.service';
 
-type RetentionMode = 'user' | 'batch';
+type RetentionMode = 'user' | 'batch' | 'project';
 type SupportedTier = 'free' | 'basic' | 'premium';
 
 type BaseRetentionJobData = {
@@ -27,7 +27,16 @@ type BatchRetentionJobData = BaseRetentionJobData & {
   dry_run?: boolean;
 };
 
-export type RetentionCleanupJobData = UserRetentionJobData | BatchRetentionJobData;
+type ProjectRetentionJobData = BaseRetentionJobData & {
+  mode: 'project';
+  research_project_id: string;
+  requested_by?: string;
+};
+
+export type RetentionCleanupJobData =
+  | UserRetentionJobData
+  | BatchRetentionJobData
+  | ProjectRetentionJobData;
 
 export type RetentionResult =
   | {
@@ -52,6 +61,16 @@ export type RetentionResult =
       vectorsDeleted: number;
       batchProcessed: number;
       failedProjectIds: string[];
+    }
+  | {
+      mode: 'project';
+      research_project_id: string;
+      requested_by?: string;
+      deletedProject: boolean;
+      skipped?: boolean;
+      reason?: string;
+      s3KeysDeleted: number;
+      vectorsDeleted: number;
     };
 
 const RETENTION_DAYS: Record<SupportedTier, number> = {
@@ -77,7 +96,7 @@ function isNotFoundError(error: unknown): boolean {
 function parseRetentionJobData(job: Job): RetentionCleanupJobData {
   const data = job.data as Record<string, unknown>;
 
-  if (data.mode !== 'user' && data.mode !== 'batch') {
+  if (data.mode !== 'user' && data.mode !== 'batch' && data.mode !== 'project') {
     throw new Error('Invalid retention job mode');
   }
 
@@ -98,6 +117,28 @@ function parseRetentionJobData(job: Job): RetentionCleanupJobData {
       job_id: typeof jobId === 'string' ? jobId : undefined,
       user_id: userId,
       hard_delete: hardDelete,
+    };
+  }
+
+  if (data.mode === 'project') {
+    const researchProjectId = data.research_project_id;
+    const requestedBy = data.requested_by;
+    const jobId = data.job_id;
+
+    if (typeof researchProjectId !== 'string' || researchProjectId.trim().length === 0) {
+      throw new Error(
+        'Invalid retention project job payload: research_project_id is required',
+      );
+    }
+    if (typeof requestedBy !== 'undefined' && typeof requestedBy !== 'string') {
+      throw new Error('Invalid retention project job payload: requested_by must be string');
+    }
+
+    return {
+      mode: 'project',
+      job_id: typeof jobId === 'string' ? jobId : undefined,
+      research_project_id: researchProjectId,
+      requested_by: typeof requestedBy === 'string' ? requestedBy : undefined,
     };
   }
 
@@ -378,11 +419,43 @@ export async function processBatchCleanup(
   };
 }
 
+export async function processProjectCleanup(
+  jobData: ProjectRetentionJobData,
+): Promise<RetentionResult> {
+  const projectResult = await deleteProjectWithArtifacts(jobData.research_project_id);
+
+  if (!projectResult.deletedProject) {
+    return {
+      mode: 'project',
+      research_project_id: jobData.research_project_id,
+      requested_by: jobData.requested_by,
+      deletedProject: false,
+      skipped: true,
+      reason: 'project_not_found',
+      s3KeysDeleted: projectResult.s3KeysDeleted,
+      vectorsDeleted: projectResult.vectorsDeleted,
+    };
+  }
+
+  return {
+    mode: 'project',
+    research_project_id: jobData.research_project_id,
+    requested_by: jobData.requested_by,
+    deletedProject: true,
+    s3KeysDeleted: projectResult.s3KeysDeleted,
+    vectorsDeleted: projectResult.vectorsDeleted,
+  };
+}
+
 export async function processRetentionCleanup(job: Job): Promise<RetentionResult> {
   const parsedData = parseRetentionJobData(job);
 
   if (parsedData.mode === 'user') {
     return processUserDeletion(parsedData);
+  }
+
+  if (parsedData.mode === 'project') {
+    return processProjectCleanup(parsedData);
   }
 
   return processBatchCleanup(parsedData);
