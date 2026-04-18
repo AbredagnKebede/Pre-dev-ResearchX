@@ -1,4 +1,4 @@
-import { ForbiddenException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { ResearchService } from './research.service';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { ResearchQueue } from '../../common/queues/research.queue';
@@ -96,5 +96,193 @@ describe('ResearchService - deleteResearchProject', () => {
       ForbiddenException,
     );
     expect(retentionQueue.cleanupQueue.add).not.toHaveBeenCalled();
+  });
+});
+
+describe('ResearchService - retryPdfGeneration', () => {
+  let service: ResearchService;
+  let prisma: {
+    researchProject: { findUnique: jest.Mock; update: jest.Mock };
+    reportVersion: { findUnique: jest.Mock; findFirst: jest.Mock; update: jest.Mock };
+    researchTask: { count: jest.Mock };
+  };
+  let researchQueue: {
+    pdfQueue: { add: jest.Mock };
+  };
+
+  beforeEach(() => {
+    prisma = {
+      researchProject: {
+        findUnique: jest.fn(),
+        update: jest.fn(),
+      },
+      reportVersion: {
+        findUnique: jest.fn(),
+        findFirst: jest.fn(),
+        update: jest.fn(),
+      },
+      researchTask: {
+        count: jest.fn(),
+      },
+    };
+
+    researchQueue = {
+      pdfQueue: {
+        add: jest.fn(),
+      },
+    };
+
+    service = new ResearchService(
+      prisma as unknown as PrismaService,
+      {
+        submissionsQueue: { add: jest.fn() },
+        refinementsQueue: { add: jest.fn() },
+        pdfQueue: researchQueue.pdfQueue,
+      } as unknown as ResearchQueue,
+      { exportsQueue: { add: jest.fn() } } as unknown as ExportsQueue,
+      { cleanupQueue: { add: jest.fn() } } as unknown as RetentionQueue,
+      {} as RefinementService,
+      {} as VectorCleanupService,
+      {} as S3Service,
+    );
+  });
+
+  it('queues PDF retry for an eligible failed version', async () => {
+    prisma.researchProject.findUnique.mockResolvedValue({
+      id: 'project-1',
+      ownerId: 'owner-1',
+      status: 'failed',
+      teamMembers: [{ userId: 'user-1', status: 'active' }],
+    });
+    prisma.reportVersion.findUnique.mockResolvedValue({
+      id: 'version-1',
+      versionNumber: 2,
+      status: 'failed',
+      mrpPdfAttachmentId: null,
+      markdownContent: '# Report',
+    });
+    prisma.researchTask.count.mockResolvedValue(0);
+    prisma.reportVersion.update.mockResolvedValue(undefined);
+    prisma.researchProject.update.mockResolvedValue(undefined);
+    researchQueue.pdfQueue.add.mockResolvedValue(undefined);
+
+    const result = await service.retryPdfGeneration('project-1', 'user-1', { version_number: 2 });
+
+    expect(prisma.reportVersion.update).toHaveBeenCalledWith({
+      where: { id: 'version-1' },
+      data: { status: 'generating' },
+    });
+    expect(prisma.researchProject.update).toHaveBeenCalledWith({
+      where: { id: 'project-1' },
+      data: {
+        status: 'processing',
+        completedAt: null,
+      },
+    });
+    expect(researchQueue.pdfQueue.add).toHaveBeenCalledWith(
+      'generate-pdf',
+      expect.objectContaining({
+        research_project_id: 'project-1',
+        report_version_id: 'version-1',
+        markdown_content: '# Report',
+      }),
+      expect.objectContaining({
+        attempts: 3,
+      }),
+    );
+    expect(result).toMatchObject({
+      research_project_id: 'project-1',
+      report_version_id: 'version-1',
+      version_number: 2,
+      status: 'queued',
+    });
+  });
+
+  it('defaults to latest failed version when version_number is omitted', async () => {
+    prisma.researchProject.findUnique.mockResolvedValue({
+      id: 'project-1',
+      ownerId: 'user-1',
+      status: 'processing',
+      teamMembers: [],
+    });
+    prisma.reportVersion.findFirst.mockResolvedValue({
+      id: 'version-9',
+      versionNumber: 9,
+      status: 'failed',
+      mrpPdfAttachmentId: null,
+      markdownContent: '# Latest failed report',
+    });
+    prisma.researchTask.count.mockResolvedValue(0);
+    prisma.reportVersion.update.mockResolvedValue(undefined);
+    researchQueue.pdfQueue.add.mockResolvedValue(undefined);
+
+    await service.retryPdfGeneration('project-1', 'user-1', {});
+
+    expect(prisma.reportVersion.findFirst).toHaveBeenCalledWith({
+      where: {
+        researchProjectId: 'project-1',
+        status: 'failed',
+      },
+      orderBy: {
+        versionNumber: 'desc',
+      },
+    });
+  });
+
+  it('rejects versions that are not failed', async () => {
+    prisma.researchProject.findUnique.mockResolvedValue({
+      id: 'project-1',
+      ownerId: 'user-1',
+      status: 'processing',
+      teamMembers: [],
+    });
+    prisma.reportVersion.findUnique.mockResolvedValue({
+      id: 'version-1',
+      versionNumber: 1,
+      status: 'ready',
+      mrpPdfAttachmentId: 'att-1',
+      markdownContent: '# Report',
+    });
+
+    await expect(
+      service.retryPdfGeneration('project-1', 'user-1', { version_number: 1 }),
+    ).rejects.toThrow(BadRequestException);
+    expect(researchQueue.pdfQueue.add).not.toHaveBeenCalled();
+  });
+
+  it('rejects failed versions without persisted markdown', async () => {
+    prisma.researchProject.findUnique.mockResolvedValue({
+      id: 'project-1',
+      ownerId: 'user-1',
+      status: 'failed',
+      teamMembers: [],
+    });
+    prisma.reportVersion.findUnique.mockResolvedValue({
+      id: 'version-1',
+      versionNumber: 1,
+      status: 'failed',
+      mrpPdfAttachmentId: null,
+      markdownContent: null,
+    });
+
+    await expect(
+      service.retryPdfGeneration('project-1', 'user-1', { version_number: 1 }),
+    ).rejects.toThrow(BadRequestException);
+    expect(researchQueue.pdfQueue.add).not.toHaveBeenCalled();
+  });
+
+  it('enforces collaborator access checks', async () => {
+    prisma.researchProject.findUnique.mockResolvedValue({
+      id: 'project-1',
+      ownerId: 'owner-1',
+      status: 'failed',
+      teamMembers: [],
+    });
+
+    await expect(
+      service.retryPdfGeneration('project-1', 'user-1', { version_number: 1 }),
+    ).rejects.toThrow(ForbiddenException);
+    expect(prisma.reportVersion.findUnique).not.toHaveBeenCalled();
+    expect(researchQueue.pdfQueue.add).not.toHaveBeenCalled();
   });
 });

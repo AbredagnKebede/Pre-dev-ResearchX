@@ -36,3 +36,42 @@ describe('ResearchController - deleteResearch', () => {
     });
   });
 });
+
+describe('ResearchController - retryPdfGeneration', () => {
+  it('is configured as HTTP 202 endpoint and proxies to service', async () => {
+    const researchService = {
+      retryPdfGeneration: jest.fn().mockResolvedValue({
+        research_project_id: 'project-1',
+        report_version_id: 'version-1',
+        version_number: 2,
+        job_id: 'pdf-retry-project-1-v2-123',
+        status: 'queued',
+        estimated_completion_seconds: 90,
+      }),
+    };
+
+    const controller = new ResearchController(
+      researchService as unknown as ResearchService,
+      {} as S3Service,
+      {} as PrismaService,
+    );
+
+    const httpCodeMetadata = Reflect.getMetadata(
+      HTTP_CODE_METADATA,
+      ResearchController.prototype.retryPdfGeneration,
+    );
+    expect(httpCodeMetadata).toBe(HttpStatus.ACCEPTED);
+
+    const result = await controller.retryPdfGeneration('user-1', 'project-1', {
+      version_number: 2,
+    });
+
+    expect(researchService.retryPdfGeneration).toHaveBeenCalledWith('project-1', 'user-1', {
+      version_number: 2,
+    });
+    expect(result).toMatchObject({
+      report_version_id: 'version-1',
+      status: 'queued',
+    });
+  });
+});

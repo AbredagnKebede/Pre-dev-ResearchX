@@ -6,6 +6,7 @@
     "dev": "ts-node -r tsconfig-paths/register src/index.ts",
     "build": "tsc",
     "start": "node dist/index.js",
+    "postinstall": "puppeteer browsers install chrome",
     "lint": "eslint \"src/**/*.ts\" --fix",
     "typecheck": "tsc --noEmit"
   },
