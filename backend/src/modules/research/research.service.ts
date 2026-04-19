@@ -23,6 +23,13 @@ import { RetryRateLimiter } from './services/retry-rate-limiter.service';
 import { BACKEND_FLAGS } from '../../common/feature-flags';
 import { PrismaClientKnownRequestError } from '@prisma/client/runtime/library';
 import { v4 as uuidv4 } from 'uuid';
+import { SafetyService } from '../ai/safety/safety.service';
+import { getMaxTaskAttempts } from '../../common/retry/task-attempts.config';
+import { QUEUE_NAMES } from '../../common/queues/queue-names';
+import {
+  buildQueueOutboxPayload,
+  createQueueOutboxEvent,
+} from '../../common/outbox/outbox-events';
 
 const PDF_JOB_ATTEMPTS = parseInt(process.env.PDF_JOB_ATTEMPTS || '3', 10);
 const PDF_JOB_BACKOFF_DELAY_MS = parseInt(process.env.PDF_JOB_BACKOFF_DELAY_MS || '10000', 10);
@@ -33,10 +40,8 @@ const TASK_JOB_BACKOFF_DELAY_MS = parseInt(
   10,
 );
 
-// Step 12 — hard cap on per-section retries to prevent poison-task loops.
-// Mirrors workers/shared MAX_TASK_ATTEMPTS but kept independent because the
-// API never imports from the workers package.
-const MAX_TASK_ATTEMPTS = parseInt(process.env.MAX_TASK_ATTEMPTS || '5', 10);
+// Shared with workers/shared so API retry guards and worker CAS claims cannot drift.
+const MAX_TASK_ATTEMPTS = getMaxTaskAttempts();
 
 @Injectable()
 export class ResearchService {
@@ -51,48 +56,69 @@ export class ResearchService {
     private vectorCleanupService: VectorCleanupService,
     private s3Service: S3Service,
     private retryRateLimiter: RetryRateLimiter,
-  ) {}
+    private safetyService: SafetyService,
+  ) {
+    void this.researchQueue;
+  }
 
   /**
    * Submit a new research project
    */
   async submitResearch(userId: string, dto: SubmitResearchDto) {
     const correlationId = uuidv4();
+    const safetyDecision = this.safetyService.checkResearchInput(dto);
+    if (safetyDecision.action === 'block') {
+      throw new BadRequestException({
+        code: 'RESEARCH_INPUT_SAFETY_BLOCKED',
+        message: safetyDecision.userMessage,
+        safety_metadata: safetyDecision.metadata,
+      });
+    }
+    const safeDto = safetyDecision.sanitized;
 
-    // Create research project record
-    const researchProject = await this.prisma.researchProject.create({
-      data: {
-        ownerId: userId,
-        title: dto.title,
-        description: dto.description,
-        industry: dto.industry,
-        targetLocations: dto.target_locations || [],
-        implementationIntent: dto.implementation_intent,
-        budgetRange: dto.budget_range,
-        timelineGoal: dto.timeline_goal,
-        constraints: dto.constraints || [],
-        status: 'submitted',
-      },
+    const submissionJobId = uuidv4();
+    const researchProject = await this.prisma.$transaction(async (tx) => {
+      const project = await tx.researchProject.create({
+        data: {
+          ownerId: userId,
+          title: safeDto.title,
+          description: safeDto.description,
+          industry: safeDto.industry,
+          targetLocations: safeDto.target_locations || [],
+          implementationIntent: safeDto.implementation_intent,
+          budgetRange: safeDto.budget_range,
+          timelineGoal: safeDto.timeline_goal,
+          constraints: safeDto.constraints || [],
+          status: 'submitted',
+          safetyMetadata: safetyDecision.metadata,
+        },
+      });
+
+      await createQueueOutboxEvent(tx as any, {
+        idempotencyKey: `submission-${project.id}`,
+        aggregateType: 'research_project',
+        aggregateId: project.id,
+        metadata: { correlation_id: correlationId },
+        payload: buildQueueOutboxPayload(
+          QUEUE_NAMES.RESEARCH_SUBMISSIONS,
+          'process-submission',
+          {
+            job_id: submissionJobId,
+            correlation_id: correlationId,
+            research_project_id: project.id,
+          },
+          {
+            jobId: `submission-${project.id}`,
+          },
+        ),
+      });
+
+      return project;
     });
 
-    // Enqueue job to research-submissions queue
-    await this.researchQueue.submissionsQueue.add(
-      'process-submission',
-      {
-        job_id: uuidv4(),
-        correlation_id: correlationId,
-        research_project_id: researchProject.id,
-      },
-      {
-        jobId: `submission-${researchProject.id}`,
-      },
-    );
-
-    // Step 18 — populate the research_workflow shadow row in parallel with
-    // the submission enqueue. Errors here must not fail the submission; we
-    // log and continue so the existing pipeline is never blocked by the new
-    // shadow table. The workflow row is read-only for reconcilers during the
-    // shadow phase (Steps 18-19); callers only act on it after Step 20 cutover.
+    // Step 12 — populate workflow shadow state in parallel with submission.
+    // Errors here must not fail the existing project/outbox path; cutover is
+    // owned by workers after the shadow ledger proves stable.
     if (BACKEND_FLAGS.WORKFLOW_SHADOW) {
       this.prisma.researchWorkflow
         .upsert({
@@ -108,10 +134,39 @@ export class ResearchService {
             phase: 'submitted',
             correlationId,
           },
+          select: { id: true },
         })
+        .then((workflow) =>
+          this.prisma.workflowStep.upsert({
+            where: {
+              workflowId_stepType_stepKey: {
+                workflowId: workflow.id,
+                stepType: 'submission',
+                stepKey: researchProject.id,
+              },
+            },
+            create: {
+              workflowId: workflow.id,
+              stepType: 'submission',
+              stepKey: researchProject.id,
+              status: 'pending',
+              maxAttempts: 2,
+              currentJobId: `submission-${researchProject.id}`,
+              metadata: {
+                outbox_idempotency_key: `submission-${researchProject.id}`,
+              },
+            },
+            update: {
+              currentJobId: `submission-${researchProject.id}`,
+              metadata: {
+                outbox_idempotency_key: `submission-${researchProject.id}`,
+              },
+            },
+          }),
+        )
         .catch((err) =>
           this.logger.warn(
-            `[Step 18] Failed to create research_workflow shadow row: ${err instanceof Error ? err.message : String(err)}`,
+            `[Step 12] Failed to create workflow shadow state: ${err instanceof Error ? err.message : String(err)}`,
           ),
         );
     }
@@ -236,6 +291,20 @@ export class ResearchService {
       throw new NotFoundException('Research project not found');
     }
 
+    const refinementSafety = this.safetyService.checkResearchInput({
+      title: 'Research refinement request',
+      description: dto.instructions,
+      constraints: dto.sections,
+    });
+    if (refinementSafety.action === 'block') {
+      throw new BadRequestException({
+        code: 'RESEARCH_REFINEMENT_SAFETY_BLOCKED',
+        message: refinementSafety.userMessage,
+        safety_metadata: refinementSafety.metadata,
+      });
+    }
+    const safeInstructions = refinementSafety.sanitized.description;
+
     // 2. Identify affected tasks (before transaction to fail fast if invalid)
     const affectedTasks = await this.refinementService.identifyAffectedTasks(dto.sections, researchId);
 
@@ -243,7 +312,9 @@ export class ResearchService {
       throw new NotFoundException('No tasks found for the specified sections');
     }
 
-    // 3. Use transaction to atomically calculate and create new version
+    const jobId = uuidv4();
+
+    // 3. Use transaction to atomically calculate, create new version, and persist queue intent.
     // This prevents race conditions when multiple refine requests come in simultaneously
     let result;
     try {
@@ -300,7 +371,7 @@ export class ResearchService {
             parentReportVersionId: baseVersion.id,
             status: 'generating',
             createdBy: userId,
-            notes: dto.instructions,
+            notes: safeInstructions,
           },
         });
 
@@ -310,7 +381,37 @@ export class ResearchService {
           data: {
             status: 'refining',
             version: newVersionNumber,
+            safetyMetadata: refinementSafety.metadata,
           },
+        });
+
+        await createQueueOutboxEvent(tx as any, {
+          idempotencyKey: `refinement-${researchId}-v${newVersionNumber}`,
+          aggregateType: 'report_version',
+          aggregateId: newReportVersion.id,
+          metadata: { correlation_id: jobId },
+          payload: buildQueueOutboxPayload(
+            QUEUE_NAMES.RESEARCH_REFINEMENTS,
+            'process-refinement',
+            {
+              job_id: jobId,
+              correlation_id: jobId,
+              research_project_id: researchId,
+              report_version_id: newReportVersion.id,
+              base_report_version_id: baseVersion.id,
+              sections: dto.sections,
+              instructions: safeInstructions,
+              affected_tasks: affectedTasks.map((t) => ({
+                task_id: t.taskId,
+                task_name: t.taskName,
+                assigned_agent: t.assignedAgent,
+                original_task_id: t.originalTaskId,
+              })),
+            },
+            {
+              jobId: `refinement-${researchId}-v${newVersionNumber}`,
+            },
+          ),
         });
 
         return {
@@ -355,30 +456,6 @@ export class ResearchService {
         }`,
       );
     }
-
-    // 5. Enqueue refinement job (outside transaction to avoid long-running operations)
-    const jobId = uuidv4();
-    await this.researchQueue.refinementsQueue.add(
-      'process-refinement',
-      {
-        job_id: jobId,
-        correlation_id: jobId,
-        research_project_id: researchId,
-        report_version_id: result.newReportVersion.id,
-        base_report_version_id: result.baseVersion.id,
-        sections: dto.sections,
-        instructions: dto.instructions,
-        affected_tasks: affectedTasks.map((t) => ({
-          task_id: t.taskId,
-          task_name: t.taskName,
-          assigned_agent: t.assignedAgent,
-          original_task_id: t.originalTaskId,
-        })),
-      },
-      {
-        jobId: `refinement-${researchId}-v${result.newVersionNumber}`,
-      },
-    );
 
     // 6. Return response
     return {
@@ -892,41 +969,51 @@ export class ResearchService {
       );
     }
 
-    await this.prisma.reportVersion.update({
-      where: { id: targetVersion.id },
-      data: { status: 'generating' },
-    });
-
-    if (project.status === 'failed') {
-      await this.prisma.researchProject.update({
-        where: { id: researchProjectId },
-        data: {
-          status: 'processing',
-          completedAt: null,
-        },
-      });
-    }
-
     const retryJobId = `pdf-retry-${researchProjectId}-v${targetVersion.versionNumber}-${Date.now()}`;
-    await this.researchQueue.pdfQueue.add(
-      'generate-pdf',
-      {
-        job_id: uuidv4(),
-        research_project_id: researchProjectId,
-        report_version_id: targetVersion.id,
-        markdown_content: targetVersion.markdownContent,
-      },
-      {
-        jobId: retryJobId,
-        attempts: PDF_JOB_ATTEMPTS,
-        backoff: {
-          type: 'exponential',
-          delay: PDF_JOB_BACKOFF_DELAY_MS,
-        },
-        removeOnComplete: { count: 1000 },
-        removeOnFail: { count: 1000 },
-      },
-    );
+    const retryCorrelationId = uuidv4();
+    await this.prisma.$transaction(async (tx) => {
+      await tx.reportVersion.update({
+        where: { id: targetVersion.id },
+        data: { status: 'generating' },
+      });
+
+      if (project.status === 'failed') {
+        await tx.researchProject.update({
+          where: { id: researchProjectId },
+          data: {
+            status: 'processing',
+            completedAt: null,
+          },
+        });
+      }
+
+      await createQueueOutboxEvent(tx as any, {
+        idempotencyKey: retryJobId,
+        aggregateType: 'report_version',
+        aggregateId: targetVersion.id,
+        metadata: { correlation_id: retryCorrelationId, retry_origin: 'pdf_retry_endpoint' },
+        payload: buildQueueOutboxPayload(
+          QUEUE_NAMES.PDF_GENERATION,
+          'generate-pdf',
+          {
+            job_id: retryCorrelationId,
+            correlation_id: retryCorrelationId,
+            research_project_id: researchProjectId,
+            report_version_id: targetVersion.id,
+          },
+          {
+            jobId: retryJobId,
+            attempts: PDF_JOB_ATTEMPTS,
+            backoff: {
+              type: 'exponential',
+              delay: PDF_JOB_BACKOFF_DELAY_MS,
+            },
+            removeOnComplete: { count: 1000 },
+            removeOnFail: { count: 1000 },
+          },
+        ),
+      });
+    });
 
     this.logger.log(
       `Queued PDF retry for project ${researchProjectId}, report version ${targetVersion.id}, job ${retryJobId}`,
@@ -1231,48 +1318,58 @@ export class ResearchService {
     // CAS reset: failed → pending, only if version unchanged. If a worker
     // has reclaimed the task between our SELECT and UPDATE, this no-ops
     // safely and we surface a 409.
-    const reset = await this.prisma.researchTask.updateMany({
-      where: {
-        id: task.id,
-        status: 'failed',
-        version: task.version,
-      },
-      data: {
-        status: 'pending',
-        errorMessage: null,
-        currentJobId: null,
-        version: { increment: 1 },
-      },
-    });
-
-    if (reset.count === 0) {
-      throw new ConflictException(
-        'Task state changed concurrently — refresh and try again.',
-      );
-    }
-
     const jobId = `task-${task.id}-retry-${task.attemptsMade}-${Date.now()}`;
-    await this.researchQueue.tasksQueue.add(
-      'process-task',
-      {
-        job_id: jobId,
-        correlation_id: uuidv4(),
-        research_project_id: researchProjectId,
-        task_row_id: task.id,
-        task_id: task.taskId,
-        task_name: task.taskName,
-        assigned_agent: task.assignedAgent,
-        refinement_version_id: task.refinementVersionId,
-        retry_origin: 'per_section_endpoint',
-      },
-      {
-        jobId,
-        attempts: TASK_JOB_ATTEMPTS,
-        backoff: { type: 'exponential', delay: TASK_JOB_BACKOFF_DELAY_MS },
-        removeOnComplete: { count: 50 },
-        removeOnFail: { count: 200 },
-      },
-    );
+    const correlationId = uuidv4();
+    await this.prisma.$transaction(async (tx) => {
+      const reset = await tx.researchTask.updateMany({
+        where: {
+          id: task.id,
+          status: 'failed',
+          version: task.version,
+        },
+        data: {
+          status: 'pending',
+          errorMessage: null,
+          currentJobId: null,
+          version: { increment: 1 },
+        },
+      });
+
+      if (reset.count === 0) {
+        throw new ConflictException(
+          'Task state changed concurrently — refresh and try again.',
+        );
+      }
+
+      await createQueueOutboxEvent(tx as any, {
+        idempotencyKey: jobId,
+        aggregateType: 'research_task',
+        aggregateId: task.id,
+        metadata: { correlation_id: correlationId, retry_origin: 'per_section_endpoint' },
+        payload: buildQueueOutboxPayload(
+          QUEUE_NAMES.RESEARCH_TASKS,
+          'process-task',
+          {
+            job_id: jobId,
+            correlation_id: correlationId,
+            research_project_id: researchProjectId,
+            task_row_id: task.id,
+            task_id: task.taskId,
+            task_name: task.taskName,
+            assigned_agent: task.assignedAgent,
+            refinement_version_id: task.refinementVersionId,
+            retry_origin: 'per_section_endpoint',
+          },
+          {
+            jobId,
+            attempts: TASK_JOB_ATTEMPTS,
+            backoff: { type: 'exponential', delay: TASK_JOB_BACKOFF_DELAY_MS },
+            removeOnComplete: { count: 50 },
+            removeOnFail: { count: 200 },
+          },
+        ),
+      });
+    });
 
     this.logger.log(
       `Per-section retry queued: project=${researchProjectId} task=${task.id} attempt=${task.attemptsMade + 1} job=${jobId}`,
