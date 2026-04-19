@@ -9,7 +9,7 @@ if (typeof globalThis.fetch === 'undefined') {
 
 import { config } from 'dotenv';
 import { resolve } from 'path';
-import { Worker } from 'bullmq';
+import { Queue, Worker } from 'bullmq';
 import { ConfigService } from '@nestjs/config';
 import { PineconeService } from '../../../backend/src/common/pinecone/pinecone.service';
 
@@ -21,10 +21,16 @@ if (!process.env.DATABASE_URL) {
 }
 
 import { createConnection } from '@workers/shared/redis';
+import { FLAGS } from '@workers/shared/feature-flags';
+import {
+  DEAD_LETTER_QUEUE_NAME,
+  maybeSendToDeadLetter,
+} from '@workers/shared/dead-letter';
 import { QUEUE_NAMES } from '../../../backend/src/common/queues/queue-names';
 import { processEmbeddings } from './processors/embeddings.processor';
 
 const connection = createConnection();
+const deadLetterQueue = new Queue(DEAD_LETTER_QUEUE_NAME, { connection });
 
 async function main() {
   const configService = new ConfigService();
@@ -50,6 +56,13 @@ async function main() {
   });
 
   worker.on('failed', (job, err) => {
+    void maybeSendToDeadLetter({
+      enabled: FLAGS.DEAD_LETTER,
+      dlq: deadLetterQueue,
+      job,
+      error: err,
+      queueName: QUEUE_NAMES.EMBEDDINGS_GENERATE,
+    });
     console.error(`[Embeddings Worker] Job ${job?.id} failed:`, err);
   });
 
@@ -58,6 +71,17 @@ async function main() {
   });
 
   console.log(`Embeddings worker started (${QUEUE_NAMES.EMBEDDINGS_GENERATE})`);
+
+  async function shutdown(signal: string): Promise<void> {
+    console.log(`[Embeddings Worker] Graceful shutdown started (${signal})`);
+    await worker.close();
+    await deadLetterQueue.close();
+    await connection.quit();
+    process.exit(0);
+  }
+
+  process.on('SIGTERM', () => void shutdown('SIGTERM'));
+  process.on('SIGINT', () => void shutdown('SIGINT'));
 }
 
 main();
