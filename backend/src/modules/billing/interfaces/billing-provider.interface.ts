@@ -3,8 +3,11 @@ export interface SubscriptionResult {
   customerId: string;
   tier: string;
   status: string;
-  currentPeriodStart: Date;
-  currentPeriodEnd: Date;
+  currentPeriodStart: Date | null;
+  currentPeriodEnd: Date | null;
+  requiresConfirmation?: boolean;
+  checkoutUrl?: string;
+  checkoutSessionId?: string;
 }
 
 export interface CancelResult {
