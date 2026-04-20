@@ -16,19 +16,22 @@ import { RolesGuard } from '../../auth/guards/roles.guard';
 import { Roles } from '../../auth/decorators/roles.decorator';
 import { CurrentUser } from '../../auth/decorators/current-user.decorator';
 import { MonitoringService } from '../services/monitoring.service';
+import { TierEnforcementGuard } from '../../billing/guards/tier-enforcement.guard';
+import { RequireFeature } from '../../billing/decorators/require-feature.decorator';
 import {
   MonitoringConfigDto,
   PaginatedAlertsDto,
 } from '../dto/monitoring.dto';
 
-@Controller('api/v1/research/:id/monitoring')
+@Controller('research/:id/monitoring')
 @UseGuards(JwtAuthGuard)
 export class MonitoringController {
   constructor(private readonly monitoringService: MonitoringService) {}
 
   @Post('enable')
-  @UseGuards(RolesGuard)
+  @UseGuards(RolesGuard, TierEnforcementGuard)
   @Roles('premium', 'enterprise')
+  @RequireFeature('monitoring')
   async enableMonitoring(
     @Param('id') researchProjectId: string,
     @CurrentUser('id') userId: string,
@@ -38,6 +41,8 @@ export class MonitoringController {
   }
 
   @Put('preferences')
+  @UseGuards(TierEnforcementGuard)
+  @RequireFeature('monitoring')
   async updatePreferences(
     @Param('id') researchProjectId: string,
     @CurrentUser('id') userId: string,
@@ -47,6 +52,8 @@ export class MonitoringController {
   }
 
   @Delete('disable')
+  @UseGuards(TierEnforcementGuard)
+  @RequireFeature('monitoring')
   @HttpCode(HttpStatus.OK)
   async disableMonitoring(
     @Param('id') researchProjectId: string,
@@ -57,6 +64,8 @@ export class MonitoringController {
   }
 
   @Get('alerts')
+  @UseGuards(TierEnforcementGuard)
+  @RequireFeature('monitoring')
   async getAlerts(
     @Param('id') researchProjectId: string,
     @CurrentUser('id') userId: string,
@@ -78,6 +87,8 @@ export class MonitoringController {
   }
 
   @Put('alerts/:alertId/read')
+  @UseGuards(TierEnforcementGuard)
+  @RequireFeature('monitoring')
   @HttpCode(HttpStatus.OK)
   async markAlertAsRead(
     @Param('id') researchProjectId: string,

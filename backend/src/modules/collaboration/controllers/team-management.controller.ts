@@ -15,6 +15,8 @@ import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../../auth/decorators/current-user.decorator';
 import { TeamInviteService } from '../services/team-invite.service';
 import { TeamMemberService } from '../services/team-member.service';
+import { TierEnforcementGuard } from '../../billing/guards/tier-enforcement.guard';
+import { RequireFeature } from '../../billing/decorators/require-feature.decorator';
 import { CreateInviteDto } from '../dto/team-management/create-invite.dto';
 import { AcceptInviteDto } from '../dto/team-management/accept-invite.dto';
 import { UpdateMemberRoleDto } from '../dto/team-management/update-member-role.dto';
@@ -24,6 +26,8 @@ import { PaginatedMembersResponseDto } from '../dto/team-management/paginated-me
 @ApiTags('Team Management')
 @Controller('research')
 @UseGuards(JwtAuthGuard)
+@UseGuards(TierEnforcementGuard)
+@RequireFeature('collaboration')
 @ApiBearerAuth()
 export class TeamManagementController {
   constructor(

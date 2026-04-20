@@ -25,6 +25,10 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { S3Service } from '../../common/s3/s3.service';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { TierEnforcementGuard } from '../billing/guards/tier-enforcement.guard';
+import { UsageLimitGuard } from '../billing/guards/usage-limit.guard';
+import { RequireTier } from '../billing/decorators/require-tier.decorator';
+import { CheckResearchLimit } from '../billing/decorators/check-research-limit.decorator';
 
 @ApiTags('Research')
 @Controller('research')
@@ -38,6 +42,9 @@ export class ResearchController {
   ) {}
 
   @Post('submit')
+  @UseGuards(TierEnforcementGuard, UsageLimitGuard)
+  @RequireTier('basic', 'premium', 'enterprise')
+  @CheckResearchLimit()
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({ summary: 'Submit a new research project' })
   @ApiResponse({

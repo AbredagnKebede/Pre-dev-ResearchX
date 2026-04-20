@@ -12,10 +12,14 @@ import { CurrentUser } from '../../auth/decorators/current-user.decorator';
 import { PrismaService } from '../../../common/prisma/prisma.service';
 import { RbacService } from '../services/rbac.service';
 import { PaginatedActivityResponseDto } from '../dto/activity/paginated-activity-response.dto';
+import { TierEnforcementGuard } from '../../billing/guards/tier-enforcement.guard';
+import { RequireFeature } from '../../billing/decorators/require-feature.decorator';
 
 @ApiTags('Activity')
 @Controller('research')
 @UseGuards(JwtAuthGuard)
+@UseGuards(TierEnforcementGuard)
+@RequireFeature('collaboration')
 @ApiBearerAuth()
 export class ActivityController {
   constructor(

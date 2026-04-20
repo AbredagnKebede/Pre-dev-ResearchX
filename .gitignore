@@ -55,6 +55,7 @@ Thumbs.db
 # Builder prompts
 docs/Component_Builder_Prompts/*.md
 docs/explanation_only/
+docs/big_bang
 
 #test files
 storage/

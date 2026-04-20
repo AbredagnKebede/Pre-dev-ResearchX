@@ -14,6 +14,8 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../../auth/decorators/current-user.decorator';
 import { ChatService } from '../services/chat.service';
+import { UsageLimitGuard } from '../../billing/guards/usage-limit.guard';
+import { CheckChatLimit } from '../../billing/decorators/check-chat-limit.decorator';
 import {
   SendChatMessageDto,
   ChatResponseDto,
@@ -28,6 +30,8 @@ export class ChatController {
   constructor(private readonly chatService: ChatService) {}
 
   @Post()
+  @UseGuards(UsageLimitGuard)
+  @CheckChatLimit()
   @HttpCode(HttpStatus.OK)
   async sendMessage(
     @Param('id') researchProjectId: string,

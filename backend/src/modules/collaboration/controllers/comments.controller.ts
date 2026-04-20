@@ -14,6 +14,8 @@ import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiParam, ApiQuery }
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../../auth/decorators/current-user.decorator';
 import { CommentService } from '../services/comment.service';
+import { TierEnforcementGuard } from '../../billing/guards/tier-enforcement.guard';
+import { RequireFeature } from '../../billing/decorators/require-feature.decorator';
 import { CreateCommentDto } from '../dto/comments/create-comment.dto';
 import { UpdateCommentDto } from '../dto/comments/update-comment.dto';
 import { CommentResponseDto } from '../dto/comments/comment-response.dto';
@@ -22,6 +24,8 @@ import { PaginatedCommentsResponseDto } from '../dto/comments/paginated-comments
 @ApiTags('Comments')
 @Controller('research')
 @UseGuards(JwtAuthGuard)
+@UseGuards(TierEnforcementGuard)
+@RequireFeature('collaboration')
 @ApiBearerAuth()
 export class CommentsController {
   constructor(private readonly commentService: CommentService) {}

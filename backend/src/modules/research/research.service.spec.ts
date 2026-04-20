@@ -226,6 +226,14 @@ describe('ResearchService - retryPdfGeneration', () => {
       orderBy: {
         versionNumber: 'desc',
       },
+      select: {
+        id: true,
+        researchProjectId: true,
+        versionNumber: true,
+        status: true,
+        mrpPdfAttachmentId: true,
+        markdownContent: true,
+      },
     });
   });
 

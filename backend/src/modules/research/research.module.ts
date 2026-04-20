@@ -7,9 +7,10 @@ import { PrismaModule } from '../../common/prisma/prisma.module';
 import { QueuesModule } from '../../common/queues/queues.module';
 import { S3Module } from '../../common/s3/s3.module';
 import { PineconeModule } from '../../common/pinecone/pinecone.module';
+import { BillingModule } from '../billing/billing.module';
 
 @Module({
-  imports: [PrismaModule, QueuesModule, S3Module, PineconeModule],
+  imports: [PrismaModule, QueuesModule, S3Module, PineconeModule, BillingModule],
   controllers: [ResearchController],
   providers: [ResearchService, RefinementService, VectorCleanupService],
   exports: [ResearchService],
