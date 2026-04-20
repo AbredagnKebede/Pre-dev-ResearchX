@@ -30,8 +30,8 @@ export class RolesGuard implements CanActivate {
       return false;
     }
 
-    // Get user tier from JWT payload or user object
-    const userTier = user.tier || 'free';
+    // Resolve tier from either JWT payload or hydrated user with subscription relation.
+    const userTier = this.resolveUserTier(user);
     const userLevel = tierHierarchy[userTier] || 0;
 
     // User can access if their tier level is >= any required role level
@@ -40,6 +40,26 @@ export class RolesGuard implements CanActivate {
       const roleLevel = tierHierarchy[role] || 0;
       return userLevel >= roleLevel;
     });
+  }
+
+  private resolveUserTier(user: unknown): string {
+    if (!user || typeof user !== 'object') {
+      return 'free';
+    }
+
+    const directTier = (user as { tier?: unknown }).tier;
+    if (typeof directTier === 'string') {
+      return directTier;
+    }
+
+    const subscriptionTier = (
+      user as { subscriptions?: Array<{ tier?: unknown }> }
+    ).subscriptions?.[0]?.tier;
+    if (typeof subscriptionTier === 'string') {
+      return subscriptionTier;
+    }
+
+    return 'free';
   }
 }
 

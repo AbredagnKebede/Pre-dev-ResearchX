@@ -194,7 +194,7 @@ export class AuthService {
     // Generate tokens
     const refreshToken = this.generateRefreshToken();
     const refreshTokenHash = this.hashRefreshToken(refreshToken);
-    const familyId = randomBytes(16).toString('hex');
+    const familyId = uuidv4();
 
     // Create refresh token record
     const refreshTokenRecord = await this.prisma.refreshToken.create({
@@ -612,7 +612,7 @@ export class AuthService {
   ) {
     const refreshToken = this.generateRefreshToken();
     const refreshTokenHash = this.hashRefreshToken(refreshToken);
-    const familyId = randomBytes(16).toString('hex');
+    const familyId = uuidv4();
 
     const refreshTokenRecord = await this.prisma.refreshToken.create({
       data: {
@@ -728,7 +728,7 @@ export class AuthService {
     const tokenHash = createHash('sha256').update(token).digest('hex');
 
     // Find token record in database
-    const tokenRecord = await this.prisma.passwordResetToken.findUnique({
+    const tokenRecord = await this.prisma.passwordResetToken.findFirst({
       where: { tokenHash },
       include: {
         user: true,
