@@ -56,6 +56,26 @@ jest.mock('../../../shared/src/schemas/job-payload.schemas', () => ({
   },
 }));
 
+const stateMachineMocks = {
+  claimWorkflowStep: jest.fn().mockResolvedValue({ claimed: true, stepId: 'step-1', attemptsMade: 1 }),
+  transitionWorkflowStep: jest.fn().mockResolvedValue({ transitioned: true }),
+  heartbeatWorkflowStep: jest.fn().mockResolvedValue({ updated: true }),
+  WORKFLOW_STEP_TYPES: {
+    EMBEDDINGS: 'embeddings',
+  },
+};
+
+jest.mock('@workers/shared/state-machine', () => stateMachineMocks);
+
+const mockWorkflowFlags = {
+  WORKFLOW_SHADOW: true,
+  WORKFLOW_CUTOVER: false,
+};
+
+jest.mock('@workers/shared/feature-flags', () => ({
+  FLAGS: mockWorkflowFlags,
+}));
+
 import { processEmbeddings } from './embeddings.processor';
 
 // ── Helpers ──────────────────────────────────────────────────────────────
@@ -94,6 +114,15 @@ describe('processEmbeddings', () => {
     txMocks.mrpChunk.createMany.mockResolvedValue({ count: 0 });
     jest.spyOn(console, 'warn').mockImplementation(() => {});
     jest.spyOn(console, 'log').mockImplementation(() => {});
+    stateMachineMocks.claimWorkflowStep.mockResolvedValue({
+      claimed: true,
+      stepId: 'step-1',
+      attemptsMade: 1,
+    });
+    stateMachineMocks.transitionWorkflowStep.mockResolvedValue({ transitioned: true });
+    stateMachineMocks.heartbeatWorkflowStep.mockResolvedValue({ updated: true });
+    mockWorkflowFlags.WORKFLOW_SHADOW = true;
+    mockWorkflowFlags.WORKFLOW_CUTOVER = false;
   });
 
   afterEach(() => {
@@ -277,6 +306,54 @@ describe('processEmbeddings', () => {
           reportVersionId: { not: VERSION_ID },
         },
       });
+    });
+  });
+
+  describe('Workflow-step shadow mode', () => {
+    beforeEach(() => {
+      prismaMocks.reportVersion.findUnique.mockResolvedValue({
+        id: VERSION_ID,
+        researchProjectId: PROJECT_ID,
+        markdownContent: MARKDOWN_TWO_SECTIONS,
+      });
+    });
+
+    it('continues when workflow claim shadow write fails', async () => {
+      stateMachineMocks.claimWorkflowStep.mockRejectedValueOnce(new Error('workflow unavailable'));
+
+      const result = await processEmbeddings(makeJob(), {
+        pineconeService: pineconeServiceMock as any,
+      });
+
+      expect(result.chunksCreated).toBe(2);
+      expect(pineconeServiceMock.upsertVectors).toHaveBeenCalled();
+    });
+
+    it('continues when workflow completion shadow write fails', async () => {
+      stateMachineMocks.transitionWorkflowStep.mockRejectedValueOnce(new Error('workflow transition down'));
+
+      const result = await processEmbeddings(makeJob(), {
+        pineconeService: pineconeServiceMock as any,
+      });
+
+      expect(result.vectorsStored).toBe(2);
+      expect(txMocks.mrpChunk.createMany).toHaveBeenCalled();
+    });
+
+    it('skips embeddings in cutover mode when workflow step is not claimable', async () => {
+      mockWorkflowFlags.WORKFLOW_CUTOVER = true;
+      stateMachineMocks.claimWorkflowStep.mockResolvedValueOnce({
+        claimed: false,
+        reason: 'terminal_status',
+        status: 'completed',
+      });
+
+      const result = await processEmbeddings(makeJob(), {
+        pineconeService: pineconeServiceMock as any,
+      });
+
+      expect(result.status).toBe('workflow_step_not_claimed');
+      expect(pineconeServiceMock.upsertVectors).not.toHaveBeenCalled();
     });
   });
 

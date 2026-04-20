@@ -25,11 +25,19 @@ import { ConfigService } from '@nestjs/config';
 import { PineconeService } from '../../../../backend/src/common/pinecone/pinecone.service';
 import { GeminiProvider } from '../../../../backend/src/modules/ai/llm/providers/gemini.provider';
 import { EmbeddingsJobPayloadSchema } from '../../../shared/src/schemas/job-payload.schemas';
+import {
+  claimWorkflowStep,
+  transitionWorkflowStep,
+  WORKFLOW_STEP_TYPES,
+} from '@workers/shared/state-machine';
+import { FLAGS } from '@workers/shared/feature-flags';
+import { runWithWorkflowStepHeartbeat } from '@workers/shared/workflow-step-heartbeat';
 
 // Reference-only payload — content is fetched from DB, not passed via Redis
 type EmbeddingsJobData = {
   researchProjectId: string;
   reportVersionId: string;
+  correlationId?: string;
 };
 
 export type EmbeddingsProcessorDeps = {
@@ -40,6 +48,79 @@ const prisma = new PrismaClient();
 const configService = new ConfigService();
 const defaultPineconeService = new PineconeService(configService);
 const geminiProvider = new GeminiProvider(configService);
+
+function workflowStepsEnabled(): boolean {
+  return FLAGS.WORKFLOW_SHADOW || FLAGS.WORKFLOW_CUTOVER;
+}
+
+async function claimEmbeddingsStep(args: {
+  researchProjectId: string;
+  reportVersionId: string;
+  jobId: string;
+  correlationId?: string;
+  maxAttempts: number;
+}): Promise<boolean> {
+  if (!workflowStepsEnabled()) return true;
+
+  try {
+    const claim = await claimWorkflowStep(prisma as any, {
+      researchProjectId: args.researchProjectId,
+      stepType: WORKFLOW_STEP_TYPES.EMBEDDINGS,
+      stepKey: args.reportVersionId,
+      jobId: args.jobId,
+      maxAttempts: args.maxAttempts,
+      correlationId: args.correlationId,
+      phase: 'completed',
+    });
+    if (!claim.claimed && FLAGS.WORKFLOW_CUTOVER) {
+      console.warn(
+        `[Embeddings Processor] Skipping embeddings because workflow step is not claimable: ${claim.reason}`,
+      );
+      return false;
+    }
+  } catch (error) {
+    if (FLAGS.WORKFLOW_CUTOVER) throw error;
+    console.warn(
+      `[Embeddings Processor] Workflow embeddings step shadow claim failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+
+  return true;
+}
+
+async function transitionEmbeddingsStep(args: {
+  researchProjectId: string;
+  reportVersionId: string;
+  toStatus: 'completed' | 'failed' | 'pending';
+  outputChecksum?: string;
+  failureCode?: string;
+  failureMessage?: string;
+}): Promise<void> {
+  if (!workflowStepsEnabled()) return;
+
+  try {
+    await transitionWorkflowStep(
+      prisma as any,
+      args.researchProjectId,
+      WORKFLOW_STEP_TYPES.EMBEDDINGS,
+      args.reportVersionId,
+      'processing',
+      args.toStatus,
+      {
+        currentJobId: null,
+        outputChecksum: args.outputChecksum,
+        failureCode: args.failureCode,
+        failureMessage: args.failureMessage,
+        lastHeartbeatAt: new Date(),
+      },
+    );
+  } catch (error) {
+    if (FLAGS.WORKFLOW_CUTOVER) throw error;
+    console.warn(
+      `[Embeddings Processor] Workflow embeddings step shadow transition failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
 
 function approximateChunks(text: string, maxTokens: number, overlap: number): string[] {
   const trimmedText = text.trim();
@@ -111,56 +192,87 @@ export async function processEmbeddings(
   // Validate payload upfront — normalise legacy snake_case keys into camelCase
   const raw = job.data as Record<string, unknown>;
   const normalised = {
+    correlationId: (raw.correlationId || raw.correlation_id) as string | undefined,
     researchProjectId: (raw.researchProjectId || raw.research_project_id) as string,
     reportVersionId: (raw.reportVersionId || raw.report_version_id) as string,
   };
   const payload = EmbeddingsJobPayloadSchema.parse(normalised);
-  const { researchProjectId, reportVersionId } = payload;
+  const { correlationId, researchProjectId, reportVersionId } = payload;
 
-  // Load markdown content from DB (reference-only payload pattern)
-  const reportVersion = await prisma.reportVersion.findUnique({
-    where: { id: reportVersionId },
-    select: { id: true, researchProjectId: true, markdownContent: true },
+  const workflowClaimed = await claimEmbeddingsStep({
+    researchProjectId,
+    reportVersionId,
+    correlationId,
+    jobId: String(job.id ?? `embeddings-${researchProjectId}-v${reportVersionId}`),
+    maxAttempts: job.opts?.attempts ?? 3,
   });
-
-  if (!reportVersion || reportVersion.researchProjectId !== researchProjectId) {
-    throw new Error(
-      `ReportVersion ${reportVersionId} not found or does not belong to project ${researchProjectId}`,
-    );
+  if (!workflowClaimed) {
+    return { chunksCreated: 0, vectorsStored: 0, status: 'workflow_step_not_claimed' };
   }
 
-  if (!reportVersion.markdownContent) {
-    console.warn(
-      `[Embeddings Processor] No markdown content for version ${reportVersionId}`,
+  try {
+    // Load markdown content from DB (reference-only payload pattern)
+    const reportVersion = await prisma.reportVersion.findUnique({
+      where: { id: reportVersionId },
+      select: { id: true, researchProjectId: true, markdownContent: true },
+    });
+
+    if (!reportVersion || reportVersion.researchProjectId !== researchProjectId) {
+      throw new Error(
+        `ReportVersion ${reportVersionId} not found or does not belong to project ${researchProjectId}`,
+      );
+    }
+
+    if (!reportVersion.markdownContent) {
+      console.warn(
+        `[Embeddings Processor] No markdown content for version ${reportVersionId}`,
+      );
+      await transitionEmbeddingsStep({
+        researchProjectId,
+        reportVersionId,
+        toStatus: 'completed',
+        outputChecksum: '0'.repeat(64),
+      });
+      return { chunksCreated: 0, vectorsStored: 0 };
+    }
+
+    const sections = parseMarkdownSections(reportVersion.markdownContent);
+
+    if (sections.length === 0) {
+      console.warn(
+        `[Embeddings Processor] No sections parsed for project ${researchProjectId}, version ${reportVersionId}`,
+      );
+      await transitionEmbeddingsStep({
+        researchProjectId,
+        reportVersionId,
+        toStatus: 'completed',
+        outputChecksum: '0'.repeat(64),
+      });
+      return { chunksCreated: 0, vectorsStored: 0 };
+    }
+
+    const validSections = sections.filter(
+      (section) => section && section.content && section.content.trim().length > 0,
     );
-    return { chunksCreated: 0, vectorsStored: 0 };
-  }
 
-  const sections = parseMarkdownSections(reportVersion.markdownContent);
+    if (validSections.length === 0) {
+      console.warn(
+        `[Embeddings Processor] All sections have empty content for project ${researchProjectId}, version ${reportVersionId}`,
+      );
+      await transitionEmbeddingsStep({
+        researchProjectId,
+        reportVersionId,
+        toStatus: 'completed',
+        outputChecksum: '0'.repeat(64),
+      });
+      return { chunksCreated: 0, vectorsStored: 0 };
+    }
 
-  if (sections.length === 0) {
-    console.warn(
-      `[Embeddings Processor] No sections parsed for project ${researchProjectId}, version ${reportVersionId}`,
-    );
-    return { chunksCreated: 0, vectorsStored: 0 };
-  }
-
-  const validSections = sections.filter(
-    (section) => section && section.content && section.content.trim().length > 0,
-  );
-
-  if (validSections.length === 0) {
-    console.warn(
-      `[Embeddings Processor] All sections have empty content for project ${researchProjectId}, version ${reportVersionId}`,
-    );
-    return { chunksCreated: 0, vectorsStored: 0 };
-  }
-
-  if (validSections.length < sections.length) {
-    console.warn(
-      `[Embeddings Processor] Filtered out ${sections.length - validSections.length} empty sections for project ${researchProjectId}, version ${reportVersionId}`,
-    );
-  }
+    if (validSections.length < sections.length) {
+      console.warn(
+        `[Embeddings Processor] Filtered out ${sections.length - validSections.length} empty sections for project ${researchProjectId}, version ${reportVersionId}`,
+      );
+    }
 
   const existingChunks = await prisma.mrpChunk.findMany({
     where: { reportVersionId },
@@ -191,59 +303,73 @@ export async function processEmbeddings(
   const vectorPayloads: VectorPayload[] = [];
   let chunkOrdinal = 0;
 
-  for (let s = 0; s < validSections.length; s++) {
-    const section = validSections[s];
-    if (!section) continue;
-    const sectionChunks = approximateChunks(section.content, 1000, 50);
-    const sectionNameForDb = `${section.name}__${s}`;
+  await runWithWorkflowStepHeartbeat({
+    enabled: workflowStepsEnabled(),
+    prisma,
+    researchProjectId,
+    stepType: WORKFLOW_STEP_TYPES.EMBEDDINGS,
+    stepKey: reportVersionId,
+    jobId: String(job.id ?? `embeddings-${researchProjectId}-v${reportVersionId}`),
+    logger: {
+      warn: (message: string, meta?: Record<string, unknown>) => console.warn(message, meta),
+    },
+    operation: async () => {
+      for (let s = 0; s < validSections.length; s++) {
+        const section = validSections[s];
+        if (!section) continue;
+        const sectionChunks = approximateChunks(section.content, 1000, 50);
+        const sectionNameForDb = `${section.name}__${s}`;
 
-    for (let i = 0; i < sectionChunks.length; i++) {
-      const chunkContent = sectionChunks[i];
-      if (!chunkContent || chunkContent.trim().length === 0) continue;
+        for (let i = 0; i < sectionChunks.length; i++) {
+          const chunkContent = sectionChunks[i];
+          if (!chunkContent || chunkContent.trim().length === 0) continue;
 
-      const embedResponse = await geminiProvider.embed({ input: chunkContent });
-      const [embedding] = embedResponse.embeddings;
-      if (!embedding) continue;
+          const embedResponse = await geminiProvider.embed({ input: chunkContent });
+          const [embedding] = embedResponse.embeddings;
+          if (!embedding) continue;
 
-      const vectorId = `mrp:${researchProjectId}:v${reportVersionId}:chunk:${chunkOrdinal}`;
+          const vectorId = `mrp:${researchProjectId}:v${reportVersionId}:chunk:${chunkOrdinal}`;
 
-      chunkRecords.push({
-        researchProjectId,
-        reportVersionId,
-        sectionName: sectionNameForDb,
-        chunkIndex: i,
-        content: chunkContent,
-        pineconeVectorId: vectorId,
-      });
+          chunkRecords.push({
+            researchProjectId,
+            reportVersionId,
+            sectionName: sectionNameForDb,
+            chunkIndex: i,
+            content: chunkContent,
+            pineconeVectorId: vectorId,
+          });
 
-      vectorPayloads.push({
-        id: vectorId,
-        values: embedding,
-        metadata: {
-          research_project_id: researchProjectId,
-          report_version_id: reportVersionId,
-          section_name: sectionNameForDb,
-          chunk_index: i,
-        },
-      });
+          vectorPayloads.push({
+            id: vectorId,
+            values: embedding,
+            metadata: {
+              research_project_id: researchProjectId,
+              report_version_id: reportVersionId,
+              section_name: sectionNameForDb,
+              chunk_index: i,
+            },
+          });
 
-      chunkOrdinal += 1;
-      const progress = Math.round((chunkOrdinal / totalChunks) * 100);
-      await job.updateProgress(progress);
+          chunkOrdinal += 1;
+          const progress = Math.round((chunkOrdinal / totalChunks) * 100);
+          await job.updateProgress(progress);
+        }
+      }
+
+      // Phase 1: Upsert new vectors into Pinecone (idempotent, safe to retry)
+      if (vectorPayloads.length > 0) {
+        const batchSize = 100;
+        for (let i = 0; i < vectorPayloads.length; i += batchSize) {
+          const batch = vectorPayloads.slice(i, i + batchSize);
+          await pineconeService.upsertVectors(
+            batch.map((v) => ({ id: v.id, values: v.values, metadata: v.metadata })),
+          );
+        }
+      }
     }
-  }
+  });
 
   // ── Safe Swap: write new data first, delete old data after ──
-  // Phase 1: Upsert new vectors into Pinecone (idempotent, safe to retry)
-  if (vectorPayloads.length > 0) {
-    const batchSize = 100;
-    for (let i = 0; i < vectorPayloads.length; i += batchSize) {
-      const batch = vectorPayloads.slice(i, i + batchSize);
-      await pineconeService.upsertVectors(
-        batch.map((v) => ({ id: v.id, values: v.values, metadata: v.metadata })),
-      );
-    }
-  }
 
   // Phase 2: Write new DB chunks, then delete old ones in a single transaction.
   // If this crashes mid-way, the old chunks are still intact (queries still work)
@@ -288,9 +414,28 @@ export async function processEmbeddings(
     });
   }
 
-  return {
-    chunksCreated: chunkRecords.length,
-    vectorsStored: vectorPayloads.length,
-  };
+    const outputChecksum = `${chunkRecords.length}`.padStart(64, '0');
+    await transitionEmbeddingsStep({
+      researchProjectId,
+      reportVersionId,
+      toStatus: 'completed',
+      outputChecksum,
+    });
+
+    return {
+      chunksCreated: chunkRecords.length,
+      vectorsStored: vectorPayloads.length,
+    };
+  } catch (error) {
+    const finalAttempt = ((job.attemptsMade ?? 0) + 1) >= (job.opts?.attempts ?? 1);
+    await transitionEmbeddingsStep({
+      researchProjectId,
+      reportVersionId,
+      toStatus: finalAttempt ? 'failed' : 'pending',
+      failureCode: 'embeddings_failed',
+      failureMessage: error instanceof Error ? error.message : String(error),
+    });
+    throw error;
+  }
 }
 
