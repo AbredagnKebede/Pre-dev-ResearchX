@@ -1,6 +1,6 @@
 import { config } from 'dotenv';
 import { resolve } from 'path';
-import { Worker } from 'bullmq';
+import { Queue, Worker } from 'bullmq';
 
 // Load .env from root directory (two levels up from workers/pdf-worker/src)
 config({ path: resolve(__dirname, '../../.env') });
@@ -11,11 +11,17 @@ import {
 import { startWorkerHealthServer } from '@workers/shared/health-server';
 import { createLogger } from '@workers/shared/logger';
 import { metrics } from '@workers/shared/metrics';
+import { FLAGS } from '@workers/shared/feature-flags';
+import {
+  DEAD_LETTER_QUEUE_NAME,
+  maybeSendToDeadLetter,
+} from '@workers/shared/dead-letter';
 import { processPdfGeneration } from './processors/pdf-generation.processor';
 import { closePuppeteerBrowser } from './services/browser-pool';
 
 const connection = getWorkerRedisConnection();
 const logger = createLogger('pdf-worker');
+const deadLetterQueue = new Queue(DEAD_LETTER_QUEUE_NAME, { connection });
 
 const worker = new Worker(
   'pdf-generation',
@@ -48,6 +54,13 @@ worker.on('completed', (job) => {
 
 worker.on('failed', (job, err) => {
   metrics.increment('queue_job_failed_total', { queue_name: 'pdf-generation' });
+  void maybeSendToDeadLetter({
+    enabled: FLAGS.DEAD_LETTER,
+    dlq: deadLetterQueue,
+    job,
+    error: err,
+    queueName: 'pdf-generation',
+  });
   logger.error('PDF job failed', {
     jobId: String(job?.id ?? ''),
     attemptsMade: job?.attemptsMade ?? 0,
@@ -64,6 +77,7 @@ const healthServer = startWorkerHealthServer({
 async function shutdown(signal: string): Promise<void> {
   logger.info('Graceful shutdown started', { signal });
   await worker.close();
+  await deadLetterQueue.close();
   await closePuppeteerBrowser();
   await new Promise<void>((resolveServer) => healthServer.close(() => resolveServer()));
   await disconnectWorkerDependencies();
