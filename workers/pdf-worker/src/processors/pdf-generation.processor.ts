@@ -10,24 +10,118 @@ if (!process.env.DATABASE_URL) {
 }
 
 import { Job } from 'bullmq';
-import type { Page } from 'puppeteer';
 import { createHash } from 'crypto';
-import { Queue } from 'bullmq';
-import { getWorkerPrisma, getWorkerRedisConnection } from '@workers/shared/dependencies';
+import { getWorkerPrisma } from '@workers/shared/dependencies';
 import { createLogger } from '@workers/shared/logger';
 import { metrics } from '@workers/shared/metrics';
 import { uploadBufferToS3 } from '@workers/shared/s3';
 import { QUEUE_NAMES } from '../../../../backend/src/common/queues/queue-names';
 import { PdfJobPayloadSchema } from '../../../shared/src/schemas/job-payload.schemas';
-import { transitionProject, transitionReportVersion } from '@workers/shared/state-machine';
+import {
+  claimWorkflowStep,
+  ensureWorkflowStep,
+  transitionProject,
+  transitionReportVersion,
+  transitionWorkflowStep,
+  WORKFLOW_STEP_TYPES,
+} from '@workers/shared/state-machine';
+import { FLAGS } from '@workers/shared/feature-flags';
 import { getPuppeteerBrowser } from '../services/browser-pool';
+import {
+  buildQueueOutboxPayload,
+  createQueueOutboxEvent,
+} from '@backend/common/outbox/outbox-events';
+import { runWithWorkflowStepHeartbeat } from '@workers/shared/workflow-step-heartbeat';
 
 const prisma = getWorkerPrisma();
-const redisConnection = getWorkerRedisConnection();
 const logger = createLogger('pdf-processor');
-const embeddingsQueue = new Queue(QUEUE_NAMES.EMBEDDINGS_GENERATE, {
-  connection: redisConnection,
-});
+
+function workflowStepsEnabled(): boolean {
+  return FLAGS.WORKFLOW_SHADOW || FLAGS.WORKFLOW_CUTOVER;
+}
+
+async function claimPdfStep(args: {
+  researchProjectId: string;
+  reportVersionId: string;
+  jobId: string;
+  correlationId?: string;
+  maxAttempts: number;
+  jobLogger: ReturnType<typeof logger.child>;
+}): Promise<boolean> {
+  if (!workflowStepsEnabled()) return true;
+
+  try {
+    const claim = await claimWorkflowStep(prisma as any, {
+      researchProjectId: args.researchProjectId,
+      stepType: WORKFLOW_STEP_TYPES.PDF,
+      stepKey: args.reportVersionId,
+      jobId: args.jobId,
+      maxAttempts: args.maxAttempts,
+      correlationId: args.correlationId,
+      phase: 'rendering',
+    });
+    metrics.increment('workflow_step_claim_total', {
+      step_type: WORKFLOW_STEP_TYPES.PDF,
+      claimed: String(claim.claimed),
+      mode: FLAGS.WORKFLOW_CUTOVER ? 'cutover' : 'shadow',
+    });
+    if (!claim.claimed && FLAGS.WORKFLOW_CUTOVER) {
+      args.jobLogger.info('Skipping PDF because workflow step is not claimable', {
+        reason: claim.reason,
+        status: claim.status,
+      });
+      return false;
+    }
+  } catch (error) {
+    metrics.increment('workflow_step_shadow_error_total', {
+      step_type: WORKFLOW_STEP_TYPES.PDF,
+    });
+    if (FLAGS.WORKFLOW_CUTOVER) throw error;
+    args.jobLogger.warn('Workflow PDF step shadow claim failed', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+
+  return true;
+}
+
+async function transitionPdfStep(args: {
+  researchProjectId: string;
+  reportVersionId: string;
+  toStatus: 'completed' | 'failed' | 'pending';
+  outputChecksum?: string;
+  failureCode?: string;
+  failureMessage?: string;
+  jobLogger: ReturnType<typeof logger.child>;
+}): Promise<void> {
+  if (!workflowStepsEnabled()) return;
+
+  try {
+    await transitionWorkflowStep(
+      prisma as any,
+      args.researchProjectId,
+      WORKFLOW_STEP_TYPES.PDF,
+      args.reportVersionId,
+      'processing',
+      args.toStatus,
+      {
+        currentJobId: null,
+        outputChecksum: args.outputChecksum,
+        failureCode: args.failureCode,
+        failureMessage: args.failureMessage,
+        lastHeartbeatAt: new Date(),
+      },
+    );
+  } catch (error) {
+    metrics.increment('workflow_step_shadow_error_total', {
+      step_type: WORKFLOW_STEP_TYPES.PDF,
+    });
+    if (FLAGS.WORKFLOW_CUTOVER) throw error;
+    args.jobLogger.warn('Workflow PDF step shadow transition failed', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
 
 /**
  * Convert markdown to HTML
@@ -148,8 +242,18 @@ export async function processPdfGeneration(job: Job) {
   });
 
   jobLogger.info('Generating PDF', { reportVersionId: report_version_id });
+  const pdfWorkflowClaimed = await claimPdfStep({
+    researchProjectId: research_project_id,
+    reportVersionId: report_version_id,
+    jobId: String(job.id ?? payload.job_id ?? `pdf-${research_project_id}-v${report_version_id}`),
+    correlationId: correlation_id,
+    maxAttempts: job.opts?.attempts ?? 3,
+    jobLogger,
+  });
+  if (!pdfWorkflowClaimed) {
+    return { research_project_id, report_version_id, status: 'workflow_step_not_claimed' };
+  }
 
-  let page: Page | null = null;
   try {
     const startedAt = Date.now();
     // Fetch content from DB instead of reading from queue payload (reference-only payloads)
@@ -173,15 +277,24 @@ export async function processPdfGeneration(job: Job) {
       throw new Error(`Report version ${report_version_id} has no markdown content`);
     }
 
-    if (reportVersion.status === 'ready' && reportVersion.mrpPdfAttachmentId) {
+    if (
+      (reportVersion.status === 'ready' || reportVersion.status === 'degraded') &&
+      reportVersion.mrpPdfAttachmentId
+    ) {
       jobLogger.info('Report version already ready, skipping duplicate PDF job', {
         reportVersionId: report_version_id,
+      });
+      await transitionPdfStep({
+        researchProjectId: research_project_id,
+        reportVersionId: report_version_id,
+        toStatus: 'completed',
+        jobLogger,
       });
       return {
         research_project_id,
         report_version_id,
         attachment_id: reportVersion.mrpPdfAttachmentId,
-        status: 'completed',
+        status: reportVersion.status === 'degraded' ? 'completed_degraded' : 'completed',
       };
     }
 
@@ -198,24 +311,40 @@ export async function processPdfGeneration(job: Job) {
     const htmlContent = markdownToHtml(markdown_content);
     const fullHtml = generateHtmlTemplate(htmlContent, project.title);
 
-    // The browser is shared per worker process; each job owns only its page.
-    const browser = await getPuppeteerBrowser();
-    page = await browser.newPage();
-    await page.setContent(fullHtml, { waitUntil: 'networkidle0' });
+    const pdfBuffer = await runWithWorkflowStepHeartbeat({
+      enabled: workflowStepsEnabled(),
+      prisma,
+      researchProjectId: research_project_id,
+      stepType: WORKFLOW_STEP_TYPES.PDF,
+      stepKey: report_version_id,
+      jobId: String(job.id ?? payload.job_id ?? `pdf-${research_project_id}-v${report_version_id}`),
+      logger: jobLogger,
+      operation: async () => {
+        // The browser is shared per worker process; each job owns only its page.
+        const browser = await getPuppeteerBrowser();
+        const page = await browser.newPage();
+        try {
+          await page.setContent(fullHtml, { waitUntil: 'networkidle0' });
 
-    const pdfBuffer = await page.pdf({
-      format: 'A4',
-      margin: {
-        top: '20mm',
-        right: '15mm',
-        bottom: '20mm',
-        left: '15mm',
+          return await page.pdf({
+            format: 'A4',
+            margin: {
+              top: '20mm',
+              right: '15mm',
+              bottom: '20mm',
+              left: '15mm',
+            },
+            printBackground: true,
+          });
+        } finally {
+          await page.close().catch((closeError: unknown) =>
+            jobLogger.warn('Failed to close Puppeteer page after PDF render', {
+              error: closeError instanceof Error ? closeError : new Error(String(closeError)),
+            }),
+          );
+        }
       },
-      printBackground: true,
     });
-
-    await page.close();
-    page = null;
 
     const versionNumber = reportVersion.versionNumber;
 
@@ -226,95 +355,150 @@ export async function processPdfGeneration(job: Job) {
 
     await uploadBufferToS3(s3Key, pdfBuffer, 'application/pdf');
 
-    // Keep attachment operations idempotent for retry jobs.
-    const attachment = reportVersion.mrpPdfAttachmentId
-      ? await prisma.attachment.update({
-          where: { id: reportVersion.mrpPdfAttachmentId },
+    const isDegradedReport = reportVersion.status === 'degraded';
+    const { attachment } = await prisma.$transaction(async (tx) => {
+      // Keep attachment operations idempotent for retry jobs.
+      const attachmentRecord = reportVersion.mrpPdfAttachmentId
+        ? await tx.attachment.update({
+            where: { id: reportVersion.mrpPdfAttachmentId },
+            data: {
+              fileName,
+              contentType: 'application/pdf',
+              sizeBytes: BigInt(pdfBuffer.length),
+              checksumSha256,
+              s3Key,
+              status: 'completed',
+            },
+          })
+        : await tx.attachment.create({
+            data: {
+              researchProjectId: research_project_id,
+              kind: 'generated_report',
+              fileName,
+              contentType: 'application/pdf',
+              sizeBytes: BigInt(pdfBuffer.length),
+              checksumSha256,
+              s3Key,
+              status: 'completed',
+            },
+          });
+
+      let versionTransitioned = { transitioned: isDegradedReport };
+      if (!isDegradedReport) {
+        // Accept pdf_pending -> ready (new path) or generating -> ready (legacy fallback).
+        versionTransitioned = await transitionReportVersion(
+          tx as any,
+          report_version_id,
+          'pdf_pending',
+          'ready',
+        );
+      }
+      if (!versionTransitioned.transitioned) {
+        versionTransitioned = await transitionReportVersion(
+          tx as any,
+          report_version_id,
+          'generating',
+          'ready',
+        );
+      }
+      if (versionTransitioned.transitioned) {
+        await tx.reportVersion.update({
+          where: { id: report_version_id },
           data: {
-            fileName,
-            contentType: 'application/pdf',
-            sizeBytes: BigInt(pdfBuffer.length),
-            checksumSha256,
-            s3Key,
-            status: 'completed',
-          },
-        })
-      : await prisma.attachment.create({
-          data: {
-            researchProjectId: research_project_id,
-            kind: 'generated_report',
-            fileName,
-            contentType: 'application/pdf',
-            sizeBytes: BigInt(pdfBuffer.length),
-            checksumSha256,
-            s3Key,
-            status: 'completed',
+            mrpPdfAttachmentId: attachmentRecord.id,
+            fileSizeBytes: BigInt(pdfBuffer.length),
+            pageCount: Math.ceil(pdfBuffer.length / 5000),
           },
         });
+      }
 
-    // Accept pdf_pending → ready (new path) or generating → ready (legacy fallback)
-    let versionTransitioned = await transitionReportVersion(
-      prisma,
-      report_version_id,
-      'pdf_pending',
-      'ready',
-    );
-    if (!versionTransitioned.transitioned) {
-      versionTransitioned = await transitionReportVersion(
-        prisma,
-        report_version_id,
-        'generating',
-        'ready',
-      );
-    }
-    if (versionTransitioned.transitioned) {
-      await prisma.reportVersion.update({
-        where: { id: report_version_id },
-        data: {
-          mrpPdfAttachmentId: attachment.id,
-          fileSizeBytes: BigInt(pdfBuffer.length),
-          pageCount: Math.ceil(pdfBuffer.length / 5000),
-        },
-      });
-    }
-
-    // Primary path: rendering → completed (new sub-state lifecycle)
-    // Fallback: accept processing/refining → completed for backward compat with
-    // in-flight projects that were started before this migration.
-    const completedViaRendering = await transitionProject(
-      prisma,
-      research_project_id,
-      'rendering',
-      'completed',
-      { completedAt: new Date() },
-    );
-    if (!completedViaRendering.transitioned) {
-      await transitionProject(
-        prisma,
+      // Primary path: rendering -> completed (new sub-state lifecycle).
+      // Fallback: accept processing/refining -> completed for in-flight legacy projects.
+      const completedViaRendering = await transitionProject(
+        tx as any,
         research_project_id,
-        ['processing', 'refining'],
+        'rendering',
         'completed',
         { completedAt: new Date() },
       );
-    }
+      if (!completedViaRendering.transitioned) {
+        await transitionProject(
+          tx as any,
+          research_project_id,
+          ['processing', 'refining'],
+          'completed',
+          { completedAt: new Date() },
+        );
+      }
+      if (workflowStepsEnabled()) {
+        try {
+          await (tx as any).researchWorkflow.updateMany({
+            where: { researchProjectId: research_project_id },
+            data: { phase: 'completed' },
+          });
+        } catch (error) {
+          metrics.increment('workflow_step_shadow_error_total', {
+            step_type: 'aggregate',
+          });
+          if (FLAGS.WORKFLOW_CUTOVER) throw error;
+          jobLogger.warn('Workflow completed phase shadow update failed', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
 
-    // Enqueue embeddings with reference-only payload (processor reads content from DB)
-    await embeddingsQueue.add(
-      'generate-embeddings',
-      {
-        researchProjectId: research_project_id,
-        reportVersionId: report_version_id,
-        correlationId: correlation_id,
-      },
-      {
-        jobId: `embeddings-${research_project_id}-v${report_version_id}`,
-        attempts: 3,
-        backoff: {
-          type: 'exponential',
-          delay: 5000,
-        },
-      },
-    );
+      await createQueueOutboxEvent(tx as any, {
+        idempotencyKey: `embeddings-${research_project_id}-v${report_version_id}`,
+        aggregateType: 'report_version',
+        aggregateId: report_version_id,
+        metadata: { correlation_id },
+        payload: buildQueueOutboxPayload(
+          QUEUE_NAMES.EMBEDDINGS_GENERATE,
+          'generate-embeddings',
+          {
+            researchProjectId: research_project_id,
+            reportVersionId: report_version_id,
+            correlationId: correlation_id,
+          },
+          {
+            jobId: `embeddings-${research_project_id}-v${report_version_id}`,
+            attempts: 3,
+            backoff: {
+              type: 'exponential',
+              delay: 5000,
+            },
+          },
+        ),
+      });
+
+      if (workflowStepsEnabled()) {
+        try {
+          await ensureWorkflowStep(tx as any, {
+            researchProjectId: research_project_id,
+            stepType: WORKFLOW_STEP_TYPES.EMBEDDINGS,
+            stepKey: report_version_id,
+            maxAttempts: 3,
+            correlationId: correlation_id,
+            phase: 'completed',
+            inputChecksum: checksumSha256,
+            metadata: {
+              report_version_id,
+              attachment_id: attachmentRecord.id,
+            },
+          });
+        } catch (error) {
+          metrics.increment('workflow_step_shadow_error_total', {
+            step_type: WORKFLOW_STEP_TYPES.EMBEDDINGS,
+          });
+          if (FLAGS.WORKFLOW_CUTOVER) throw error;
+          jobLogger.warn('Workflow embeddings step shadow creation failed', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+
+      return { attachment: attachmentRecord };
+    });
 
     metrics.observe('queue_job_duration_seconds', (Date.now() - startedAt) / 1000, {
       queue_name: 'pdf-generation',
@@ -326,12 +510,19 @@ export async function processPdfGeneration(job: Job) {
       attachmentId: attachment.id,
       sizeBytes: pdfBuffer.length,
     });
+    await transitionPdfStep({
+      researchProjectId: research_project_id,
+      reportVersionId: report_version_id,
+      toStatus: 'completed',
+      outputChecksum: checksumSha256,
+      jobLogger,
+    });
 
     return {
       research_project_id,
       report_version_id,
       attachment_id: attachment.id,
-      status: 'completed',
+      status: isDegradedReport ? 'completed_degraded' : 'completed',
     };
   } catch (error) {
     metrics.increment('queue_job_failed_total', { queue_name: 'pdf-generation' });
@@ -339,14 +530,6 @@ export async function processPdfGeneration(job: Job) {
       reportVersionId: report_version_id,
       error: error instanceof Error ? error : new Error(String(error)),
     });
-
-    if (page) {
-      await page.close().catch((closeError) =>
-        jobLogger.warn('Failed to close Puppeteer page after PDF error', {
-          error: closeError instanceof Error ? closeError : new Error(String(closeError)),
-        }),
-      );
-    }
 
     // Guarded failure transitions — won't overwrite if another process already moved state
     try {
@@ -357,6 +540,15 @@ export async function processPdfGeneration(job: Job) {
         error: updateError instanceof Error ? updateError : new Error(String(updateError)),
       });
     }
+    const finalAttempt = ((job.attemptsMade ?? 0) + 1) >= (job.opts?.attempts ?? 1);
+    await transitionPdfStep({
+      researchProjectId: research_project_id,
+      reportVersionId: report_version_id,
+      toStatus: finalAttempt ? 'failed' : 'pending',
+      failureCode: 'pdf_failed',
+      failureMessage: error instanceof Error ? error.message : String(error),
+      jobLogger,
+    });
 
     throw error;
   }

@@ -1,6 +1,6 @@
 // ── Mock layer ───────────────────────────────────────────────────────────
 
-const prismaMocks = {
+const prismaMocks: any = {
   reportVersion: {
     findUnique: jest.fn(),
     update: jest.fn().mockResolvedValue({}),
@@ -10,6 +10,13 @@ const prismaMocks = {
     create: jest.fn(),
     update: jest.fn(),
   },
+  outboxEvent: {
+    upsert: jest.fn().mockResolvedValue({}),
+  },
+  researchWorkflow: {
+    updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+  },
+  $transaction: jest.fn((callback) => callback(prismaMocks)),
 };
 
 jest.mock('@prisma/client', () => ({
@@ -74,15 +81,34 @@ jest.mock('@workers/shared/metrics', () => ({
   },
 }));
 
-const embeddingsQueueMock = { add: jest.fn().mockResolvedValue(undefined) };
+const mockWorkflowFlags = {
+  WORKFLOW_SHADOW: true,
+  WORKFLOW_CUTOVER: false,
+};
 
-jest.mock('bullmq', () => ({
-  Queue: jest.fn().mockImplementation(() => embeddingsQueueMock),
+jest.mock('@workers/shared/feature-flags', () => ({
+  FLAGS: mockWorkflowFlags,
 }));
 
 const stateMachineMocks = {
   transitionProject: jest.fn().mockResolvedValue({ transitioned: true }),
   transitionReportVersion: jest.fn().mockResolvedValue({ transitioned: true }),
+  claimWorkflowStep: jest.fn().mockResolvedValue({ claimed: true, stepId: 'step-1', attemptsMade: 1 }),
+  ensureWorkflowStep: jest.fn().mockResolvedValue({
+    id: 'step-1',
+    status: 'pending',
+    attemptsMade: 0,
+    maxAttempts: 3,
+    currentJobId: null,
+    lastHeartbeatAt: null,
+    version: 0,
+  }),
+  transitionWorkflowStep: jest.fn().mockResolvedValue({ transitioned: true }),
+  heartbeatWorkflowStep: jest.fn().mockResolvedValue({ updated: true }),
+  WORKFLOW_STEP_TYPES: {
+    PDF: 'pdf',
+    EMBEDDINGS: 'embeddings',
+  },
 };
 
 jest.mock('@workers/shared/state-machine', () => stateMachineMocks);
@@ -137,6 +163,21 @@ describe('processPdfGeneration', () => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
     stateMachineMocks.transitionProject.mockResolvedValue({ transitioned: true });
     stateMachineMocks.transitionReportVersion.mockResolvedValue({ transitioned: true });
+    stateMachineMocks.claimWorkflowStep.mockResolvedValue({ claimed: true, stepId: 'step-1', attemptsMade: 1 });
+    stateMachineMocks.ensureWorkflowStep.mockResolvedValue({
+      id: 'step-1',
+      status: 'pending',
+      attemptsMade: 0,
+      maxAttempts: 3,
+      currentJobId: null,
+      lastHeartbeatAt: null,
+      version: 0,
+    });
+    stateMachineMocks.transitionWorkflowStep.mockResolvedValue({ transitioned: true });
+    stateMachineMocks.heartbeatWorkflowStep.mockResolvedValue({ updated: true });
+    prismaMocks.researchWorkflow.updateMany.mockResolvedValue({ count: 1 });
+    mockWorkflowFlags.WORKFLOW_SHADOW = true;
+    mockWorkflowFlags.WORKFLOW_CUTOVER = false;
   });
 
   afterEach(() => {
@@ -199,20 +240,29 @@ describe('processPdfGeneration', () => {
     it('enqueues embeddings with reference-only payload (no content)', async () => {
       await processPdfGeneration(makeJob({ correlation_id: CORRELATION_ID }));
 
-      expect(embeddingsQueueMock.add).toHaveBeenCalledWith(
-        'generate-embeddings',
-        {
-          correlationId: CORRELATION_ID,
-          researchProjectId: PROJECT_ID,
-          reportVersionId: VERSION_ID,
-        },
+      expect(prismaMocks.outboxEvent.upsert).toHaveBeenCalledWith(
         expect.objectContaining({
-          attempts: 3,
+          where: { idempotencyKey: `embeddings-${PROJECT_ID}-v${VERSION_ID}` },
+          create: expect.objectContaining({
+            payload: expect.objectContaining({
+              queueName: 'embeddings-generate',
+              jobName: 'generate-embeddings',
+              data: {
+                correlationId: CORRELATION_ID,
+                researchProjectId: PROJECT_ID,
+                reportVersionId: VERSION_ID,
+              },
+              options: expect.objectContaining({
+                attempts: 3,
+                jobId: `embeddings-${PROJECT_ID}-v${VERSION_ID}`,
+              }),
+            }),
+          }),
         }),
       );
 
       // Verify payload does NOT contain content or sections
-      const payload = embeddingsQueueMock.add.mock.calls[0][1];
+      const payload = prismaMocks.outboxEvent.upsert.mock.calls[0][0].create.payload.data;
       expect(payload.content).toBeUndefined();
       expect(payload.sections).toBeUndefined();
       expect(payload.markdown_content).toBeUndefined();
@@ -260,6 +310,27 @@ describe('processPdfGeneration', () => {
         'generating',
         'ready',
       );
+    });
+
+    it('preserves degraded status while writing PDF attachment metadata', async () => {
+      prismaMocks.reportVersion.findUnique.mockResolvedValue({
+        id: VERSION_ID,
+        versionNumber: 1,
+        status: 'degraded',
+        mrpPdfAttachmentId: null,
+        markdownContent: '## Degraded report\nQuality warning remains visible.',
+      });
+
+      const result = await processPdfGeneration(makeJob());
+
+      expect(result.status).toBe('completed_degraded');
+      expect(stateMachineMocks.transitionReportVersion).not.toHaveBeenCalled();
+      expect(prismaMocks.reportVersion.update).toHaveBeenCalledWith({
+        where: { id: VERSION_ID },
+        data: expect.objectContaining({
+          mrpPdfAttachmentId: ATTACHMENT_ID,
+        }),
+      });
     });
 
     it('uses transitionProject with rendering → completed (new sub-state path)', async () => {
@@ -317,6 +388,24 @@ describe('processPdfGeneration', () => {
       expect(stateMachineMocks.transitionProject).not.toHaveBeenCalled();
     });
 
+    it('skips duplicate degraded PDF jobs without changing degraded status', async () => {
+      prismaMocks.reportVersion.findUnique.mockResolvedValue({
+        id: VERSION_ID,
+        versionNumber: 1,
+        status: 'degraded',
+        mrpPdfAttachmentId: ATTACHMENT_ID,
+        markdownContent: '## Already degraded',
+      });
+
+      const result = await processPdfGeneration(makeJob());
+
+      expect(result.status).toBe('completed_degraded');
+      expect(result.attachment_id).toBe(ATTACHMENT_ID);
+      expect(browserMock.newPage).not.toHaveBeenCalled();
+      expect(stateMachineMocks.transitionReportVersion).not.toHaveBeenCalled();
+      expect(stateMachineMocks.transitionProject).not.toHaveBeenCalled();
+    });
+
     it('updates existing attachment on retry with mrpPdfAttachmentId', async () => {
       prismaMocks.reportVersion.findUnique.mockResolvedValue({
         id: VERSION_ID,
@@ -341,6 +430,63 @@ describe('processPdfGeneration', () => {
         }),
       });
       expect(prismaMocks.attachment.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Workflow-step shadow mode', () => {
+    it('continues PDF generation when workflow claim shadow write fails', async () => {
+      seedHappyPath();
+      stateMachineMocks.claimWorkflowStep.mockRejectedValueOnce(new Error('workflow unavailable'));
+
+      const result = await processPdfGeneration(makeJob());
+
+      expect(result.status).toBe('completed');
+      expect(pageMock.pdf).toHaveBeenCalled();
+    });
+
+    it('continues PDF generation when workflow completion shadow write fails', async () => {
+      seedHappyPath();
+      stateMachineMocks.transitionWorkflowStep.mockRejectedValueOnce(new Error('workflow transition down'));
+
+      const result = await processPdfGeneration(makeJob());
+
+      expect(result.status).toBe('completed');
+      expect(prismaMocks.outboxEvent.upsert).toHaveBeenCalled();
+    });
+
+    it('continues PDF generation when aggregate workflow phase shadow update fails', async () => {
+      seedHappyPath();
+      prismaMocks.researchWorkflow.updateMany.mockRejectedValueOnce(new Error('workflow phase down'));
+
+      const result = await processPdfGeneration(makeJob());
+
+      expect(result.status).toBe('completed');
+      expect(prismaMocks.outboxEvent.upsert).toHaveBeenCalled();
+    });
+
+    it('continues PDF generation when embeddings step shadow creation fails', async () => {
+      seedHappyPath();
+      stateMachineMocks.ensureWorkflowStep.mockRejectedValueOnce(new Error('workflow step down'));
+
+      const result = await processPdfGeneration(makeJob());
+
+      expect(result.status).toBe('completed');
+      expect(prismaMocks.outboxEvent.upsert).toHaveBeenCalled();
+    });
+
+    it('skips PDF generation in cutover mode when workflow step is not claimable', async () => {
+      seedHappyPath();
+      mockWorkflowFlags.WORKFLOW_CUTOVER = true;
+      stateMachineMocks.claimWorkflowStep.mockResolvedValueOnce({
+        claimed: false,
+        reason: 'terminal_status',
+        status: 'completed',
+      });
+
+      const result = await processPdfGeneration(makeJob());
+
+      expect(result.status).toBe('workflow_step_not_claimed');
+      expect(browserMock.newPage).not.toHaveBeenCalled();
     });
   });
 
