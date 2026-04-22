@@ -48,6 +48,7 @@ backend/prisma/migrations/
 
 # Docker
 .dockerignore
+.localstack/
 
 # OS
 Thumbs.db

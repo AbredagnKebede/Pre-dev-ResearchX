@@ -36,6 +36,27 @@ services:
     networks:
       - researchx-network
 
+  localstack:
+    image: localstack/localstack:latest
+    container_name: researchx-localstack
+    restart: unless-stopped
+    ports:
+      - "${LOCALSTACK_PORT:-4566}:4566"
+    environment:
+      SERVICES: ${LOCALSTACK_SERVICES:-s3}
+      PERSISTENCE: ${LOCALSTACK_PERSISTENCE:-1}
+      DEBUG: ${LOCALSTACK_DEBUG:-0}
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      AWS_DEFAULT_REGION: ${AWS_REGION:-us-east-1}
+      S3_BUCKET_NAME: ${S3_BUCKET_NAME:-researchx-dev-documents}
+      LOCALSTACK_AUTH_TOKEN: ${LOCALSTACK_AUTH_TOKEN:-}
+    volumes:
+      - "./.localstack:/var/lib/localstack"
+      - "./scripts/localstack/init:/etc/localstack/init"
+      - "/var/run/docker.sock:/var/run/docker.sock"
+    networks:
+      - researchx-network
+
 volumes:
   postgres_data:
     driver: local
