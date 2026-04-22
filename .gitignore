@@ -57,15 +57,16 @@ Thumbs.db
 docs/Component_Builder_Prompts/*.md
 docs/explanation_only/
 docs/big_bang
+docs/resilience_implementation_plan/
 
 #test files
 storage/
 
 Feature_Arichtecture/
 
-# Secret Prompts
-integration-ai-prompts.ts
-project-manager-ai-prompts.ts
+# Prompt files are now tracked — prompt drift is a reliability risk.
+# If secrecy is required, load prompt text from a secrets manager at runtime
+# instead of gitignoring build-required source files.
 
 # Experimental files
 experimental_files/
