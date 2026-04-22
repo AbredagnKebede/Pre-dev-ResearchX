@@ -12,11 +12,10 @@ if (!process.env.DATABASE_URL) {
 import { Job } from 'bullmq';
 import { PrismaClient } from '@prisma/client';
 import puppeteer from 'puppeteer';
-import * as fs from 'fs/promises';
-import * as path from 'path';
 import { createHash } from 'crypto';
 import { Queue } from 'bullmq';
 import { createConnection } from '@workers/shared/redis';
+import { uploadBufferToS3 } from '@workers/shared/s3';
 import { QUEUE_NAMES } from '../../../../backend/src/common/queues/queue-names';
 
 const prisma = new PrismaClient();
@@ -24,24 +23,6 @@ const redisConnection = createConnection();
 const embeddingsQueue = new Queue(QUEUE_NAMES.EMBEDDINGS_GENERATE, {
   connection: redisConnection,
 });
-
-/**
- * Mock S3 upload function (stores locally)
- * Uses shared storage at monorepo root so backend can access files
- */
-async function uploadToS3(key: string, buffer: Buffer): Promise<string> {
-  // PDF worker is in workers/pdf-worker/, so go up two levels to monorepo root
-  const monorepoRoot = path.resolve(process.cwd(), '../..');
-  const storagePath = path.join(monorepoRoot, 'storage', 's3-mock', 'researchx-dev-documents');
-  const filePath = path.join(storagePath, key);
-  const dir = path.dirname(filePath);
-
-  await fs.mkdir(dir, { recursive: true });
-  await fs.writeFile(filePath, buffer);
-
-  console.log(`[MOCK S3] Uploaded PDF to: ${filePath}`);
-  return key;
-}
 
 /**
  * Parse markdown content into sections for embedding generation
@@ -271,8 +252,7 @@ export async function processPdfGeneration(job: Job) {
     const fileName = `${project.title.replace(/[^a-z0-9]/gi, '_')}_v${versionNumber}.pdf`;
     const checksumSha256 = createHash('sha256').update(pdfBuffer).digest('hex');
 
-    // Upload to S3 (mock)
-    await uploadToS3(s3Key, pdfBuffer);
+    await uploadBufferToS3(s3Key, pdfBuffer, 'application/pdf');
 
     // Keep attachment operations idempotent for retry jobs.
     const attachment = reportVersion.mrpPdfAttachmentId
