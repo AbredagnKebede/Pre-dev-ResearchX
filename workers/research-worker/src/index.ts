@@ -14,8 +14,6 @@ import { FLAGS } from '@workers/shared/feature-flags';
 import { getAIServices } from '@workers/shared/ai-services-container';
 import {
   extractOrCreateContext,
-  injectTraceparent,
-  createRootSpanContext,
   startSpan,
   endSpan,
 } from '@workers/shared/tracing';
@@ -32,6 +30,8 @@ import { processSynthesis } from './processors/synthesis.processor';
 import { processRefinement } from './processors/refinement.processor';
 import { processWatchdog } from './processors/watchdog.processor';
 import { createBudgetSweeperProcessor } from './processors/budget-sweeper.processor';
+import { processOutboxDispatch } from './processors/outbox-dispatcher.processor';
+import { getTierQueuePriority, normalizeResearchTier } from './queue-priority';
 import type { ProjectBudgetService } from '@backend/modules/ai/budget/project-budget.service';
 
 const connection = getWorkerRedisConnection();
@@ -186,124 +186,14 @@ const submissionsWorker = isWorkerEnabled('submissions')
     const result = await processSubmission(job);
 
     if (result.tasks && result.tasks.length > 0) {
-      // Step 15 — propagate trace context from submission job into every
-      // child task job. When tracing is OFF the payload is unchanged.
-      const { context: submissionCtx } = FLAGS.TRACING
-        ? extractOrCreateContext(job.data, result.correlation_id)
-        : { context: createRootSpanContext(result.correlation_id) };
-
-      const failedEnqueues: Array<{ taskId: string; error: Error }> = [];
-
-      for (const task of result.tasks) {
-        try {
-          const taskPayload = FLAGS.TRACING
-            ? injectTraceparent(
-                {
-                  job_id: `task-${task.task_row_id}`,
-                  correlation_id: result.correlation_id,
-                  research_project_id: result.research_project_id,
-                  task_row_id: task.task_id,
-                  task_id: task.taskId,
-                  task_name: task.task_name ?? task.taskId,
-                  assigned_agent: task.assigned_agent,
-                },
-                submissionCtx,
-              )
-            : {
-                job_id: `task-${task.task_row_id}`,
-                correlation_id: result.correlation_id,
-                research_project_id: result.research_project_id,
-                task_row_id: task.task_id,
-                task_id: task.taskId,
-                task_name: task.task_name ?? task.taskId,
-                assigned_agent: task.assigned_agent,
-              };
-          await tasksQueue.add(
-            'process-task',
-            taskPayload,
-            {
-              jobId: `task-${task.task_row_id}`,
-              attempts: TASK_JOB_ATTEMPTS,
-              backoff: {
-                type: 'exponential',
-                delay: TASK_JOB_BACKOFF_DELAY_MS,
-              },
-              removeOnComplete: { count: 50 },
-              removeOnFail: FLAGS.DEAD_LETTER ? false : { count: 200 },
-            },
-          );
-        } catch (err) {
-          failedEnqueues.push({
-            taskId: task.task_row_id,
-            error: err instanceof Error ? err : new Error(String(err)),
-          });
-        }
-      }
-
-      // Compensation: retry failed enqueues once before giving up
-      if (failedEnqueues.length > 0) {
-        jobLogger.warn('Some task jobs failed to enqueue, retrying once', {
-          failedEnqueues: failedEnqueues.length,
-          totalTasks: result.tasks.length,
-        });
-
-        for (const failed of failedEnqueues) {
-          const task = result.tasks.find((t) => t.task_row_id === failed.taskId);
-          if (!task) continue;
-
-          const retryTaskPayload = FLAGS.TRACING
-            ? injectTraceparent(
-                {
-                  job_id: `task-${task.task_row_id}`,
-                  correlation_id: result.correlation_id,
-                  research_project_id: result.research_project_id,
-                  task_row_id: task.task_id,
-                  task_id: task.taskId,
-                  task_name: task.task_name ?? task.taskId,
-                  assigned_agent: task.assigned_agent,
-                },
-                submissionCtx,
-              )
-            : {
-                job_id: `task-${task.task_row_id}`,
-                correlation_id: result.correlation_id,
-                research_project_id: result.research_project_id,
-                task_row_id: task.task_id,
-                task_id: task.taskId,
-                task_name: task.task_name ?? task.taskId,
-                assigned_agent: task.assigned_agent,
-              };
-
-          try {
-            await tasksQueue.add(
-              'process-task',
-              retryTaskPayload,
-              {
-                jobId: `task-${task.task_row_id}`,
-                attempts: TASK_JOB_ATTEMPTS,
-                backoff: {
-                  type: 'exponential',
-                  delay: TASK_JOB_BACKOFF_DELAY_MS,
-                },
-                removeOnComplete: { count: 50 },
-                removeOnFail: FLAGS.DEAD_LETTER ? false : { count: 200 },
-              },
-            );
-          } catch (retryErr) {
-            // Enqueue failed twice — this is a serious Redis/queue issue.
-            // The watchdog will eventually catch the stuck project.
-            jobLogger.error('Task enqueue failed after retry', {
-              taskId: task.task_row_id,
-              error: retryErr instanceof Error ? retryErr : new Error(String(retryErr)),
-            });
-          }
-        }
-      }
-
+      const ownerTier = normalizeResearchTier(result.owner_tier);
+      const taskPriority = getTierQueuePriority(ownerTier);
       metrics.increment('queue_jobs_enqueued_total', {
         queue_name: 'research-tasks',
+        tier: ownerTier,
+        priority: taskPriority,
       }, result.tasks.length);
-      jobLogger.info('Enqueued task jobs', {
+      jobLogger.info('Created outbox events for task jobs', {
         taskCount: result.tasks.length,
         attempts: TASK_JOB_ATTEMPTS,
         backoffDelayMs: TASK_JOB_BACKOFF_DELAY_MS,
@@ -435,6 +325,41 @@ const watchdogWorker = isWorkerEnabled('watchdog')
     },
   )
   : null;
+
+// ---------------------------------------------------------------------------
+// Step 11 — Outbox dispatcher
+// ---------------------------------------------------------------------------
+
+const OUTBOX_DISPATCH_INTERVAL_MS = parseInt(
+  process.env.OUTBOX_DISPATCH_INTERVAL_MS || String(15 * 1000),
+  10,
+);
+const outboxQueue = new Queue('outbox-dispatch', { connection });
+
+outboxQueue
+  .add(
+    'dispatch-outbox',
+    {},
+    {
+      repeat: { every: OUTBOX_DISPATCH_INTERVAL_MS },
+      removeOnComplete: { count: 10 },
+      removeOnFail: { count: 20 },
+    },
+  )
+  .catch((err) =>
+    logger.error('Failed to register repeatable outbox dispatcher job', {
+      error: err instanceof Error ? err : new Error(String(err)),
+    }),
+  );
+
+const outboxWorker = new Worker(
+  'outbox-dispatch',
+  async (job) => processOutboxDispatch(job),
+  {
+    connection,
+    concurrency: 1,
+  },
+);
 
 // ---------------------------------------------------------------------------
 // Step 10 — Budget sweeper (refunds stale Redis reservations)
@@ -575,12 +500,13 @@ if (tasksWorker) registerWorkerEvents(tasksWorker, 'research-tasks');
 if (synthesisWorker) registerWorkerEvents(synthesisWorker, 'research-synthesis');
 if (refinementsWorker) registerWorkerEvents(refinementsWorker, 'research-refinements');
 if (watchdogWorker) registerWorkerEvents(watchdogWorker, 'pipeline-watchdog');
+registerWorkerEvents(outboxWorker, 'outbox-dispatch');
 
 // ---------------------------------------------------------------------------
 // Graceful shutdown
 // ---------------------------------------------------------------------------
 
-const allQueues = [tasksQueue, watchdogQueue, budgetSweeperQueue, deadLetterQueue];
+const allQueues = [tasksQueue, watchdogQueue, budgetSweeperQueue, outboxQueue, deadLetterQueue];
 
 function getAllWorkers(): Worker[] {
   return [
@@ -589,6 +515,7 @@ function getAllWorkers(): Worker[] {
     synthesisWorker,
     refinementsWorker,
     watchdogWorker,
+    outboxWorker,
     budgetSweeperWorker,
   ].filter((worker): worker is Worker => Boolean(worker));
 }
