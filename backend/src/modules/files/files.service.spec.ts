@@ -1,5 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { BadRequestException, ForbiddenException, NotFoundException, ConflictException } from '@nestjs/common';
+import { createHash } from 'crypto';
 import { FilesService } from './files.service';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { S3Service } from '../../common/s3/s3.service';
@@ -52,6 +53,8 @@ describe('FilesService', () => {
     const mockS3Service = {
       generatePresignedUploadUrl: jest.fn(),
       getPresignedUrl: jest.fn(),
+      getObjectMetadata: jest.fn(),
+      getFile: jest.fn(),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -204,18 +207,27 @@ describe('FilesService', () => {
   });
 
   describe('completeUpload', () => {
+    const checksumPayload = Buffer.from('checksum-verification-content');
+    const validChecksum = createHash('sha256').update(checksumPayload).digest('hex');
+
     const validDto: CompleteUploadRequestDto = {
       attachment_id: mockAttachmentId,
-      checksum: 'abc123',
+      checksum: validChecksum,
     };
 
     it('should successfully complete upload for pending attachment', async () => {
       prismaService.attachment.findUnique = jest.fn().mockResolvedValue(mockAttachment);
       prismaService.researchProject.findUnique = jest.fn().mockResolvedValue(mockProject);
+      s3Service.getObjectMetadata = jest.fn().mockResolvedValue({
+        sizeBytes: Number(mockAttachment.sizeBytes),
+        contentType: mockAttachment.contentType,
+        eTag: 'etag-123',
+      });
+      s3Service.getFile = jest.fn().mockResolvedValue(checksumPayload);
       prismaService.attachment.update = jest.fn().mockResolvedValue({
         ...mockAttachment,
         status: 'completed',
-        checksumSha256: 'abc123',
+        checksumSha256: validChecksum,
       });
 
       const result = await service.completeUpload(mockUserId, validDto);
@@ -224,7 +236,7 @@ describe('FilesService', () => {
       expect(result.status).toBe('completed');
       expect(prismaService.attachment.update).toHaveBeenCalledWith({
         where: { id: mockAttachmentId },
-        data: { status: 'completed', checksumSha256: 'abc123' },
+        data: { status: 'completed', checksumSha256: validChecksum },
       });
     });
 
@@ -275,6 +287,11 @@ describe('FilesService', () => {
       const dtoWithoutChecksum = { attachment_id: mockAttachmentId };
       prismaService.attachment.findUnique = jest.fn().mockResolvedValue(mockAttachment);
       prismaService.researchProject.findUnique = jest.fn().mockResolvedValue(mockProject);
+      s3Service.getObjectMetadata = jest.fn().mockResolvedValue({
+        sizeBytes: Number(mockAttachment.sizeBytes),
+        contentType: mockAttachment.contentType,
+        eTag: 'etag-123',
+      });
       prismaService.attachment.update = jest.fn().mockResolvedValue({
         ...mockAttachment,
         status: 'completed',
@@ -287,6 +304,73 @@ describe('FilesService', () => {
         where: { id: mockAttachmentId },
         data: { status: 'completed' },
       });
+    });
+
+    it('should throw BadRequestException when object is missing from storage', async () => {
+      prismaService.attachment.findUnique = jest.fn().mockResolvedValue(mockAttachment);
+      prismaService.researchProject.findUnique = jest.fn().mockResolvedValue(mockProject);
+      s3Service.getObjectMetadata = jest.fn().mockRejectedValue(new Error('NotFound'));
+
+      await expect(service.completeUpload(mockUserId, validDto)).rejects.toThrow(BadRequestException);
+      expect(prismaService.attachment.update).not.toHaveBeenCalled();
+    });
+
+    it('should throw BadRequestException for mismatched storage size', async () => {
+      prismaService.attachment.findUnique = jest.fn().mockResolvedValue(mockAttachment);
+      prismaService.researchProject.findUnique = jest.fn().mockResolvedValue(mockProject);
+      s3Service.getObjectMetadata = jest.fn().mockResolvedValue({
+        sizeBytes: 999999,
+        contentType: mockAttachment.contentType,
+        eTag: 'etag-123',
+      });
+
+      await expect(service.completeUpload(mockUserId, validDto)).rejects.toThrow(BadRequestException);
+      expect(prismaService.attachment.update).not.toHaveBeenCalled();
+    });
+
+    it('should throw BadRequestException for mismatched content type', async () => {
+      prismaService.attachment.findUnique = jest.fn().mockResolvedValue(mockAttachment);
+      prismaService.researchProject.findUnique = jest.fn().mockResolvedValue(mockProject);
+      s3Service.getObjectMetadata = jest.fn().mockResolvedValue({
+        sizeBytes: Number(mockAttachment.sizeBytes),
+        contentType: 'text/plain',
+        eTag: 'etag-123',
+      });
+
+      await expect(service.completeUpload(mockUserId, validDto)).rejects.toThrow(BadRequestException);
+      expect(prismaService.attachment.update).not.toHaveBeenCalled();
+    });
+
+    it('should throw BadRequestException for invalid checksum format', async () => {
+      prismaService.attachment.findUnique = jest.fn().mockResolvedValue(mockAttachment);
+      prismaService.researchProject.findUnique = jest.fn().mockResolvedValue(mockProject);
+      s3Service.getObjectMetadata = jest.fn().mockResolvedValue({
+        sizeBytes: Number(mockAttachment.sizeBytes),
+        contentType: mockAttachment.contentType,
+        eTag: 'etag-123',
+      });
+
+      await expect(
+        service.completeUpload(mockUserId, { attachment_id: mockAttachmentId, checksum: 'abc123' }),
+      ).rejects.toThrow(BadRequestException);
+      expect(prismaService.attachment.update).not.toHaveBeenCalled();
+    });
+
+    it('should throw BadRequestException for checksum mismatch', async () => {
+      const wrongChecksum = createHash('sha256').update('different-content').digest('hex');
+      prismaService.attachment.findUnique = jest.fn().mockResolvedValue(mockAttachment);
+      prismaService.researchProject.findUnique = jest.fn().mockResolvedValue(mockProject);
+      s3Service.getObjectMetadata = jest.fn().mockResolvedValue({
+        sizeBytes: Number(mockAttachment.sizeBytes),
+        contentType: mockAttachment.contentType,
+        eTag: 'etag-123',
+      });
+      s3Service.getFile = jest.fn().mockResolvedValue(checksumPayload);
+
+      await expect(
+        service.completeUpload(mockUserId, { attachment_id: mockAttachmentId, checksum: wrongChecksum }),
+      ).rejects.toThrow(BadRequestException);
+      expect(prismaService.attachment.update).not.toHaveBeenCalled();
     });
 
     it('should throw BadRequestException if attachment has no research project', async () => {
@@ -390,6 +474,16 @@ describe('FilesService', () => {
       const result = await service.getAttachment(mockUserId, mockAttachmentId, false);
 
       expect(result.size_bytes).toBeNull();
+    });
+
+    it('should return null created_by for system-generated attachments', async () => {
+      const systemAttachment = { ...mockAttachment, uploadedBy: null };
+      prismaService.attachment.findUnique = jest.fn().mockResolvedValue(systemAttachment);
+      prismaService.researchProject.findUnique = jest.fn().mockResolvedValue(mockProject);
+
+      const result = await service.getAttachment(mockUserId, mockAttachmentId, false);
+
+      expect(result.created_by).toBeNull();
     });
   });
 });
