@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import {
   DeleteObjectCommand,
   GetObjectCommand,
+  HeadObjectCommand,
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
@@ -99,6 +100,25 @@ export class S3Service {
       }),
       { expiresIn },
     );
+  }
+
+  async getObjectMetadata(key: string): Promise<{
+    sizeBytes: number | null;
+    contentType: string | null;
+    eTag: string | null;
+  }> {
+    const response = await this.s3Client.send(
+      new HeadObjectCommand({
+        Bucket: this.bucketName,
+        Key: key,
+      }),
+    );
+
+    return {
+      sizeBytes: typeof response.ContentLength === 'number' ? response.ContentLength : null,
+      contentType: response.ContentType ?? null,
+      eTag: response.ETag ? response.ETag.replace(/"/g, '') : null,
+    };
   }
 
   async generatePresignedUploadUrl(
