@@ -14,6 +14,7 @@ export const QUEUE_NAMES = {
   EXPORTS_GENERATION: 'exports-generation',
   MONITORING_SCRAPE: 'monitoring-scrape',
   DIGESTS_WEEKLY: 'digests-weekly',
+  PIPELINE_WATCHDOG: 'pipeline-watchdog',
 } as const;
 
 export type QueueName = typeof QUEUE_NAMES[keyof typeof QUEUE_NAMES];
