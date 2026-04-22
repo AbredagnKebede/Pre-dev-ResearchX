@@ -190,25 +190,28 @@ model ResearchProject {
 }
 
 model ResearchTask {
-  id                String    @id @default(uuid()) @db.Uuid
-  researchProjectId String    @map("research_project_id") @db.Uuid
-  taskId            String    @map("task_id") @db.VarChar(50) // ST-001, ST-002, etc.
-  taskName          String    @map("task_name") @db.VarChar(255)
-  assignedAgent     String    @map("assigned_agent") @db.VarChar(100)
-  status            String    @db.VarChar(50) // pending, processing, completed, failed
-  startedAt         DateTime? @map("started_at") @db.Timestamp(6)
-  completedAt       DateTime? @map("completed_at") @db.Timestamp(6)
-  executionTimeMs   Int?      @map("execution_time_ms")
-  resultData        Json?     @map("result_data") @db.JsonB
-  markdownReport    String?   @map("markdown_report") @db.Text
-  errorMessage      String?   @map("error_message") @db.Text
-  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
+  id                    String    @id @default(uuid()) @db.Uuid
+  researchProjectId     String    @map("research_project_id") @db.Uuid
+  taskId                String    @map("task_id") @db.VarChar(50) // ST-001, ST-002, etc.
+  taskName              String    @map("task_name") @db.VarChar(255)
+  assignedAgent         String    @map("assigned_agent") @db.VarChar(100)
+  status                String    @db.VarChar(50) // pending, processing, completed, failed
+  refinementVersionId   String?   @map("refinement_version_id") @db.Uuid
+  startedAt             DateTime? @map("started_at") @db.Timestamp(6)
+  completedAt           DateTime? @map("completed_at") @db.Timestamp(6)
+  executionTimeMs       Int?      @map("execution_time_ms")
+  resultData            Json?     @map("result_data") @db.JsonB
+  markdownReport        String?   @map("markdown_report") @db.Text
+  errorMessage          String?   @map("error_message") @db.Text
+  createdAt             DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
 
   // Relations
-  researchProject ResearchProject @relation(fields: [researchProjectId], references: [id], onDelete: Cascade)
+  researchProject   ResearchProject @relation(fields: [researchProjectId], references: [id], onDelete: Cascade)
+  refinementVersion ReportVersion?  @relation("RefinementTasks", fields: [refinementVersionId], references: [id])
 
   @@index([researchProjectId], name: "idx_tasks_project")
   @@index([status], name: "idx_tasks_status")
+  @@index([refinementVersionId], name: "idx_tasks_refinement_version")
   @@map("research_tasks")
 }
 
@@ -278,6 +281,7 @@ model ReportVersion {
   childReportVersions ReportVersion[] @relation("ReportVersionParent")
   mrpPdfAttachment    Attachment?     @relation(fields: [mrpPdfAttachmentId], references: [id])
   mrpChunks           MrpChunk[]
+  refinementTasks     ResearchTask[]  @relation("RefinementTasks")
 
   @@unique([researchProjectId, versionNumber])
   @@index([researchProjectId], name: "idx_report_versions_project")

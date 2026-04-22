@@ -31,18 +31,31 @@ const SYNTHESIS_ATTEMPTS = parseInt(process.env.SYNTHESIS_JOB_ATTEMPTS || '3', 1
 const SYNTHESIS_BACKOFF_DELAY_MS = parseInt(process.env.SYNTHESIS_BACKOFF_DELAY_MS || '30000', 10);
 
 /**
- * After every task reaches a terminal state, evaluate the project's overall health.
+ * Unified fan-in: evaluate project state after every terminal task transition.
+ *
+ * Handles both initial runs and refinements. The refinement_version_id
+ * determines which set of tasks to evaluate:
+ *   - null → initial run tasks (refinementVersionId IS NULL)
+ *   - value → refinement tasks (refinementVersionId = value)
  *
  * Three possible outcomes:
- *   1. All tasks completed → enqueue synthesis
+ *   1. All relevant tasks completed → enqueue synthesis
  *   2. No tasks in-flight AND some failed → project → failed
  *   3. Tasks still in-flight → do nothing (wait for them)
  */
 async function evaluateProjectState(
   researchProjectId: string,
+  refinementVersionId?: string,
 ): Promise<'synthesis_enqueued' | 'project_failed' | 'waiting'> {
+  const isRefinement = !!refinementVersionId;
+
+  // Scope the query to either refinement tasks or initial-run tasks
+  const taskFilter = isRefinement
+    ? { researchProjectId, refinementVersionId }
+    : { researchProjectId, refinementVersionId: null };
+
   const tasks = await prisma.researchTask.findMany({
-    where: { researchProjectId: researchProjectId },
+    where: taskFilter,
     select: { id: true, status: true },
   });
 
@@ -57,17 +70,19 @@ async function evaluateProjectState(
   }
 
   if (failed.length > 0) {
+    const projectFromStatus = isRefinement ? 'refining' : 'processing';
     const result = await transitionProject(
       prisma,
       researchProjectId,
-      ['processing', 'refining'],
+      projectFromStatus,
       'failed',
       { completedAt: new Date() },
     );
 
     if (result.transitioned) {
       console.log(
-        `[Task Processor] Project ${researchProjectId} failed: ${failed.length}/${tasks.length} tasks failed`,
+        `[Task Processor] Project ${researchProjectId} failed: ${failed.length}/${tasks.length} tasks failed` +
+        (isRefinement ? ` (refinement ${refinementVersionId})` : ''),
       );
       await publishProgressUpdate(prisma, redisConnection, researchProjectId);
     }
@@ -75,28 +90,54 @@ async function evaluateProjectState(
   }
 
   if (completed.length === tasks.length && tasks.length > 0) {
-    console.log(
-      `[Task Processor] All ${tasks.length} tasks completed, enqueuing synthesis for ${researchProjectId}`,
-    );
+    if (isRefinement) {
+      console.log(
+        `[Task Processor] All ${tasks.length} refinement tasks completed, enqueuing refinement synthesis (version=${refinementVersionId})`,
+      );
 
-    await synthesisQueue.add(
-      'synthesize-report',
-      {
-        job_id: `synthesis-${researchProjectId}`,
-        research_project_id: researchProjectId,
-        report_version_number: 1,
-      },
-      {
-        jobId: `synthesis-${researchProjectId}`,
-        attempts: SYNTHESIS_ATTEMPTS,
-        backoff: {
-          type: 'exponential',
-          delay: SYNTHESIS_BACKOFF_DELAY_MS,
+      await synthesisQueue.add(
+        'synthesize-report',
+        {
+          job_id: `synthesis-refine-${refinementVersionId}`,
+          research_project_id: researchProjectId,
+          report_version_id: refinementVersionId,
+          is_refinement: true,
         },
-        removeOnComplete: 50,
-        removeOnFail: 100,
-      },
-    );
+        {
+          jobId: `synthesis-refine-${refinementVersionId}`,
+          attempts: SYNTHESIS_ATTEMPTS,
+          backoff: {
+            type: 'exponential',
+            delay: SYNTHESIS_BACKOFF_DELAY_MS,
+          },
+          removeOnComplete: 50,
+          removeOnFail: 100,
+        },
+      );
+    } else {
+      console.log(
+        `[Task Processor] All ${tasks.length} tasks completed, enqueuing synthesis for ${researchProjectId}`,
+      );
+
+      await synthesisQueue.add(
+        'synthesize-report',
+        {
+          job_id: `synthesis-${researchProjectId}`,
+          research_project_id: researchProjectId,
+          report_version_number: 1,
+        },
+        {
+          jobId: `synthesis-${researchProjectId}`,
+          attempts: SYNTHESIS_ATTEMPTS,
+          backoff: {
+            type: 'exponential',
+            delay: SYNTHESIS_BACKOFF_DELAY_MS,
+          },
+          removeOnComplete: 50,
+          removeOnFail: 100,
+        },
+      );
+    }
 
     return 'synthesis_enqueued';
   }
@@ -193,7 +234,8 @@ export async function processTask(job: Job) {
     );
 
     // Evaluate project state after every terminal task transition
-    const projectOutcome = await evaluateProjectState(research_project_id);
+    const refinementVersionId = job.data.refinement_version_id;
+    const projectOutcome = await evaluateProjectState(research_project_id, refinementVersionId);
 
     return {
       task_id,
@@ -213,7 +255,8 @@ export async function processTask(job: Job) {
     }
 
     // Still evaluate project state — this task's failure may complete the project
-    await evaluateProjectState(research_project_id);
+    const refinementVersionId = job.data.refinement_version_id;
+    await evaluateProjectState(research_project_id, refinementVersionId);
 
     throw error;
   }
