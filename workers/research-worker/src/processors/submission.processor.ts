@@ -1,13 +1,8 @@
-// Load .env FIRST before any other imports that might need it
 import { config } from 'dotenv';
 import { resolve } from 'path';
 
-// Load .env from root directory (when running from workers/research-worker, cwd is workers/research-worker)
-// Root .env is 2 levels up: ../../.env
 const rootEnv = resolve(process.cwd(), '../../.env');
 const localEnv = resolve(process.cwd(), '.env');
-
-// Try root first, then local
 config({ path: rootEnv });
 if (!process.env.DATABASE_URL) {
   config({ path: localEnv });
@@ -15,34 +10,75 @@ if (!process.env.DATABASE_URL) {
 
 import { Job } from 'bullmq';
 import { PrismaClient } from '@prisma/client';
-// Import from backend using path alias
 import { callProjectManagerAI } from '@backend/modules/ai/clients/project-manager-client';
 import { createConnection } from '@workers/shared/redis';
 import { publishProgressUpdate } from '@workers/shared/progress';
+import { transitionProject } from '@workers/shared/state-machine';
 
 const prisma = new PrismaClient();
 const redisConnection = createConnection();
 
 /**
- * Process research submission job
- * - Update status to 'processing'
- * - Call Mock Project Manager AI
- * - Create research_tasks records
- * - Enqueue jobs to 'research-tasks' queue
+ * Process research submission job.
+ *
+ * - Guarded transition to 'processing' (idempotent on re-delivery)
+ * - Calls PM AI for task decomposition
+ * - Creates research_tasks in a transaction
+ * - Returns tasks for the outer worker to enqueue to research-tasks queue
  */
 export async function processSubmission(job: Job) {
   const { research_project_id } = job.data;
 
   console.log(`[Submission Processor] Processing research project: ${research_project_id}`);
 
-  try {
-    // Update status to 'processing'
-    await prisma.researchProject.update({
+  // Guarded transition: submitted/queued → processing
+  // Handles re-delivery: if already processing/completed, the transition fails cleanly
+  const started = await transitionProject(
+    prisma,
+    research_project_id,
+    ['submitted', 'queued'],
+    'processing',
+  );
+
+  if (!started.transitioned) {
+    const current = await prisma.researchProject.findUnique({
       where: { id: research_project_id },
-      data: { status: 'processing' },
+      select: { status: true },
     });
 
-    // Get research project details
+    // If already processing or beyond, another worker handled it
+    if (current?.status === 'processing' || current?.status === 'completed') {
+      console.log(
+        `[Submission Processor] Project ${research_project_id} already ${current.status}, checking for existing tasks`,
+      );
+
+      // Check if tasks already exist (idempotent: re-enqueue pending tasks only)
+      const existingTasks = await prisma.researchTask.findMany({
+        where: { researchProjectId: research_project_id },
+        select: { id: true, taskId: true, assignedAgent: true, status: true },
+      });
+
+      if (existingTasks.length > 0) {
+        const pendingTasks = existingTasks.filter((t) => t.status === 'pending');
+        return {
+          research_project_id,
+          tasks: pendingTasks.map((t) => ({
+            task_id: t.id,
+            task_row_id: t.id,
+            taskId: t.taskId,
+            assigned_agent: t.assignedAgent,
+          })),
+        };
+      }
+    }
+
+    console.log(
+      `[Submission Processor] Project ${research_project_id} in unexpected state: ${current?.status}, skipping`,
+    );
+    return { research_project_id, tasks: [] };
+  }
+
+  try {
     const project = await prisma.researchProject.findUnique({
       where: { id: research_project_id },
     });
@@ -51,15 +87,14 @@ export async function processSubmission(job: Job) {
       throw new Error(`Research project not found: ${research_project_id}`);
     }
 
-    // Call Project Manager AI Service (from backend) - returns task list
     const tasks = await callProjectManagerAI({
       title: project.title,
       description: project.description,
       industry: project.industry || undefined,
     });
 
-    // Create research_tasks records
-    const createdTasks = await Promise.all(
+    // Create all tasks in a single transaction for atomicity
+    const createdTasks = await prisma.$transaction(
       tasks.map((task) =>
         prisma.researchTask.create({
           data: {
@@ -76,9 +111,6 @@ export async function processSubmission(job: Job) {
     console.log(`[Submission Processor] Created ${createdTasks.length} tasks`);
     await publishProgressUpdate(prisma, redisConnection, research_project_id);
 
-    // Enqueue jobs to 'research:tasks' queue
-    // Note: We'll need to import Queue from bullmq in the main worker file
-    // For now, return the task IDs so the main worker can enqueue them
     return {
       research_project_id,
       tasks: createdTasks.map((t) => ({
@@ -90,14 +122,10 @@ export async function processSubmission(job: Job) {
     };
   } catch (error) {
     console.error(`[Submission Processor] Error processing submission:`, error);
-    
-    // Update status to 'failed'
-    await prisma.researchProject.update({
-      where: { id: research_project_id },
-      data: { status: 'failed' },
-    });
+
+    // Transition to failed (guarded — won't corrupt if state already changed)
+    await transitionProject(prisma, research_project_id, 'processing', 'failed');
 
     throw error;
   }
 }
-
