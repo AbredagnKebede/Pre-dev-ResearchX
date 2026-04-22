@@ -55,6 +55,7 @@ export abstract class BaseExpertAgent implements ExpertAgent {
   protected readonly DEFAULT_TEMPERATURE = 0.3;
   protected readonly DEFAULT_MAX_TOKENS = 8000;
   protected readonly DEFAULT_MAX_RETRIES = 3;
+  protected readonly MAX_PARSE_CORRECTION_ATTEMPTS = 2;
 
   constructor(
     params: BaseExpertAgentConstructorParams,
@@ -91,54 +92,90 @@ export abstract class BaseExpertAgent implements ExpertAgent {
       `Executing task: ${context.task_name} (${context.task_id})`,
     );
 
+    const maxAttempts = this.MAX_PARSE_CORRECTION_ATTEMPTS + 1;
+    let lastParseError: Error | null = null;
+    let lastRawContent: string | null = null;
+
     try {
-      // Build prompts
       const systemPrompt = this.buildSystemPrompt(context);
       const userPrompt = this.buildUserPrompt(context, options);
 
-      // Call LLM
       const messages: ChatMessage[] = [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userPrompt },
       ];
 
-      const llmResponse = await this.callLLM(messages);
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        // On retry: append correction prompt so the LLM can fix its output
+        if (attempt > 1 && lastRawContent && lastParseError) {
+          messages.push({
+            role: 'user',
+            content: this.buildCorrectionPrompt(lastRawContent, lastParseError),
+          });
 
-      // Parse response
-      const parsedResult = this.parseResponse(llmResponse.content);
-
-      // Validate response
-      if (!options?.skipValidation) {
-        const validation = this.validateResponse(parsedResult);
-        if (!validation.valid) {
           this.logger.warn(
-            `Response validation failed: ${validation.errors?.join(', ')}`,
+            `Parse/validation correction attempt ${attempt}/${maxAttempts} for ${context.task_id}`,
           );
-          if (validation.errors && validation.errors.length > 0) {
-            throw new Error(
-              `Response validation failed: ${validation.errors.join(', ')}`,
-            );
-          }
         }
-        if (validation.warnings && validation.warnings.length > 0) {
-          this.logger.warn(`Validation warnings: ${validation.warnings.join(', ')}`);
+
+        const llmResponse = await this.callLLM(messages);
+
+        if (!llmResponse.content || llmResponse.content.trim().length === 0) {
+          lastParseError = new Error('Empty response from LLM');
+          lastRawContent = '';
+          if (attempt < maxAttempts) continue;
+          break;
+        }
+
+        try {
+          const cleaned = this.cleanJsonResponse(llmResponse.content);
+          const fixed = this.validateAndFixJson(cleaned);
+          const parsedResult = this.parseResponse(fixed);
+
+          if (!options?.skipValidation) {
+            const validation = this.validateResponse(parsedResult);
+            if (!validation.valid && validation.errors?.length) {
+              throw new Error(
+                `Response validation failed: ${validation.errors.join('; ')}`,
+              );
+            }
+            if (validation.warnings?.length) {
+              this.logger.warn(`Validation warnings: ${validation.warnings.join(', ')}`);
+            }
+          }
+
+          const markdownReport = options?.skipMarkdownGeneration
+            ? this.getDefaultMarkdownReport(context, parsedResult)
+            : this.generateMarkdownReport(parsedResult, context);
+
+          const executionTime = Date.now() - startTime;
+          this.logger.log(
+            `Task completed in ${executionTime}ms (attempt ${attempt}): ${context.task_name}`,
+          );
+
+          return {
+            result_data: parsedResult,
+            markdown_report: markdownReport,
+          };
+        } catch (parseError) {
+          lastParseError = parseError instanceof Error
+            ? parseError
+            : new Error(String(parseError));
+          lastRawContent = llmResponse.content;
+
+          if (attempt < maxAttempts) {
+            this.logger.warn(
+              `JSON parse/validation failed (attempt ${attempt}/${maxAttempts}): ${lastParseError.message}`,
+            );
+            continue;
+          }
         }
       }
 
-      // Generate markdown report
-      const markdownReport = options?.skipMarkdownGeneration
-        ? this.getDefaultMarkdownReport(context, parsedResult)
-        : this.generateMarkdownReport(parsedResult, context);
-
-      const executionTime = Date.now() - startTime;
-      this.logger.log(
-        `Task completed in ${executionTime}ms: ${context.task_name}`,
+      // All parse correction attempts exhausted
+      throw new Error(
+        `JSON parse/validation failed after ${maxAttempts} attempts: ${lastParseError?.message}`,
       );
-
-      return {
-        result_data: parsedResult,
-        markdown_report: markdownReport,
-      };
     } catch (error) {
       const executionTime = Date.now() - startTime;
       const errorMessage =
@@ -222,6 +259,29 @@ export abstract class BaseExpertAgent implements ExpertAgent {
       this.logger.error(`LLM call failed: ${errorMessage}`);
       throw error;
     }
+  }
+
+  /**
+   * Build a correction prompt that includes the raw LLM output and the parse error,
+   * giving the LLM a chance to self-correct without a full re-prompt.
+   */
+  protected buildCorrectionPrompt(rawOutput: string, error: Error): string {
+    const truncated = rawOutput.length > 2000
+      ? rawOutput.substring(0, 2000) + '... [truncated]'
+      : rawOutput;
+
+    return [
+      'Your previous response could not be parsed as valid JSON.',
+      `Error: ${error.message}`,
+      '',
+      'Your previous response (may be truncated):',
+      '```',
+      truncated,
+      '```',
+      '',
+      'Please return ONLY a valid JSON object matching the required schema.',
+      'Do not include markdown code fences, explanatory text, or anything outside the JSON object.',
+    ].join('\n');
   }
 
   /**
