@@ -57,8 +57,9 @@ export class AttachmentMetadataResponseDto {
   @ApiProperty({
     description: 'User ID who created the attachment',
     example: '123e4567-e89b-12d3-a456-426614174000',
+    nullable: true,
   })
-  created_by!: string;
+  created_by!: string | null;
 
   @ApiProperty({
     description: 'Creation timestamp',

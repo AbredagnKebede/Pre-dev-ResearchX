@@ -6,6 +6,7 @@ import {
   ForbiddenException,
   ConflictException,
 } from '@nestjs/common';
+import { createHash } from 'crypto';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { S3Service } from '../../common/s3/s3.service';
 import { PresignUploadRequestDto } from './dto/presign-upload-request.dto';
@@ -128,6 +129,24 @@ export class FilesService {
       return ext;
     }
     return '';
+  }
+
+  private normalizeContentType(contentType: string | null | undefined): string | null {
+    if (!contentType) {
+      return null;
+    }
+
+    const normalized = contentType.split(';')[0]?.trim().toLowerCase();
+    return normalized || null;
+  }
+
+  private normalizeSha256Checksum(checksum: string): string {
+    const normalized = checksum.trim().toLowerCase();
+    if (!/^[a-f0-9]{64}$/.test(normalized)) {
+      throw new BadRequestException('Checksum must be a valid SHA-256 hex string');
+    }
+
+    return normalized;
   }
 
   /**
@@ -268,9 +287,37 @@ export class FilesService {
       );
     }
 
-    // 4. Checksum handling
-    // TODO: In the future, verify checksum against S3 object metadata/ETag
-    // For now, we just store the checksum if provided
+    // 4. Verify uploaded object exists and metadata is consistent before finalizing.
+    const objectMetadata = await this.s3Service
+      .getObjectMetadata(attachment.s3Key)
+      .catch((error: unknown) => {
+        const errorMessage = error instanceof Error ? error.message : String(error);
+        this.logger.warn(`Failed to read S3 metadata for attachment ${attachment.id}: ${errorMessage}`);
+        throw new BadRequestException('Uploaded object not found or inaccessible in object storage');
+      });
+
+    if (typeof objectMetadata.sizeBytes === 'number') {
+      if (objectMetadata.sizeBytes > MAX_UPLOAD_BYTES) {
+        throw new BadRequestException(
+          `Uploaded file size ${objectMetadata.sizeBytes} bytes exceeds maximum allowed size of ${MAX_UPLOAD_BYTES} bytes`,
+        );
+      }
+
+      if (typeof attachment.sizeBytes === 'bigint' && Number(attachment.sizeBytes) !== objectMetadata.sizeBytes) {
+        throw new BadRequestException('Uploaded file size does not match presigned metadata');
+      }
+    }
+
+    const expectedContentType = this.normalizeContentType(attachment.contentType);
+    const actualContentType = this.normalizeContentType(objectMetadata.contentType);
+    if (expectedContentType && actualContentType && expectedContentType !== actualContentType) {
+      throw new BadRequestException(
+        `Uploaded content type "${objectMetadata.contentType}" does not match expected "${attachment.contentType}"`,
+      );
+    }
+
+    // 5. Optional checksum validation (SHA-256 over the uploaded object bytes).
+    // For MVP this is only enforced when the client provides checksum.
     const updateData: {
       status: string;
       checksumSha256?: string;
@@ -279,16 +326,24 @@ export class FilesService {
     };
 
     if (dto.checksum) {
-      updateData.checksumSha256 = dto.checksum;
+      const normalizedChecksum = this.normalizeSha256Checksum(dto.checksum);
+      const fileBuffer = await this.s3Service.getFile(attachment.s3Key);
+      const calculatedChecksum = createHash('sha256').update(fileBuffer).digest('hex');
+
+      if (calculatedChecksum !== normalizedChecksum) {
+        throw new BadRequestException('Provided checksum does not match uploaded file contents');
+      }
+
+      updateData.checksumSha256 = normalizedChecksum;
     }
 
-    // 5. Persist update (Prisma handles updatedAt automatically)
+    // 6. Persist update (Prisma handles updatedAt automatically)
     await this.prisma.attachment.update({
       where: { id: attachment.id },
       data: updateData,
     });
 
-    // 6. Return response DTO
+    // 7. Return response DTO
     return {
       attachment_id: attachment.id,
       status: 'completed',
@@ -340,7 +395,7 @@ export class FilesService {
       content_type: attachment.contentType,
       size_bytes: attachment.sizeBytes ? Number(attachment.sizeBytes) : null,
       checksum: attachment.checksumSha256,
-      created_by: attachment.uploadedBy || '',
+      created_by: attachment.uploadedBy ?? null,
       created_at: attachment.createdAt.toISOString(),
     };
 
