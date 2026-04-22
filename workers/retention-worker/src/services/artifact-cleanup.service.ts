@@ -1,8 +1,7 @@
 import { PrismaClient } from '@prisma/client';
-import { S3Client, DeleteObjectsCommand } from '@aws-sdk/client-s3';
+import { DeleteObjectsCommand } from '@aws-sdk/client-s3';
 import { Pinecone } from '@pinecone-database/pinecone';
-import { resolve } from 'path';
-import * as fs from 'fs/promises';
+import { createS3Client, resolveS3BucketName } from '@workers/shared/s3';
 
 const S3_DELETE_BATCH_SIZE = 1000;
 const PINECONE_DELETE_BATCH_SIZE = 1000;
@@ -14,42 +13,8 @@ function uniqueNonEmpty(values: string[]): string[] {
   return Array.from(new Set(values.map((value) => value.trim()).filter((value) => value.length > 0)));
 }
 
-function getS3BucketName(): string | null {
-  return process.env.S3_BUCKET || process.env.S3_BUCKET_NAME || process.env.BUCKET_NAME || null;
-}
-
-function shouldUseS3MockMode(): boolean {
-  return process.env.NODE_ENV === 'development' || !process.env.AWS_ACCESS_KEY_ID;
-}
-
-function getS3MockRoot(bucketName: string): string {
-  const monorepoRoot = resolve(__dirname, '../../../../');
-  return resolve(monorepoRoot, 'storage', 's3-mock', bucketName);
-}
-
-async function deleteS3KeysMock(keys: string[], bucketName: string): Promise<number> {
-  const mockRoot = getS3MockRoot(bucketName);
-  let deletedCount = 0;
-
-  for (const key of keys) {
-    const filePath = resolve(mockRoot, key);
-    try {
-      await fs.unlink(filePath);
-      deletedCount += 1;
-    } catch (error) {
-      const err = error as NodeJS.ErrnoException;
-      if (err.code !== 'ENOENT') {
-        console.error(`[Retention Cleanup] Failed to delete mock S3 key ${key}:`, error);
-      }
-    }
-  }
-
-  return deletedCount;
-}
-
-async function deleteS3KeysAws(keys: string[], bucketName: string): Promise<number> {
-  const region = process.env.AWS_REGION || 'us-east-1';
-  const client = new S3Client({ region });
+async function deleteS3KeysFromS3(keys: string[], bucketName: string): Promise<number> {
+  const client = createS3Client();
   let deletedCount = 0;
 
   for (let i = 0; i < keys.length; i += S3_DELETE_BATCH_SIZE) {
@@ -165,17 +130,13 @@ export async function deleteS3Keys(keys: string[]): Promise<number> {
     return 0;
   }
 
-  const bucketName = getS3BucketName();
+  const bucketName = resolveS3BucketName();
   if (!bucketName) {
     console.warn('[Retention Cleanup] S3 bucket is not configured, skipping S3 deletion');
     return 0;
   }
 
-  if (shouldUseS3MockMode()) {
-    return deleteS3KeysMock(normalizedKeys, bucketName);
-  }
-
-  return deleteS3KeysAws(normalizedKeys, bucketName);
+  return deleteS3KeysFromS3(normalizedKeys, bucketName);
 }
 
 export async function deletePineconeVectorsByProject(
