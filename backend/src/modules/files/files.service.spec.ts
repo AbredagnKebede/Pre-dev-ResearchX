@@ -159,6 +159,48 @@ describe('FilesService', () => {
       await expect(service.presignUpload(mockUserId, validDto)).rejects.toThrow(BadRequestException);
       expect(prismaService.attachment.delete).toHaveBeenCalledWith({ where: { id: mockAttachmentId } });
     });
+
+    it('should throw BadRequestException when attachment creation fails', async () => {
+      prismaService.researchProject.findUnique = jest.fn().mockResolvedValue(mockProject);
+      prismaService.attachment.create = jest.fn().mockRejectedValue(new Error('DB unavailable'));
+
+      await expect(service.presignUpload(mockUserId, validDto)).rejects.toThrow(BadRequestException);
+      expect(s3Service.generatePresignedUploadUrl).not.toHaveBeenCalled();
+    });
+
+    it('should map S3 content-type validation failures to BadRequestException', async () => {
+      prismaService.researchProject.findUnique = jest.fn().mockResolvedValue(mockProject);
+      prismaService.attachment.create = jest.fn().mockResolvedValue(mockAttachment);
+      prismaService.attachment.delete = jest.fn().mockResolvedValue(mockAttachment);
+      s3Service.generatePresignedUploadUrl = jest
+        .fn()
+        .mockRejectedValue(new Error('Content-Type "text/javascript" is not allowed'));
+
+      await expect(service.presignUpload(mockUserId, validDto)).rejects.toThrow(BadRequestException);
+      await expect(service.presignUpload(mockUserId, validDto)).rejects.toThrow('Invalid content type');
+      expect(prismaService.attachment.delete).toHaveBeenCalledWith({ where: { id: mockAttachmentId } });
+    });
+
+    it('should strip unsafe file extensions from generated S3 key', async () => {
+      const dtoWithUnsafeExtension = {
+        ...validDto,
+        file_name: 'invoice.pdf%0a',
+      };
+
+      prismaService.researchProject.findUnique = jest.fn().mockResolvedValue(mockProject);
+      prismaService.attachment.create = jest.fn().mockResolvedValue(mockAttachment);
+      s3Service.generatePresignedUploadUrl = jest.fn().mockResolvedValue('https://s3.example.com/presigned-url');
+
+      await service.presignUpload(mockUserId, dtoWithUnsafeExtension);
+
+      expect(prismaService.attachment.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            s3Key: expect.stringMatching(new RegExp(`^attachments/${mockProjectId}/[^/.]+$`)),
+          }),
+        }),
+      );
+    });
   });
 
   describe('completeUpload', () => {
@@ -216,6 +258,14 @@ describe('FilesService', () => {
     it('should throw ConflictException if attachment is in failed state', async () => {
       const failedAttachment = { ...mockAttachment, status: 'failed' };
       prismaService.attachment.findUnique = jest.fn().mockResolvedValue(failedAttachment);
+      prismaService.researchProject.findUnique = jest.fn().mockResolvedValue(mockProject);
+
+      await expect(service.completeUpload(mockUserId, validDto)).rejects.toThrow(ConflictException);
+    });
+
+    it('should throw ConflictException if attachment is in unexpected state', async () => {
+      const processingAttachment = { ...mockAttachment, status: 'processing' };
+      prismaService.attachment.findUnique = jest.fn().mockResolvedValue(processingAttachment);
       prismaService.researchProject.findUnique = jest.fn().mockResolvedValue(mockProject);
 
       await expect(service.completeUpload(mockUserId, validDto)).rejects.toThrow(ConflictException);
@@ -298,6 +348,15 @@ describe('FilesService', () => {
       });
 
       await expect(service.getAttachment(mockUserId, mockAttachmentId, false)).rejects.toThrow(ForbiddenException);
+    });
+
+    it('should throw BadRequestException if attachment has no research project', async () => {
+      const attachmentWithoutProject = { ...mockAttachment, researchProjectId: null };
+      prismaService.attachment.findUnique = jest.fn().mockResolvedValue(attachmentWithoutProject);
+
+      await expect(service.getAttachment(mockUserId, mockAttachmentId, false)).rejects.toThrow(
+        BadRequestException,
+      );
     });
 
     it('should handle download URL generation failure gracefully', async () => {
