@@ -121,10 +121,14 @@ export async function processSubmission(job: Job) {
       })),
     };
   } catch (error) {
-    console.error(`[Submission Processor] Error processing submission:`, error);
+    const errorMsg = error instanceof Error ? error.message : String(error);
+    console.error(`[Submission Processor] Error processing submission: ${errorMsg}`);
 
     // Transition to failed (guarded — won't corrupt if state already changed)
-    await transitionProject(prisma, research_project_id, 'processing', 'failed');
+    const failed = await transitionProject(prisma, research_project_id, 'processing', 'failed');
+    if (failed.transitioned) {
+      await publishProgressUpdate(prisma, redisConnection, research_project_id);
+    }
 
     throw error;
   }
