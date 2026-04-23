@@ -4,9 +4,12 @@ import { AgentRegistry } from '../agents/agent.registry';
 import { TaskContext, AgentResult } from '../agents/agent.interface';
 
 /**
- * Expert Agent Service
- * Routes tasks to appropriate expert agents using the Agent Registry
- * Manages database operations for task execution and result storage
+ * Expert Agent Service — pure execution layer.
+ *
+ * Routes tasks to the correct expert agent via the Agent Registry, loads
+ * project context from DB, and returns the result. ALL state-management
+ * (status transitions, result persistence) is the responsibility of the
+ * calling worker processor, which uses guarded state-machine transitions.
  */
 @Injectable()
 export class ExpertAgentService {
@@ -17,17 +20,11 @@ export class ExpertAgentService {
     private readonly prisma: PrismaService,
   ) {}
 
-  /**
-   * Execute expert agent task
-   * @param task Task information
-   * @returns Structured result data and markdown report
-   */
   async executeTask(task: {
     task_id: string;
     task_name: string;
     assigned_agent: string;
     research_project_id: string;
-    task_row_id?: string;
   }): Promise<{
     success: boolean;
     result_data: Record<string, any>;
@@ -47,15 +44,13 @@ export class ExpertAgentService {
       );
       agent = this.agentRegistry.get('backup_agent');
       if (!agent) {
-        this.logger.error(
-          `Backup agent not found. Using error fallback.`,
-        );
+        this.logger.error('Backup agent not found. Using error fallback.');
         return {
           success: false,
-          ...this.getFallbackResponse(task.task_name, task.task_row_id),
+          ...this.getFallbackResponse(task.task_name),
           error: {
             code: 'BACKUP_AGENT_NOT_FOUND',
-            message: `Backup agent not found in registry`,
+            message: 'Backup agent not found in registry',
             retryable: false,
           },
         };
@@ -66,25 +61,7 @@ export class ExpertAgentService {
       `Executing task ${task.task_id} with agent ${agent.name} (${agent.id})`,
     );
 
-    // Update task status to 'processing' if task_row_id is provided
-    if (task.task_row_id) {
-      try {
-        await this.prisma.researchTask.update({
-          where: { id: task.task_row_id },
-          data: {
-            status: 'processing',
-            startedAt: new Date(),
-          },
-        });
-      } catch (error) {
-        this.logger.warn(
-          `Failed to update task status: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      }
-    }
-
     try {
-      // Load research project context
       const researchProject = await this.prisma.researchProject.findUnique({
         where: { id: task.research_project_id },
         select: {
@@ -121,32 +98,12 @@ export class ExpertAgentService {
         },
       };
 
-      // Execute agent
       const result = await agent.execute(context);
       const executionTime = Date.now() - startTime;
 
-      // Store results in database if task_row_id is provided
-      if (task.task_row_id) {
-        try {
-          await this.prisma.researchTask.update({
-            where: { id: task.task_row_id },
-            data: {
-              status: 'completed',
-              completedAt: new Date(),
-              executionTimeMs: executionTime,
-              resultData: result.result_data as any,
-              markdownReport: result.markdown_report,
-            },
-          });
-          this.logger.log(
-            `Task ${task.task_id} completed and stored in database (${executionTime}ms)`,
-          );
-        } catch (error) {
-          this.logger.error(
-            `Failed to store task results: ${error instanceof Error ? error.message : String(error)}`,
-          );
-        }
-      }
+      this.logger.log(
+        `Task ${task.task_id} completed in ${executionTime}ms`,
+      );
 
       return {
         success: true,
@@ -158,33 +115,13 @@ export class ExpertAgentService {
         error instanceof Error ? error.message : String(error);
 
       this.logger.error(
-        `Error executing agent ${agent.id}: ${errorMessage}`,
+        `Error executing agent ${agent.id} after ${executionTime}ms: ${errorMessage}`,
         error instanceof Error ? error.stack : undefined,
       );
 
-      // Update task status to 'failed' if task_row_id is provided
-      if (task.task_row_id) {
-        try {
-          await this.prisma.researchTask.update({
-            where: { id: task.task_row_id },
-            data: {
-              status: 'failed',
-              completedAt: new Date(),
-              executionTimeMs: executionTime,
-              errorMessage: errorMessage,
-            },
-          });
-        } catch (dbError) {
-          this.logger.error(
-            `Failed to update task status to failed: ${dbError instanceof Error ? dbError.message : String(dbError)}`,
-          );
-        }
-      }
-
-      const fallback = this.getFallbackResponse(task.task_name, task.task_row_id);
       return {
         success: false,
-        ...fallback,
+        ...this.getFallbackResponse(task.task_name),
         error: {
           code: this.classifyErrorCode(errorMessage),
           message: errorMessage,
@@ -224,39 +161,14 @@ export class ExpertAgentService {
     return 'AGENT_EXECUTION_FAILED';
   }
 
-  private getFallbackResponse(
-    taskName: string,
-    taskRowId?: string,
-  ): AgentResult {
-    const fallbackResult: AgentResult = {
+  private getFallbackResponse(taskName: string): AgentResult {
+    return {
       result_data: {
         error: 'Agent execution failed',
         task_name: taskName,
       },
       markdown_report: `# ${taskName}\n\n## Error\nAgent execution failed. Please retry or contact support.`,
     };
-
-    // Store fallback result in database if task_row_id is provided
-    if (taskRowId) {
-      this.prisma.researchTask
-        .update({
-          where: { id: taskRowId },
-          data: {
-            status: 'failed',
-            completedAt: new Date(),
-            resultData: fallbackResult.result_data as any,
-            markdownReport: fallbackResult.markdown_report,
-            errorMessage: 'Agent execution failed - fallback response used',
-          },
-        })
-        .catch((error) => {
-          this.logger.error(
-            `Failed to store fallback result: ${error instanceof Error ? error.message : String(error)}`,
-          );
-        });
-    }
-
-    return fallbackResult;
   }
 }
 

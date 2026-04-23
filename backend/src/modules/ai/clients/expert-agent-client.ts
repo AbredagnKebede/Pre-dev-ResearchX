@@ -81,7 +81,6 @@ export async function callExpertAgent(task: {
   task_name: string;
   assigned_agent: string;
   research_project_id: string;
-  task_row_id?: string;
 }): Promise<{
   success: boolean;
   result_data: Record<string, any>;
