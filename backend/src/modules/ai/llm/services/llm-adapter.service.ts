@@ -24,11 +24,13 @@ import { TokenUsageService } from './token-usage.service';
 import { RateLimiterService } from './rate-limiter.service';
 import { TokenEstimator } from '../utils/token-estimator.util';
 import { ModelSelectorService } from './model-selector.service';
+import { ProviderCircuitBreaker } from '../utils/circuit-breaker.util';
 
 @Injectable()
 export class LLMAdapterService {
   private readonly logger = new Logger(LLMAdapterService.name);
   private providers: Map<LLMProviderName, LLMProvider>;
+  private readonly circuitBreaker = new ProviderCircuitBreaker();
   private readonly maxRetries = 3;
   private readonly baseDelayMs = 1000;
   private readonly maxDelayMs = 10000;
@@ -62,6 +64,18 @@ export class LLMAdapterService {
     const errors: Array<{ provider: string; error: Error }> = [];
 
     for (const providerName of providersToTry) {
+      // Circuit breaker: skip providers in cooldown
+      if (!this.circuitBreaker.isAvailable(providerName)) {
+        this.logger.debug(
+          `Skipping provider ${providerName} (circuit open)`,
+        );
+        errors.push({
+          provider: providerName,
+          error: new Error('Circuit breaker open — provider in cooldown'),
+        });
+        continue;
+      }
+
       const provider = this.providers.get(providerName);
       if (!provider) {
         this.logger.warn(`Provider ${providerName} not available`);
@@ -104,6 +118,8 @@ export class LLMAdapterService {
           selectedModel,
         );
 
+        this.circuitBreaker.recordSuccess(providerName);
+
         if (providerName !== primaryProvider) {
           this.logger.warn(`Used fallback provider ${providerName} instead of ${primaryProvider}`);
         }
@@ -122,6 +138,7 @@ export class LLMAdapterService {
         const err = error instanceof Error ? error : new Error(String(error));
         errors.push({ provider: providerName, error: err });
 
+        this.circuitBreaker.recordFailure(providerName);
         this.logger.warn(`Provider ${providerName} failed: ${err.message}`);
 
         // If it's a rate limit error, record it for cooldown
