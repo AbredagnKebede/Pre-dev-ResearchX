@@ -66,29 +66,82 @@ const submissionsWorker = new Worker(
     const result = await processSubmission(job);
 
     if (result.tasks && result.tasks.length > 0) {
+      const failedEnqueues: Array<{ taskId: string; error: Error }> = [];
+
       for (const task of result.tasks) {
-        await tasksQueue.add(
-          'process-task',
-          {
-            job_id: `task-${task.task_row_id}`,
-            research_project_id: result.research_project_id,
-            task_row_id: task.task_id,
-            task_id: task.taskId,
-            task_name: task.taskId,
-            assigned_agent: task.assigned_agent,
-          },
-          {
-            jobId: `task-${task.task_row_id}`,
-            attempts: TASK_JOB_ATTEMPTS,
-            backoff: {
-              type: 'exponential',
-              delay: TASK_JOB_BACKOFF_DELAY_MS,
+        try {
+          await tasksQueue.add(
+            'process-task',
+            {
+              job_id: `task-${task.task_row_id}`,
+              research_project_id: result.research_project_id,
+              task_row_id: task.task_id,
+              task_id: task.taskId,
+              task_name: task.taskId,
+              assigned_agent: task.assigned_agent,
             },
-            removeOnComplete: { count: 50 },
-            removeOnFail: { count: 200 },
-          },
-        );
+            {
+              jobId: `task-${task.task_row_id}`,
+              attempts: TASK_JOB_ATTEMPTS,
+              backoff: {
+                type: 'exponential',
+                delay: TASK_JOB_BACKOFF_DELAY_MS,
+              },
+              removeOnComplete: { count: 50 },
+              removeOnFail: { count: 200 },
+            },
+          );
+        } catch (err) {
+          failedEnqueues.push({
+            taskId: task.task_row_id,
+            error: err instanceof Error ? err : new Error(String(err)),
+          });
+        }
       }
+
+      // Compensation: retry failed enqueues once before giving up
+      if (failedEnqueues.length > 0) {
+        console.warn(
+          `[Submissions Worker] ${failedEnqueues.length}/${result.tasks.length} tasks failed to enqueue, retrying...`,
+        );
+
+        for (const failed of failedEnqueues) {
+          const task = result.tasks.find((t) => t.task_row_id === failed.taskId);
+          if (!task) continue;
+
+          try {
+            await tasksQueue.add(
+              'process-task',
+              {
+                job_id: `task-${task.task_row_id}`,
+                research_project_id: result.research_project_id,
+                task_row_id: task.task_id,
+                task_id: task.taskId,
+                task_name: task.taskId,
+                assigned_agent: task.assigned_agent,
+              },
+              {
+                jobId: `task-${task.task_row_id}`,
+                attempts: TASK_JOB_ATTEMPTS,
+                backoff: {
+                  type: 'exponential',
+                  delay: TASK_JOB_BACKOFF_DELAY_MS,
+                },
+                removeOnComplete: { count: 50 },
+                removeOnFail: { count: 200 },
+              },
+            );
+          } catch (retryErr) {
+            // Enqueue failed twice — this is a serious Redis/queue issue.
+            // The watchdog will eventually catch the stuck project.
+            console.error(
+              `[Submissions Worker] Task ${task.task_row_id} enqueue failed after retry:`,
+              retryErr instanceof Error ? retryErr.message : retryErr,
+            );
+          }
+        }
+      }
+
       console.log(
         `[Submissions Worker] Enqueued ${result.tasks.length} tasks (attempts=${TASK_JOB_ATTEMPTS}, backoff=${TASK_JOB_BACKOFF_DELAY_MS}ms)`,
       );
