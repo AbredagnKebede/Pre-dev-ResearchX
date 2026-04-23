@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { LLMAdapterService } from '../../llm/services/llm-adapter.service';
 import { ChatMessage } from '../../llm/types/llm.types';
+import { TokenEstimator } from '../../llm/utils/token-estimator.util';
 import { parseJsonResponse } from '../utils/json-parser.util';
 import { INTEGRATION_AI_CONFIG } from '../config/integration-ai.config';
 import {
@@ -26,7 +27,62 @@ import {
 export class SynthesisOrchestrator {
   private readonly logger = new Logger(SynthesisOrchestrator.name);
 
+  // Gemini Flash 1M context is generous, but Groq/OpenRouter may have 8-32K limits.
+  // Use a conservative default that works across all fallback providers.
+  private readonly MAX_INPUT_TOKENS = parseInt(
+    process.env.SYNTHESIS_MAX_INPUT_TOKENS || '120000',
+    10,
+  );
+
   constructor(private readonly llmAdapter: LLMAdapterService) {}
+
+  /**
+   * Truncate task markdown reports proportionally if total tokens exceed the
+   * context window budget. Keeps the first 60% and last 20% of each task
+   * output to preserve introductions and conclusions.
+   */
+  private fitTasksToContextWindow(tasksData: TaskData[]): {
+    tasks: TaskData[];
+    truncated: boolean;
+  } {
+    const taskTokens = tasksData.map((task) => ({
+      task,
+      tokens: TokenEstimator.estimateTokensFromString(task.markdownReport || ''),
+    }));
+
+    const totalTokens = taskTokens.reduce((sum, t) => sum + t.tokens, 0);
+
+    if (totalTokens <= this.MAX_INPUT_TOKENS) {
+      return { tasks: tasksData, truncated: false };
+    }
+
+    const ratio = this.MAX_INPUT_TOKENS / totalTokens;
+    this.logger.warn(
+      `Synthesis input exceeds budget: ${totalTokens} tokens > ${this.MAX_INPUT_TOKENS} limit. Truncating to ${Math.round(ratio * 100)}% per task.`,
+    );
+
+    const truncatedTasks = taskTokens.map(({ task, tokens }) => {
+      // ~4 chars per token for reverse estimation
+      const targetChars = Math.floor(tokens * ratio * 4);
+      const report = task.markdownReport || '';
+
+      if (report.length <= targetChars) return task;
+
+      const keepStart = Math.floor(targetChars * 0.6);
+      const keepEnd = Math.floor(targetChars * 0.2);
+
+      return {
+        ...task,
+        markdownReport: [
+          report.substring(0, keepStart),
+          '\n\n[... section truncated for synthesis ...]\n\n',
+          report.substring(report.length - keepEnd),
+        ].join(''),
+      };
+    });
+
+    return { tasks: truncatedTasks, truncated: true };
+  }
 
   /**
    * Perform holistic analysis of the entire document
@@ -37,8 +93,13 @@ export class SynthesisOrchestrator {
   ): Promise<HolisticAnalysisResult> {
     this.logger.log('Performing holistic analysis');
 
+    const { tasks: fittedTasks, truncated } = this.fitTasksToContextWindow(tasksData);
+    if (truncated) {
+      this.logger.warn('Task outputs were truncated to fit context window for holistic analysis');
+    }
+
     const systemPrompt = HOLISTIC_ANALYSIS_SYSTEM_PROMPT;
-    const userPrompt = buildHolisticAnalysisUserPrompt(projectData, tasksData);
+    const userPrompt = buildHolisticAnalysisUserPrompt(projectData, fittedTasks);
 
     const messages: ChatMessage[] = [
       { role: 'system', content: systemPrompt },
@@ -77,8 +138,10 @@ export class SynthesisOrchestrator {
   ): Promise<string> {
     this.logger.log('Generating executive summary');
 
+    const { tasks: fittedTasks } = this.fitTasksToContextWindow(tasksData);
+
     const systemPrompt = EXECUTIVE_SUMMARY_SYSTEM_PROMPT;
-    const userPrompt = buildExecutiveSummaryUserPrompt(projectData, tasksData);
+    const userPrompt = buildExecutiveSummaryUserPrompt(projectData, fittedTasks);
 
     const messages: ChatMessage[] = [
       { role: 'system', content: systemPrompt },
@@ -112,8 +175,10 @@ export class SynthesisOrchestrator {
   ): Promise<string> {
     this.logger.log('Generating next steps');
 
+    const { tasks: fittedTasks } = this.fitTasksToContextWindow(tasksData);
+
     const systemPrompt = NEXT_STEPS_SYSTEM_PROMPT;
-    const userPrompt = buildNextStepsUserPrompt(projectData, tasksData, benchmarkScores);
+    const userPrompt = buildNextStepsUserPrompt(projectData, fittedTasks, benchmarkScores);
 
     const messages: ChatMessage[] = [
       { role: 'system', content: systemPrompt },
