@@ -36,23 +36,14 @@ export class ProjectManagerAIService {
   async decomposeIntoTasks(idea: IdeaInput): Promise<TaskOutput[]> {
     this.logger.log(`Analyzing idea: "${idea.title}"`);
 
-    try {
-      const response = await this.callLLMForDecomposition(idea);
-      const tasks = this.processLLMResponse(response, idea);
+    const response = await this.callLLMForDecomposition(idea);
+    const tasks = this.processLLMResponse(response, idea);
 
-      this.logger.log(
-        `Successfully decomposed idea into ${tasks.length} tasks`,
-      );
+    this.logger.log(
+      `Successfully decomposed idea into ${tasks.length} tasks`,
+    );
 
-      return tasks;
-    } catch (error) {
-      this.logger.error(
-        `Failed to decompose idea: ${error instanceof Error ? error.message : String(error)}`,
-        error instanceof Error ? error.stack : undefined,
-      );
-
-      return this.getFallbackTasks(idea);
-    }
+    return tasks;
   }
 
   private async callLLMForDecomposition(
@@ -156,9 +147,5 @@ export class ProjectManagerAIService {
     return tasks;
   }
 
-  private getFallbackTasks(_idea: IdeaInput): TaskOutput[] {
-    this.logger.warn('Using fallback task list due to LLM failure');
-    return [...PROJECT_MANAGER_AI_CONFIG.FALLBACK_TASKS];
-  }
 }
 
