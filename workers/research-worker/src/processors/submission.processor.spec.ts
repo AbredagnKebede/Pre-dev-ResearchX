@@ -1,11 +1,15 @@
 // ── Mock layer ───────────────────────────────────────────────────────────
 
-const prismaMocks = {
-  researchProject: { findUnique: jest.fn() },
+const prismaMocks: any = {
+  researchProject: { findUnique: jest.fn(), updateMany: jest.fn() },
   researchTask: {
     createMany: jest.fn().mockResolvedValue({ count: 2 }),
     findMany: jest.fn().mockResolvedValue([]),
   },
+  outboxEvent: {
+    createMany: jest.fn().mockResolvedValue({ count: 2 }),
+  },
+  $transaction: jest.fn((cb) => cb(prismaMocks)),
 };
 
 jest.mock('@prisma/client', () => ({
@@ -55,6 +59,16 @@ jest.mock('@backend/modules/ai/clients/project-manager-client', () => ({
 
 const stateMachineMocks = {
   transitionProject: jest.fn().mockResolvedValue({ transitioned: true }),
+  claimWorkflowStep: jest.fn().mockResolvedValue({ claimed: true, stepId: 'step-1', attemptsMade: 1 }),
+  ensureWorkflowSteps: jest.fn().mockResolvedValue(undefined),
+  transitionWorkflowStep: jest.fn().mockResolvedValue({ transitioned: true }),
+  heartbeatWorkflowStep: jest.fn().mockResolvedValue({ updated: true }),
+  MAX_TASK_ATTEMPTS: 5,
+  WORKFLOW_STEP_TYPES: {
+    SUBMISSION: 'submission',
+    TASK_EXECUTION: 'task_execution',
+    QUALITY_GATE: 'quality_gate',
+  },
 };
 jest.mock('@workers/shared/state-machine', () => stateMachineMocks);
 
@@ -115,12 +129,17 @@ describe('processSubmission', () => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
 
     stateMachineMocks.transitionProject.mockResolvedValue({ transitioned: true });
+    stateMachineMocks.heartbeatWorkflowStep.mockResolvedValue({ updated: true });
     prismaMocks.researchProject.findUnique.mockResolvedValue({
       id: PROJECT_ID,
+      ownerId: 'd4444444-4444-4444-4444-444444444444',
       title: 'Test Project',
       description: 'Test desc',
       industry: 'Tech',
+      implementationIntent: 'launch',
+      owner: { subscriptions: [{ tier: 'basic' }] },
     });
+    prismaMocks.researchProject.updateMany.mockResolvedValue({ count: 1 });
     callProjectManagerAIMock.mockResolvedValue(PM_TASKS);
     prismaMocks.researchTask.createMany.mockResolvedValue({ count: CREATED_TASK_ROWS.length });
     prismaMocks.researchTask.findMany.mockResolvedValue(CREATED_TASK_ROWS);
@@ -167,6 +186,21 @@ describe('processSubmission', () => {
       expect(result.research_project_id).toBe(PROJECT_ID);
       expect(result.tasks).toHaveLength(2);
       expect(result.tasks[0]).toHaveProperty('task_row_id');
+      expect(prismaMocks.outboxEvent.createMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          skipDuplicates: true,
+          data: expect.arrayContaining([
+            expect.objectContaining({
+              idempotencyKey: 'task-row-0',
+              aggregateType: 'research_task',
+              payload: expect.objectContaining({
+                queueName: 'research-tasks',
+                jobName: 'process-task',
+              }),
+            }),
+          ]),
+        }),
+      );
     });
 
     it('calls PM AI with project context', async () => {
@@ -174,9 +208,13 @@ describe('processSubmission', () => {
 
       expect(callProjectManagerAIMock).toHaveBeenCalledWith(
         expect.objectContaining({
+          researchProjectId: PROJECT_ID,
+          tenantId: 'd4444444-4444-4444-4444-444444444444',
+          subscriptionTier: 'basic',
           title: 'Test Project',
           description: 'Test desc',
           industry: 'Tech',
+          implementationIntent: 'launch',
         }),
       );
     });
@@ -217,6 +255,102 @@ describe('processSubmission', () => {
       expect(call.data[0]).toEqual(
         expect.objectContaining({ taskId: 'st1', coverageTags: [] }),
       );
+    });
+
+    it('does not persist hallucinated OSINT tasks for non-Premium+ projects', async () => {
+      callProjectManagerAIMock.mockResolvedValueOnce([
+        {
+          task_id: 'osint',
+          task_name: 'Open-Source Intelligence Brief',
+          assigned_agent: 'osint_ai',
+          coverage_tags: ['osint'],
+        },
+      ]);
+
+      await processSubmission(makeJob());
+
+      const call = prismaMocks.researchTask.createMany.mock.calls[0][0];
+      expect(call.data).toEqual([
+        expect.objectContaining({
+          taskId: 'osint',
+          assignedAgent: 'market_intelligence_ai',
+          coverageTags: [],
+        }),
+      ]);
+      const { metrics } = jest.requireMock('@workers/shared/metrics');
+      expect(metrics.increment).toHaveBeenCalledWith(
+        'pm_unauthorized_agent_total',
+        {
+          agent: 'osint_ai',
+          replacement: 'market_intelligence_ai',
+          tier: 'basic',
+        },
+      );
+    });
+
+    it('defaults missing subscription data to free and blocks persisted OSINT tasks', async () => {
+      prismaMocks.researchProject.findUnique.mockResolvedValueOnce({
+        id: PROJECT_ID,
+        title: 'Missing Tier Project',
+        description: 'Missing tier desc',
+        industry: 'Tech',
+        implementationIntent: 'fundraise',
+        owner: { subscriptions: [] },
+      });
+      callProjectManagerAIMock.mockResolvedValueOnce([
+        {
+          task_id: 'osint',
+          task_name: 'Open-Source Intelligence Brief',
+          assigned_agent: 'osint_ai',
+          coverage_tags: ['osint'],
+        },
+      ]);
+
+      await processSubmission(makeJob());
+
+      expect(callProjectManagerAIMock).toHaveBeenCalledWith(
+        expect.objectContaining({ subscriptionTier: 'free' }),
+      );
+      const call = prismaMocks.researchTask.createMany.mock.calls[0][0];
+      expect(call.data).toEqual([
+        expect.objectContaining({
+          assignedAgent: 'market_intelligence_ai',
+          coverageTags: [],
+        }),
+      ]);
+    });
+
+    it('allows Premium+ submission flow to persist OSINT tasks from PM routing', async () => {
+      prismaMocks.researchProject.findUnique.mockResolvedValueOnce({
+        id: PROJECT_ID,
+        title: 'Premium Project',
+        description: 'Premium desc',
+        industry: 'Tech',
+        implementationIntent: 'fundraise',
+        owner: { subscriptions: [{ tier: 'premium' }] },
+      });
+      callProjectManagerAIMock.mockResolvedValueOnce([
+        {
+          task_id: 'osint',
+          task_name: 'Open-Source Intelligence Brief',
+          assigned_agent: 'osint_ai',
+          coverage_tags: ['osint'],
+        },
+      ]);
+
+      await processSubmission(makeJob());
+
+      expect(callProjectManagerAIMock).toHaveBeenCalledWith(
+        expect.objectContaining({ subscriptionTier: 'premium' }),
+      );
+      const call = prismaMocks.researchTask.createMany.mock.calls[0][0];
+      expect(call.data).toEqual([
+        expect.objectContaining({
+          taskId: 'osint',
+          assignedAgent: 'osint_ai',
+          coverageTags: ['osint'],
+        }),
+      ]);
     });
 
     it('includes human-readable task_name in every returned task (not the synthetic task_id)', async () => {
@@ -288,8 +422,39 @@ describe('processSubmission', () => {
 
       expect(callProjectManagerAIMock).toHaveBeenCalledWith(
         expect.objectContaining({
+          researchProjectId: PROJECT_ID,
           title: 'Retry Project',
           description: 'Retry desc',
+        }),
+      );
+      expect(result.tasks).toHaveLength(2);
+    });
+
+    it('retries PM decomposition for watchdog zero-task recovery jobs', async () => {
+      stateMachineMocks.transitionProject.mockResolvedValue({ transitioned: false });
+      prismaMocks.researchProject.findUnique.mockResolvedValue({
+        id: PROJECT_ID,
+        ownerId: 'd4444444-4444-4444-4444-444444444444',
+        title: 'Recovered Project',
+        description: 'Recovered desc',
+        industry: 'Tech',
+        implementationIntent: 'launch',
+        status: 'processing',
+        owner: { subscriptions: [{ tier: 'basic' }] },
+      });
+      prismaMocks.researchTask.findMany
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce(CREATED_TASK_ROWS);
+
+      const result = await processSubmission(
+        makeJob({ recovery_reason: 'processing_zero_tasks' }),
+      );
+
+      expect(callProjectManagerAIMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          researchProjectId: PROJECT_ID,
+          title: 'Recovered Project',
+          description: 'Recovered desc',
         }),
       );
       expect(result.tasks).toHaveLength(2);
@@ -334,6 +499,29 @@ describe('processSubmission', () => {
         processSubmission(makeJob({}, { attemptsMade: 1, opts: { attempts: 2 } })),
       ).rejects.toThrow('LLM down');
 
+      expect(stateMachineMocks.transitionProject).toHaveBeenCalledWith(
+        expect.anything(),
+        PROJECT_ID,
+        'processing',
+        'failed',
+      );
+    });
+
+    it('does not retry PM budget exhaustion and marks the project budget-exhausted', async () => {
+      const budgetError = new Error('Project exceeded llm_calls budget');
+      budgetError.name = 'LLMBudgetExceededError';
+      const discard = jest.fn();
+      callProjectManagerAIMock.mockRejectedValue(budgetError);
+
+      await expect(processSubmission(makeJob({}, { discard }))).rejects.toThrow(
+        'Project exceeded llm_calls budget',
+      );
+
+      expect(discard).toHaveBeenCalledTimes(1);
+      expect(prismaMocks.researchProject.updateMany).toHaveBeenCalledWith({
+        where: { id: PROJECT_ID, budgetExceededAt: null },
+        data: { budgetExceededAt: expect.any(Date) },
+      });
       expect(stateMachineMocks.transitionProject).toHaveBeenCalledWith(
         expect.anything(),
         PROJECT_ID,
