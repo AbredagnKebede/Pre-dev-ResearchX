@@ -9,21 +9,33 @@ if (!process.env.DATABASE_URL) {
 }
 
 import { Job } from 'bullmq';
-import { Queue } from 'bullmq';
-import { getWorkerPrisma, getWorkerRedisConnection } from '@workers/shared/dependencies';
+import { getWorkerPrisma } from '@workers/shared/dependencies';
 import { createLogger } from '@workers/shared/logger';
 import { metrics } from '@workers/shared/metrics';
-import { transitionProject, transitionReportVersion } from '@workers/shared/state-machine';
+import {
+  ensureWorkflowSteps,
+  MAX_TASK_ATTEMPTS,
+  transitionProject,
+  transitionReportVersion,
+  WORKFLOW_STEP_TYPES,
+} from '@workers/shared/state-machine';
+import { FLAGS } from '@workers/shared/feature-flags';
 import { RefinementJobPayloadSchema } from '@workers/shared/schemas/job-payload.schemas';
+import { QUEUE_NAMES } from '@backend/common/queues/queue-names';
+import {
+  buildQueueOutboxPayload,
+  createQueueOutboxEvents,
+} from '@backend/common/outbox/outbox-events';
 
 const prisma = getWorkerPrisma();
-const redisConnection = getWorkerRedisConnection();
 const logger = createLogger('refinement-processor');
-
-const tasksQueue = new Queue('research-tasks', { connection: redisConnection });
 
 const TASK_JOB_ATTEMPTS = parseInt(process.env.TASK_JOB_ATTEMPTS || '3', 10);
 const TASK_JOB_BACKOFF_DELAY_MS = parseInt(process.env.TASK_JOB_BACKOFF_DELAY_MS || '30000', 10);
+
+function workflowStepsEnabled(): boolean {
+  return FLAGS.WORKFLOW_SHADOW || FLAGS.WORKFLOW_CUTOVER;
+}
 
 /**
  * Thin refinement orchestrator — creates tasks and returns immediately.
@@ -84,32 +96,120 @@ export async function processRefinement(job: Job) {
       return { research_project_id, status: 'skipped' };
     }
 
-    // Idempotent task creation: INSERT ... ON CONFLICT DO NOTHING.
-    // The DB-level partial unique index ux_tasks_refinement_unique on
-    // (research_project_id, refinement_version_id, task_id) prevents duplicates.
-    // skipDuplicates silently ignores rows that already exist so re-deliveries
-    // of this job are a no-op for already-created tasks.
-    await prisma.researchTask.createMany({
-      data: affected_tasks.map((task: any) => ({
-        researchProjectId: research_project_id,
-        refinementVersionId: report_version_id,
-        taskId: task.task_id,
-        taskName: task.task_name,
-        assignedAgent: task.assigned_agent,
-        status: 'pending' as const,
-      })),
-      skipDuplicates: true,
-    });
+    const createdTasks = await prisma.$transaction(async (tx) => {
+      await tx.researchTask.createMany({
+        data: affected_tasks.map((task: any) => ({
+          researchProjectId: research_project_id,
+          refinementVersionId: report_version_id,
+          taskId: task.task_id,
+          taskName: task.task_name,
+          assignedAgent: task.assigned_agent,
+          status: 'pending' as const,
+        })),
+        skipDuplicates: true,
+      });
 
-    // Fetch the canonical task rows (whether just-created or already-existing)
-    // so we can enqueue only the pending ones (avoids re-enqueuing completed/processing)
-    const createdTasks = await prisma.researchTask.findMany({
-      where: {
-        researchProjectId: research_project_id,
-        refinementVersionId: report_version_id,
-        status: 'pending',
-      },
-      select: { id: true, taskId: true, taskName: true, assignedAgent: true },
+      // Fetch canonical rows so retries recreate missing outbox rows only for pending tasks.
+      const pendingTasks = await tx.researchTask.findMany({
+        where: {
+          researchProjectId: research_project_id,
+          refinementVersionId: report_version_id,
+          status: 'pending',
+        },
+        select: { id: true, taskId: true, taskName: true, assignedAgent: true },
+      });
+
+      await createQueueOutboxEvents(
+        tx as any,
+        pendingTasks.map((task) => ({
+          idempotencyKey: `task-${task.id}`,
+          aggregateType: 'research_task',
+          aggregateId: task.id,
+          metadata: {
+            correlation_id,
+            report_version_id,
+          },
+          payload: buildQueueOutboxPayload(
+            QUEUE_NAMES.RESEARCH_TASKS,
+            'process-task',
+            {
+              job_id: `task-${task.id}`,
+              correlation_id,
+              research_project_id,
+              task_row_id: task.id,
+              task_id: task.taskId,
+              task_name: task.taskName,
+              assigned_agent: task.assignedAgent,
+              refinement_version_id: report_version_id,
+            },
+            {
+              jobId: `task-${task.id}`,
+              attempts: TASK_JOB_ATTEMPTS,
+              backoff: {
+                type: 'exponential',
+                delay: TASK_JOB_BACKOFF_DELAY_MS,
+              },
+              removeOnComplete: { count: 50 },
+              removeOnFail: { count: 200 },
+            },
+          ),
+        })),
+      );
+
+      if (workflowStepsEnabled()) {
+        try {
+          await ensureWorkflowSteps(
+            tx as any,
+            pendingTasks.flatMap((task) => [
+              {
+                researchProjectId: research_project_id,
+                stepType: WORKFLOW_STEP_TYPES.TASK_EXECUTION,
+                stepKey: task.id,
+                maxAttempts: MAX_TASK_ATTEMPTS,
+                correlationId: correlation_id,
+                phase: 'refining',
+                metadata: {
+                  report_version_id,
+                  task_id: task.taskId,
+                  task_name: task.taskName,
+                  assigned_agent: task.assignedAgent,
+                },
+              },
+              {
+                researchProjectId: research_project_id,
+                stepType: WORKFLOW_STEP_TYPES.QUALITY_GATE,
+                stepKey: task.id,
+                maxAttempts: MAX_TASK_ATTEMPTS,
+                correlationId: correlation_id,
+                phase: 'refining',
+                metadata: {
+                  report_version_id,
+                  task_id: task.taskId,
+                  task_name: task.taskName,
+                  assigned_agent: task.assignedAgent,
+                },
+              },
+            ]),
+          );
+          await (tx as any).researchWorkflow.updateMany({
+            where: { researchProjectId: research_project_id },
+            data: {
+              phase: 'refining',
+              totalTasks: pendingTasks.length,
+            },
+          });
+        } catch (error) {
+          metrics.increment('workflow_step_shadow_error_total', {
+            step_type: WORKFLOW_STEP_TYPES.TASK_EXECUTION,
+          });
+          if (FLAGS.WORKFLOW_CUTOVER) throw error;
+          jobLogger.warn('Workflow refinement task step shadow creation failed', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+
+      return pendingTasks;
     });
 
     jobLogger.info('Created refinement tasks', {
@@ -117,38 +217,11 @@ export async function processRefinement(job: Job) {
       taskCount: createdTasks.length,
     });
 
-    // Enqueue each task job with refinement context in payload
-    for (const task of createdTasks) {
-      await tasksQueue.add(
-        'process-task',
-        {
-          job_id: `task-${task.id}`,
-          correlation_id,
-          research_project_id,
-          task_row_id: task.id,
-          task_id: task.taskId,
-          task_name: task.taskName,
-          assigned_agent: task.assignedAgent,
-          refinement_version_id: report_version_id,
-        },
-        {
-          jobId: `task-${task.id}`,
-          attempts: TASK_JOB_ATTEMPTS,
-          backoff: {
-            type: 'exponential',
-            delay: TASK_JOB_BACKOFF_DELAY_MS,
-          },
-          removeOnComplete: { count: 50 },
-          removeOnFail: { count: 200 },
-        },
-      );
-    }
-
     metrics.observe('queue_job_duration_seconds', (Date.now() - startedAt) / 1000, {
       queue_name: 'research-refinements',
       status: 'success',
     });
-    jobLogger.info('Enqueued refinement tasks', {
+    jobLogger.info('Created outbox events for refinement tasks', {
       taskCount: createdTasks.length,
     });
 

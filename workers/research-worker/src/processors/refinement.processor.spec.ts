@@ -1,12 +1,16 @@
 // ── Mock layer ───────────────────────────────────────────────────────────
 
-const prismaMocks = {
+const prismaMocks: any = {
   researchProject: { findUnique: jest.fn() },
   reportVersion: { findUnique: jest.fn() },
   researchTask: {
     createMany: jest.fn().mockResolvedValue({ count: 2 }),
     findMany: jest.fn(),
   },
+  outboxEvent: {
+    createMany: jest.fn().mockResolvedValue({ count: 2 }),
+  },
+  $transaction: jest.fn((callback) => callback(prismaMocks)),
 };
 
 jest.mock('@prisma/client', () => ({
@@ -45,15 +49,15 @@ jest.mock('@workers/shared/redis', () => ({
   createConnection: jest.fn().mockReturnValue({}),
 }));
 
-const tasksQueueMock = { add: jest.fn().mockResolvedValue(undefined) };
-
-jest.mock('bullmq', () => ({
-  Queue: jest.fn().mockImplementation(() => tasksQueueMock),
-}));
-
 const stateMachineMocks = {
   transitionProject: jest.fn().mockResolvedValue({ transitioned: true }),
   transitionReportVersion: jest.fn().mockResolvedValue({ transitioned: true }),
+  ensureWorkflowSteps: jest.fn().mockResolvedValue(undefined),
+  MAX_TASK_ATTEMPTS: 5,
+  WORKFLOW_STEP_TYPES: {
+    TASK_EXECUTION: 'task_execution',
+    QUALITY_GATE: 'quality_gate',
+  },
 };
 jest.mock('@workers/shared/state-machine', () => stateMachineMocks);
 
@@ -167,8 +171,20 @@ describe('processRefinement', () => {
         expect.objectContaining({ skipDuplicates: true }),
       );
 
-      // Task jobs enqueued
-      expect(tasksQueueMock.add).toHaveBeenCalledTimes(2);
+      expect(prismaMocks.outboxEvent.createMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          skipDuplicates: true,
+          data: expect.arrayContaining([
+            expect.objectContaining({
+              aggregateType: 'research_task',
+              payload: expect.objectContaining({
+                queueName: 'research-tasks',
+                jobName: 'process-task',
+              }),
+            }),
+          ]),
+        }),
+      );
 
       expect(result).toMatchObject({
         research_project_id: PROJECT_ID,
@@ -181,7 +197,7 @@ describe('processRefinement', () => {
     it('enqueues each task with refinement context in payload', async () => {
       await processRefinement(makeJob({ correlation_id: CORRELATION_ID }));
 
-      const firstCallPayload = tasksQueueMock.add.mock.calls[0][1];
+      const firstCallPayload = prismaMocks.outboxEvent.createMany.mock.calls[0][0].data[0].payload.data;
       expect(firstCallPayload).toMatchObject({
         correlation_id: CORRELATION_ID,
         research_project_id: PROJECT_ID,
@@ -205,7 +221,7 @@ describe('processRefinement', () => {
         'refining',
       );
       expect(prismaMocks.researchTask.createMany).toHaveBeenCalledTimes(1);
-      expect(tasksQueueMock.add).toHaveBeenCalledTimes(2);
+      expect(prismaMocks.outboxEvent.createMany.mock.calls[0][0].data).toHaveLength(2);
       expect(result.status).toBe('tasks_enqueued');
     });
 
@@ -219,8 +235,7 @@ describe('processRefinement', () => {
       expect(prismaMocks.researchTask.createMany).toHaveBeenCalledWith(
         expect.objectContaining({ skipDuplicates: true }),
       );
-      // Still enqueues the pending tasks discovered via findMany
-      expect(tasksQueueMock.add).toHaveBeenCalledTimes(2);
+      expect(prismaMocks.outboxEvent.createMany.mock.calls[0][0].data).toHaveLength(2);
       expect(result.status).toBe('tasks_enqueued');
     });
 
@@ -231,7 +246,7 @@ describe('processRefinement', () => {
 
       const result = await processRefinement(makeJob());
 
-      expect(tasksQueueMock.add).toHaveBeenCalledTimes(1);
+      expect(prismaMocks.outboxEvent.createMany.mock.calls[0][0].data).toHaveLength(1);
       expect(result.tasks_created).toBe(1);
     });
   });
@@ -246,7 +261,7 @@ describe('processRefinement', () => {
 
       expect(result.status).toBe('skipped');
       expect(prismaMocks.researchTask.createMany).not.toHaveBeenCalled();
-      expect(tasksQueueMock.add).not.toHaveBeenCalled();
+      expect(prismaMocks.outboxEvent.createMany).not.toHaveBeenCalled();
     });
 
     it('skips when project is neither completed nor refining', async () => {
@@ -260,7 +275,7 @@ describe('processRefinement', () => {
       expect(result.status).toBe('skipped');
       expect(stateMachineMocks.transitionProject).not.toHaveBeenCalled();
       expect(prismaMocks.researchTask.createMany).not.toHaveBeenCalled();
-      expect(tasksQueueMock.add).not.toHaveBeenCalled();
+      expect(prismaMocks.outboxEvent.createMany).not.toHaveBeenCalled();
     });
   });
 
