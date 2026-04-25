@@ -12,7 +12,7 @@ afterAll(() => {
   process.env = { ...ORIGINAL_ENV };
 });
 
-const prismaMocks = {
+const prismaMocks: any = {
   researchTask: { findMany: jest.fn() },
   reportVersion: {
     findFirst: jest.fn(),
@@ -21,6 +21,14 @@ const prismaMocks = {
     upsert: jest.fn(),
     updateMany: jest.fn().mockResolvedValue({ count: 1 }),
   },
+  outboxEvent: {
+    upsert: jest.fn().mockResolvedValue({}),
+  },
+  benchmarkScore: {
+    findUnique: jest.fn(),
+    upsert: jest.fn().mockResolvedValue({}),
+  },
+  $transaction: jest.fn((callback) => callback(prismaMocks)),
 };
 
 jest.mock('@prisma/client', () => ({
@@ -56,17 +64,11 @@ jest.mock('path', () => ({
   resolve: jest.fn((...args: string[]) => args.join('/')),
 }));
 
-const pdfQueueMock = { add: jest.fn().mockResolvedValue(undefined) };
-
-jest.mock('bullmq', () => ({
-  Queue: jest.fn().mockImplementation(() => pdfQueueMock),
-}));
-
 const callIntegrationAIMock = jest.fn();
 const callIntegrationAIPartialMock = jest.fn();
 jest.mock('@backend/modules/ai/clients/integration-client', () => ({
-  callIntegrationAI: callIntegrationAIMock,
-  callIntegrationAIPartial: callIntegrationAIPartialMock,
+  callIntegrationAIWithMetadata: callIntegrationAIMock,
+  callIntegrationAIPartialWithMetadata: callIntegrationAIPartialMock,
 }));
 
 const payloadParseMock = jest.fn((data: any) => data);
@@ -97,6 +99,66 @@ function makeJob(overrides: Record<string, unknown> = {}) {
   } as any;
 }
 
+function makeSynthesisResult(markdownReport: string) {
+  return {
+    markdownReport,
+    synthesisResults: {
+      holisticAnalysis: {
+        gaps: [],
+        cross_references: [],
+        thematic_connections: [],
+        coherence_issues: [],
+      },
+      executiveSummary: 'Executive summary',
+      nextSteps: 'Next steps',
+      benchmarkScores: {
+        scores: {
+          market_viability: 7,
+          implementation_difficulty: 5,
+          competitive_advantage: 6,
+          financial_feasibility: 6,
+          overall_success_probability: 7,
+        },
+        reasoning: {
+          market_viability: { score: 7, factors: [], evidence: [], concerns: [] },
+          implementation_difficulty: { score: 5, factors: [], evidence: [], concerns: [] },
+          competitive_advantage: { score: 6, factors: [], evidence: [], concerns: [] },
+          financial_feasibility: { score: 6, factors: [], evidence: [], concerns: [] },
+          overall_success_probability: { score: 7, factors: [], evidence: [], concerns: [] },
+        },
+      },
+      components: {
+        holisticAnalysis: {
+          status: 'success',
+          content: {
+            gaps: [],
+            cross_references: [],
+            thematic_connections: [],
+            coherence_issues: [],
+          },
+          quality_score: 1,
+        },
+        executiveSummary: {
+          status: 'success',
+          content: 'Executive summary',
+          quality_score: 1,
+        },
+        nextSteps: {
+          status: 'success',
+          content: 'Next steps',
+          quality_score: 1,
+        },
+      },
+      quality: {
+        status: 'passed',
+        score: 1,
+        findings: [],
+        pdfAllowed: true,
+      },
+    },
+  };
+}
+
 async function loadProcessor() {
   jest.resetModules();
   // Re-import the FLAGS module under the new env so synthesis sees the flag.
@@ -108,9 +170,8 @@ describe('processSynthesis — Step 13 content idempotency', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     incrementMock.mockClear();
-    pdfQueueMock.add.mockClear();
-    callIntegrationAIMock.mockResolvedValue('## Synthesized\nContent');
-    callIntegrationAIPartialMock.mockResolvedValue('## Refined\nContent');
+    callIntegrationAIMock.mockResolvedValue(makeSynthesisResult('## Synthesized\nContent'));
+    callIntegrationAIPartialMock.mockResolvedValue(makeSynthesisResult('## Refined\nContent'));
 
     prismaMocks.researchTask.findMany.mockResolvedValue([COMPLETED_TASK]);
     prismaMocks.reportVersion.upsert.mockResolvedValue({
@@ -120,6 +181,9 @@ describe('processSynthesis — Step 13 content idempotency', () => {
     });
     prismaMocks.reportVersion.findFirst.mockResolvedValue(null);
     prismaMocks.reportVersion.findUnique.mockResolvedValue(null);
+    prismaMocks.outboxEvent.upsert.mockResolvedValue({});
+    prismaMocks.benchmarkScore.findUnique.mockResolvedValue(null);
+    prismaMocks.benchmarkScore.upsert.mockResolvedValue({});
   });
 
   describe('flag OFF (default)', () => {
@@ -139,13 +203,19 @@ describe('processSynthesis — Step 13 content idempotency', () => {
       expect(calls).not.toContain('synthesis_checksum_cache_miss_total');
     });
 
-    it('does NOT write synthesisInputChecksum on the new report version', async () => {
+    it('writes synthesis audit metadata without consulting the cache', async () => {
       const { processSynthesis } = await loadProcessor();
       await processSynthesis(makeJob());
 
       const upsertArgs = prismaMocks.reportVersion.upsert.mock.calls[0][0];
-      expect(upsertArgs.create.synthesisInputChecksum).toBeUndefined();
-      expect(upsertArgs.update.synthesisInputChecksum).toBeUndefined();
+      expect(upsertArgs.create.synthesisInputChecksum).toMatch(/^[0-9a-f]{64}$/);
+      expect(upsertArgs.update.synthesisInputChecksum).toMatch(/^[0-9a-f]{64}$/);
+      expect(upsertArgs.create.synthesisPromptVersion).toBe(
+        'integration-synthesis-prompt-v1',
+      );
+      expect(upsertArgs.create.synthesisSchemaVersion).toBe(
+        'integration-synthesis-schema-v1',
+      );
     });
   });
 
@@ -167,6 +237,8 @@ describe('processSynthesis — Step 13 content idempotency', () => {
             status: { in: ['ready', 'pdf_pending'] },
             markdownContent: { not: null },
             synthesisInputChecksum: expect.stringMatching(/^[0-9a-f]{64}$/),
+            synthesisPromptVersion: 'integration-synthesis-prompt-v1',
+            synthesisSchemaVersion: 'integration-synthesis-schema-v1',
           }),
         }),
       );
@@ -174,6 +246,18 @@ describe('processSynthesis — Step 13 content idempotency', () => {
 
       const upsertArgs = prismaMocks.reportVersion.upsert.mock.calls[0][0];
       expect(upsertArgs.create.synthesisInputChecksum).toMatch(/^[0-9a-f]{64}$/);
+      expect(upsertArgs.create.synthesisPromptVersion).toBe(
+        'integration-synthesis-prompt-v1',
+      );
+      expect(upsertArgs.create.synthesisSchemaVersion).toBe(
+        'integration-synthesis-schema-v1',
+      );
+      expect(upsertArgs.update.synthesisPromptVersion).toBe(
+        'integration-synthesis-prompt-v1',
+      );
+      expect(upsertArgs.update.synthesisSchemaVersion).toBe(
+        'integration-synthesis-schema-v1',
+      );
 
       const incrementCalls = incrementMock.mock.calls.map((c) => c[0]);
       expect(incrementCalls).toContain('synthesis_checksum_cache_miss_total');
@@ -182,11 +266,20 @@ describe('processSynthesis — Step 13 content idempotency', () => {
 
     it('cache hit: skips integration AI, reuses cached markdown, emits hit metric', async () => {
       const cachedMarkdown = '## Cached Synthesis\nReused content';
+      const cachedBenchmarkScore = {
+        marketViability: 8,
+        implementationDifficulty: 4,
+        competitiveAdvantage: 7,
+        financialFeasibility: 6,
+        overallSuccessProbability: 8,
+        reasoning: { market_viability: { score: 8 } },
+      };
       prismaMocks.reportVersion.findFirst.mockResolvedValue({
         id: 'cached-version-id',
         versionNumber: 4,
         markdownContent: cachedMarkdown,
       });
+      prismaMocks.benchmarkScore.findUnique.mockResolvedValue(cachedBenchmarkScore);
 
       const { processSynthesis } = await loadProcessor();
       await processSynthesis(makeJob());
@@ -201,9 +294,29 @@ describe('processSynthesis — Step 13 content idempotency', () => {
       expect(incrementCalls).toContain('synthesis_checksum_cache_hit_total');
       expect(incrementCalls).not.toContain('synthesis_checksum_cache_miss_total');
 
-      // Cache hit must still enqueue the PDF job (the user gets a fresh
+      // Cache hit must still persist PDF publish intent (the user gets a fresh
       // version row with the same markdown — PDF rendering is downstream).
-      expect(pdfQueueMock.add).toHaveBeenCalled();
+      expect(prismaMocks.outboxEvent.upsert).toHaveBeenCalled();
+      expect(prismaMocks.benchmarkScore.findUnique).toHaveBeenCalledWith({
+        where: { reportVersionId: 'cached-version-id' },
+        select: {
+          marketViability: true,
+          implementationDifficulty: true,
+          competitiveAdvantage: true,
+          financialFeasibility: true,
+          overallSuccessProbability: true,
+          reasoning: true,
+        },
+      });
+      expect(prismaMocks.benchmarkScore.upsert).toHaveBeenCalledWith({
+        where: { reportVersionId: VERSION_ID },
+        create: {
+          researchProjectId: PROJECT_ID,
+          reportVersionId: VERSION_ID,
+          ...cachedBenchmarkScore,
+        },
+        update: cachedBenchmarkScore,
+      });
     });
 
     it('changes in task content invalidate the cache lookup deterministically', async () => {
