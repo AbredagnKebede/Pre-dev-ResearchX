@@ -9,10 +9,13 @@ if (!process.env.DATABASE_URL) {
   config({ path: localEnv });
 }
 
-import { Job, Queue } from 'bullmq';
+import { Job } from 'bullmq';
+import type { Prisma } from '@prisma/client';
 import {
+  ensureWorkflowStep,
   transitionProject,
   transitionReportVersion,
+  WORKFLOW_STEP_TYPES,
 } from '@workers/shared/state-machine';
 import { getWorkerPrisma, getWorkerRedisConnection } from '@workers/shared/dependencies';
 import { createLogger } from '@workers/shared/logger';
@@ -23,19 +26,22 @@ import {
   DynamicThresholdsService,
   type ReconcilerPhase,
 } from '@workers/shared/dynamic-thresholds';
+import { QUEUE_NAMES } from '@backend/common/queues/queue-names';
+import {
+  buildQueueOutboxPayload,
+  createQueueOutboxEvent,
+} from '@backend/common/outbox/outbox-events';
 
 const prisma = getWorkerPrisma();
 const redisConnection = getWorkerRedisConnection();
 const logger = createLogger('watchdog-processor');
 
-// Queues used for recovery enqueue (watchdog as paramedic, not just coroner)
-const synthesisQueue = new Queue('research-synthesis', { connection: redisConnection });
-const tasksQueue = new Queue('research-tasks', { connection: redisConnection });
-const pdfQueue = new Queue('pdf-generation', { connection: redisConnection });
-
+const SUBMISSION_JOB_ATTEMPTS = parseInt(process.env.SUBMISSION_JOB_ATTEMPTS || '2', 10);
 const SYNTHESIS_ATTEMPTS = parseInt(process.env.SYNTHESIS_JOB_ATTEMPTS || '3', 10);
 const TASK_JOB_ATTEMPTS = parseInt(process.env.TASK_JOB_ATTEMPTS || '3', 10);
 const PDF_JOB_ATTEMPTS = parseInt(process.env.PDF_JOB_ATTEMPTS || '3', 10);
+const RECOVERY_OUTBOX_BUCKET_MS =
+  parseInt(process.env.WATCHDOG_RECOVERY_OUTBOX_BUCKET_MS || '300000', 10);
 
 // Phase-specific thresholds — each phase has a realistic SLA.
 // Processing: tasks are running (Gemini free tier: ~9 tasks × 30s + queue = 45 min)
@@ -46,6 +52,8 @@ const STUCK_THRESHOLD_QUEUED_MS =
   parseInt(process.env.WATCHDOG_QUEUED_TIMEOUT_MIN || '10', 10) * 60 * 1000;
 const STUCK_THRESHOLD_PROCESSING_MS =
   parseInt(process.env.WATCHDOG_PROCESSING_TIMEOUT_MIN || '45', 10) * 60 * 1000;
+const STUCK_THRESHOLD_PROCESSING_ZERO_TASKS_MS =
+  parseInt(process.env.WATCHDOG_PROCESSING_ZERO_TASKS_TIMEOUT_MIN || '10', 10) * 60 * 1000;
 const STUCK_THRESHOLD_SYNTHESIZING_MS =
   parseInt(process.env.WATCHDOG_SYNTHESIZING_TIMEOUT_MIN || '15', 10) * 60 * 1000;
 const STUCK_THRESHOLD_RENDERING_MS =
@@ -58,6 +66,89 @@ const STUCK_THRESHOLD_VERSION_GENERATING_MS =
   parseInt(process.env.WATCHDOG_GENERATING_TIMEOUT_MIN || '10', 10) * 60 * 1000;
 const STUCK_THRESHOLD_VERSION_PDF_PENDING_MS =
   parseInt(process.env.WATCHDOG_PDF_PENDING_TIMEOUT_MIN || '10', 10) * 60 * 1000;
+
+function recoveryOutboxKey(kind: string, logicalId: string, now = Date.now()): string {
+  const bucket = Math.floor(now / RECOVERY_OUTBOX_BUCKET_MS);
+  return `watchdog:${kind}:${logicalId}:${bucket}`;
+}
+
+function recoveryJobId(kind: string, logicalJobId: string, now = Date.now()): string {
+  const bucket = Math.floor(now / RECOVERY_OUTBOX_BUCKET_MS);
+  return `watchdog-${kind}-${logicalJobId}-${bucket}`;
+}
+
+function workflowStepsEnabled(): boolean {
+  return FLAGS.WORKFLOW_SHADOW || FLAGS.WORKFLOW_CUTOVER;
+}
+
+async function ensureRecoveryWorkflowStep(args: {
+  researchProjectId: string;
+  stepType: typeof WORKFLOW_STEP_TYPES[keyof typeof WORKFLOW_STEP_TYPES];
+  stepKey: string;
+  maxAttempts: number;
+  phase: string;
+  metadata?: Prisma.InputJsonObject;
+}): Promise<void> {
+  if (!workflowStepsEnabled()) return;
+
+  try {
+    await ensureWorkflowStep(prisma as any, {
+      researchProjectId: args.researchProjectId,
+      stepType: args.stepType,
+      stepKey: args.stepKey,
+      maxAttempts: args.maxAttempts,
+      phase: args.phase,
+      metadata: args.metadata,
+    });
+  } catch (error) {
+    metrics.increment('workflow_step_shadow_error_total', {
+      step_type: args.stepType,
+    });
+    if (FLAGS.WORKFLOW_CUTOVER) throw error;
+    logger.warn('Watchdog recovery workflow step shadow write failed', {
+      researchProjectId: args.researchProjectId,
+      stepType: args.stepType,
+      stepKey: args.stepKey,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+async function hasActiveWorkflowStep(args: {
+  researchProjectId: string;
+  stepType: typeof WORKFLOW_STEP_TYPES[keyof typeof WORKFLOW_STEP_TYPES];
+  stepKey?: string;
+  staleAfterMs: number;
+}): Promise<boolean> {
+  if (!workflowStepsEnabled()) return false;
+
+  try {
+    const activeStep = await (prisma as any).workflowStep.findFirst({
+      where: {
+        workflow: { researchProjectId: args.researchProjectId },
+        stepType: args.stepType,
+        ...(args.stepKey ? { stepKey: args.stepKey } : {}),
+        status: 'processing',
+        lastHeartbeatAt: { gte: new Date(Date.now() - args.staleAfterMs) },
+      },
+      select: { id: true },
+    });
+
+    return !!activeStep;
+  } catch (error) {
+    metrics.increment('workflow_step_shadow_error_total', {
+      step_type: args.stepType,
+    });
+    if (FLAGS.WORKFLOW_CUTOVER) throw error;
+    logger.warn('Watchdog active workflow step lookup failed in shadow mode', {
+      researchProjectId: args.researchProjectId,
+      stepType: args.stepType,
+      stepKey: args.stepKey,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return false;
+  }
+}
 
 // Step 14 — dynamic thresholds. Lazily constructed so the watchdog still
 // works in unit tests that mock the prisma/redis dependencies.
@@ -124,6 +215,146 @@ export async function processWatchdog(job: Job): Promise<WatchdogResult> {
     recovered: 0,
     details: [],
   };
+  const recoveredProjectIds = new Set<string>();
+  const recoveredReportVersionIds = new Set<string>();
+
+  // ─── Recovery pass 0: submitted projects and processing projects with no tasks ───
+  // These are submission-boundary failures. Replaying through the outbox keeps
+  // the queue publish durable and lets the submission processor rebuild tasks
+  // idempotently instead of failing an otherwise valid project.
+  try {
+    const submittedCutoff = new Date(Date.now() - STUCK_THRESHOLD_QUEUED_MS);
+    const orphanedSubmittedProjects = await prisma.researchProject.findMany({
+      where: {
+        status: 'submitted',
+        updatedAt: { lt: submittedCutoff },
+      },
+      select: { id: true, updatedAt: true },
+    });
+
+    for (const project of orphanedSubmittedProjects) {
+      const originalOutbox = await (prisma as any).outboxEvent.findFirst({
+        where: {
+          idempotencyKey: `submission-${project.id}`,
+          status: { in: ['pending', 'publishing', 'failed'] },
+        },
+        select: { id: true },
+      });
+      if (originalOutbox) continue;
+
+      const logicalJobId = `submission-${project.id}`;
+      const jobId = recoveryJobId('submission', logicalJobId);
+      await ensureRecoveryWorkflowStep({
+        researchProjectId: project.id,
+        stepType: WORKFLOW_STEP_TYPES.SUBMISSION,
+        stepKey: project.id,
+        maxAttempts: SUBMISSION_JOB_ATTEMPTS,
+        phase: 'submitted',
+        metadata: { recovery_origin: 'watchdog', recovery_reason: 'orphaned_submitted_project' },
+      });
+      await createQueueOutboxEvent(prisma as any, {
+        idempotencyKey: recoveryOutboxKey('submission', project.id),
+        aggregateType: 'research_project',
+        aggregateId: project.id,
+        metadata: {
+          recovery_origin: 'watchdog',
+          recovery_reason: 'orphaned_submitted_project',
+        },
+        payload: buildQueueOutboxPayload(
+          QUEUE_NAMES.RESEARCH_SUBMISSIONS,
+          'process-submission',
+          {
+            job_id: jobId,
+            research_project_id: project.id,
+            recovery_reason: 'orphaned_submitted_project',
+          },
+          {
+            jobId,
+            attempts: SUBMISSION_JOB_ATTEMPTS,
+            backoff: { type: 'exponential', delay: 30000 },
+            removeOnComplete: 50,
+            removeOnFail: 100,
+          },
+        ),
+      });
+      result.recovered++;
+      recoveredProjectIds.add(project.id);
+      metrics.increment('watchdog_recovered_total', { kind: 'submitted_project' });
+      jobLogger.warn('Watchdog recovered: replayed orphaned submitted project', {
+        researchProjectId: project.id,
+      });
+    }
+
+    const zeroTaskCutoff = new Date(Date.now() - STUCK_THRESHOLD_PROCESSING_ZERO_TASKS_MS);
+    const processingProjects = await prisma.researchProject.findMany({
+      where: {
+        status: 'processing',
+        updatedAt: { lt: zeroTaskCutoff },
+      },
+      select: { id: true, updatedAt: true },
+    });
+
+    for (const project of processingProjects) {
+      const taskCount = await prisma.researchTask.count({
+        where: { researchProjectId: project.id, refinementVersionId: null },
+      });
+      if (taskCount > 0) continue;
+
+      const activeSubmissionStep = await hasActiveWorkflowStep({
+        researchProjectId: project.id,
+        stepType: WORKFLOW_STEP_TYPES.SUBMISSION,
+        stepKey: project.id,
+        staleAfterMs: STUCK_THRESHOLD_PROCESSING_ZERO_TASKS_MS,
+      });
+      if (activeSubmissionStep) continue;
+
+      const logicalJobId = `submission-${project.id}`;
+      const jobId = recoveryJobId('submission-zero-tasks', logicalJobId);
+      await ensureRecoveryWorkflowStep({
+        researchProjectId: project.id,
+        stepType: WORKFLOW_STEP_TYPES.SUBMISSION,
+        stepKey: project.id,
+        maxAttempts: SUBMISSION_JOB_ATTEMPTS,
+        phase: 'processing',
+        metadata: { recovery_origin: 'watchdog', recovery_reason: 'processing_zero_tasks' },
+      });
+      await createQueueOutboxEvent(prisma as any, {
+        idempotencyKey: recoveryOutboxKey('submission-zero-tasks', project.id),
+        aggregateType: 'research_project',
+        aggregateId: project.id,
+        metadata: {
+          recovery_origin: 'watchdog',
+          recovery_reason: 'processing_zero_tasks',
+        },
+        payload: buildQueueOutboxPayload(
+          QUEUE_NAMES.RESEARCH_SUBMISSIONS,
+          'process-submission',
+          {
+            job_id: jobId,
+            research_project_id: project.id,
+            recovery_reason: 'processing_zero_tasks',
+          },
+          {
+            jobId,
+            attempts: SUBMISSION_JOB_ATTEMPTS,
+            backoff: { type: 'exponential', delay: 30000 },
+            removeOnComplete: 50,
+            removeOnFail: 100,
+          },
+        ),
+      });
+      result.recovered++;
+      recoveredProjectIds.add(project.id);
+      metrics.increment('watchdog_recovered_total', { kind: 'processing_zero_tasks' });
+      jobLogger.warn('Watchdog recovered: replayed processing project with zero tasks', {
+        researchProjectId: project.id,
+      });
+    }
+  } catch (recoveryErr) {
+    jobLogger.error('Watchdog submission recovery pass failed', {
+      error: recoveryErr instanceof Error ? recoveryErr.message : String(recoveryErr),
+    });
+  }
 
   // ─── Recovery pass 1: S2 — project in processing/synthesizing, all tasks done, no synthesis ───
   // If all tasks are completed but no synthesis job exists (e.g. crash between task complete
@@ -147,24 +378,41 @@ export async function processWatchdog(job: Job): Promise<WatchdogResult> {
 
       if (allCompleted && !anyInFlight) {
         // All tasks completed but project is still in processing — synthesis was never enqueued
-        const jobId = `synthesis-${project.id}`;
+        const logicalJobId = `synthesis-${project.id}`;
+        const jobId = recoveryJobId('synthesis', logicalJobId);
         try {
-          await synthesisQueue.add(
-            'synthesize-report',
-            {
-              job_id: jobId,
-              research_project_id: project.id,
-              report_version_number: 1,
-            },
-            {
-              jobId,
-              attempts: SYNTHESIS_ATTEMPTS,
-              backoff: { type: 'exponential', delay: 30000 },
-              removeOnComplete: 50,
-              removeOnFail: 100,
-            },
-          );
+          await ensureRecoveryWorkflowStep({
+            researchProjectId: project.id,
+            stepType: WORKFLOW_STEP_TYPES.SYNTHESIS,
+            stepKey: 'initial-v1',
+            maxAttempts: SYNTHESIS_ATTEMPTS,
+            phase: 'synthesizing',
+            metadata: { recovery_origin: 'watchdog', recovery_reason: 'missing_synthesis_enqueue' },
+          });
+          await createQueueOutboxEvent(prisma as any, {
+            idempotencyKey: recoveryOutboxKey('synthesis', project.id),
+            aggregateType: 'research_project',
+            aggregateId: project.id,
+            metadata: { recovery_origin: 'watchdog' },
+            payload: buildQueueOutboxPayload(
+              QUEUE_NAMES.RESEARCH_SYNTHESIS,
+              'synthesize-report',
+              {
+                job_id: jobId,
+                research_project_id: project.id,
+                report_version_number: 1,
+              },
+              {
+                jobId,
+                attempts: SYNTHESIS_ATTEMPTS,
+                backoff: { type: 'exponential', delay: 30000 },
+                removeOnComplete: 50,
+                removeOnFail: 100,
+              },
+            ),
+          });
           result.recovered++;
+          recoveredProjectIds.add(project.id);
           metrics.increment('watchdog_recovered_total', { kind: 'synthesis' });
           jobLogger.warn('Watchdog recovered: enqueued missing synthesis', {
             researchProjectId: project.id,
@@ -184,15 +432,15 @@ export async function processWatchdog(job: Job): Promise<WatchdogResult> {
     });
   }
 
-  // ─── Recovery pass 2: S3 — tasks pending with no BullMQ job (Redis blip) ───
-  // Detect tasks stuck in pending with no corresponding BullMQ job and re-enqueue them.
-  // We use currentJobId=null as the proxy for "never got a job" (set on first claim).
+  // ─── Recovery pass 2: S3 — tasks pending without an effective BullMQ job ───
+  // Pending tasks should be claimable. If they are old enough, replay the task
+  // job even when `currentJobId` is stale/non-null (quality rerun and queue-loss
+  // paths can otherwise strand the task forever).
   try {
     const ORPHAN_PENDING_THRESHOLD_MS = 5 * 60 * 1000; // 5 min
     const orphanedTasks = await prisma.researchTask.findMany({
       where: {
         status: 'pending',
-        currentJobId: null,
         createdAt: { lt: new Date(Date.now() - ORPHAN_PENDING_THRESHOLD_MS) },
       },
       select: {
@@ -202,32 +450,58 @@ export async function processWatchdog(job: Job): Promise<WatchdogResult> {
         assignedAgent: true,
         researchProjectId: true,
         refinementVersionId: true,
+        currentJobId: true,
       },
     });
 
     for (const task of orphanedTasks) {
-      const taskJobId = `task-${task.id}`;
+      const logicalTaskJobId = `task-${task.id}`;
+      const taskJobId = recoveryJobId('task', logicalTaskJobId);
       try {
-        await tasksQueue.add(
-          'process-task',
-          {
-            job_id: taskJobId,
-            research_project_id: task.researchProjectId,
-            task_row_id: task.id,
-            task_id: task.taskId,
-            task_name: task.taskName,
-            assigned_agent: task.assignedAgent,
-            refinement_version_id: task.refinementVersionId ?? undefined,
+        await ensureRecoveryWorkflowStep({
+          researchProjectId: task.researchProjectId,
+          stepType: WORKFLOW_STEP_TYPES.TASK_EXECUTION,
+          stepKey: task.id,
+          maxAttempts: TASK_JOB_ATTEMPTS,
+          phase: 'processing',
+          metadata: {
+            recovery_origin: 'watchdog',
+            recovery_reason: task.currentJobId ? 'stale_pending_task_job' : 'missing_pending_task_job',
+            stale_current_job_id: task.currentJobId,
           },
-          {
-            jobId: taskJobId,
-            attempts: TASK_JOB_ATTEMPTS,
-            backoff: { type: 'exponential', delay: 30000 },
-            removeOnComplete: { count: 50 },
-            removeOnFail: { count: 200 },
+        });
+        await createQueueOutboxEvent(prisma as any, {
+          idempotencyKey: recoveryOutboxKey('task', task.id),
+          aggregateType: 'research_task',
+          aggregateId: task.id,
+          metadata: {
+            recovery_origin: 'watchdog',
+            recovery_reason: task.currentJobId ? 'stale_pending_task_job' : 'missing_pending_task_job',
+            stale_current_job_id: task.currentJobId,
           },
-        );
+          payload: buildQueueOutboxPayload(
+            QUEUE_NAMES.RESEARCH_TASKS,
+            'process-task',
+            {
+              job_id: taskJobId,
+              research_project_id: task.researchProjectId,
+              task_row_id: task.id,
+              task_id: task.taskId,
+              task_name: task.taskName,
+              assigned_agent: task.assignedAgent,
+              refinement_version_id: task.refinementVersionId ?? undefined,
+            },
+            {
+              jobId: taskJobId,
+              attempts: TASK_JOB_ATTEMPTS,
+              backoff: { type: 'exponential', delay: 30000 },
+              removeOnComplete: { count: 50 },
+              removeOnFail: { count: 200 },
+            },
+          ),
+        });
         result.recovered++;
+        recoveredProjectIds.add(task.researchProjectId);
         metrics.increment('watchdog_recovered_total', { kind: 'orphan_task' });
         jobLogger.warn('Watchdog recovered: re-enqueued orphaned pending task', {
           taskId: task.id,
@@ -260,24 +534,42 @@ export async function processWatchdog(job: Job): Promise<WatchdogResult> {
     });
 
     for (const version of stuckPdfVersions) {
-      const jobId = `pdf-${version.researchProjectId}-v${version.versionNumber}-recovery-${version.id}`;
+      const logicalJobId = `pdf-${version.researchProjectId}-v${version.versionNumber}`;
+      const jobId = recoveryJobId('pdf', logicalJobId);
       try {
-        await pdfQueue.add(
-          'generate-pdf',
-          {
-            job_id: jobId,
-            research_project_id: version.researchProjectId,
-            report_version_id: version.id,
-          },
-          {
-            jobId,
-            attempts: PDF_JOB_ATTEMPTS,
-            backoff: { type: 'exponential', delay: 10000 },
-            removeOnComplete: 100,
-            removeOnFail: 200,
-          },
-        );
+        await ensureRecoveryWorkflowStep({
+          researchProjectId: version.researchProjectId,
+          stepType: WORKFLOW_STEP_TYPES.PDF,
+          stepKey: version.id,
+          maxAttempts: PDF_JOB_ATTEMPTS,
+          phase: 'rendering',
+          metadata: { recovery_origin: 'watchdog', recovery_reason: 'stuck_pdf_pending' },
+        });
+        await createQueueOutboxEvent(prisma as any, {
+          idempotencyKey: recoveryOutboxKey('pdf', version.id),
+          aggregateType: 'report_version',
+          aggregateId: version.id,
+          metadata: { recovery_origin: 'watchdog' },
+          payload: buildQueueOutboxPayload(
+            QUEUE_NAMES.PDF_GENERATION,
+            'generate-pdf',
+            {
+              job_id: jobId,
+              research_project_id: version.researchProjectId,
+              report_version_id: version.id,
+            },
+            {
+              jobId,
+              attempts: PDF_JOB_ATTEMPTS,
+              backoff: { type: 'exponential', delay: 10000 },
+              removeOnComplete: 100,
+              removeOnFail: 200,
+            },
+          ),
+        });
         result.recovered++;
+        recoveredProjectIds.add(version.researchProjectId);
+        recoveredReportVersionIds.add(version.id);
         metrics.increment('watchdog_recovered_total', { kind: 'pdf' });
         jobLogger.warn('Watchdog recovered: re-enqueued stuck PDF job', {
           reportVersionId: version.id,
@@ -292,6 +584,109 @@ export async function processWatchdog(job: Job): Promise<WatchdogResult> {
     }
   } catch (recoveryErr) {
     jobLogger.error('Watchdog PDF recovery pass failed', {
+      error: recoveryErr instanceof Error ? recoveryErr.message : String(recoveryErr),
+    });
+  }
+
+  // ─── Recovery pass 4: stuck synthesis with no fresh workflow heartbeat ───
+  try {
+    const SYNTHESIS_RECOVERY_THRESHOLD_MS = await resolveThresholdMs(
+      'synthesizing',
+      STUCK_THRESHOLD_SYNTHESIZING_MS,
+    );
+    const stuckSynthesisProjects = await prisma.researchProject.findMany({
+      where: {
+        status: 'synthesizing',
+        updatedAt: { lt: new Date(Date.now() - SYNTHESIS_RECOVERY_THRESHOLD_MS) },
+      },
+      select: { id: true },
+    });
+
+    for (const project of stuckSynthesisProjects) {
+      const hasCompletedTasks = await prisma.researchTask.findFirst({
+        where: { researchProjectId: project.id, status: 'completed' },
+        select: { id: true },
+      });
+      if (!hasCompletedTasks) continue;
+
+      const latestVersion = await prisma.reportVersion.findFirst({
+        where: {
+          researchProjectId: project.id,
+          status: { in: ['generating', 'failed'] },
+        },
+        orderBy: { createdAt: 'desc' },
+        select: {
+          id: true,
+          versionNumber: true,
+          parentReportVersionId: true,
+        },
+      });
+      const isRefinement = !!latestVersion?.parentReportVersionId;
+      const stepKey = latestVersion
+        ? isRefinement
+          ? `report:${latestVersion.id}`
+          : `initial-v${latestVersion.versionNumber}`
+        : 'initial-v1';
+      const activeWorkflowStep = await hasActiveWorkflowStep({
+        researchProjectId: project.id,
+        stepType: WORKFLOW_STEP_TYPES.SYNTHESIS,
+        stepKey,
+        staleAfterMs: SYNTHESIS_RECOVERY_THRESHOLD_MS,
+      });
+      if (activeWorkflowStep) continue;
+
+      const logicalId = latestVersion?.id ?? project.id;
+      const logicalJobId = isRefinement && latestVersion
+        ? `synthesis-refine-${latestVersion.id}`
+        : `synthesis-${project.id}`;
+      const jobId = recoveryJobId('synthesis-stuck', logicalJobId);
+      const reportVersionNumber = latestVersion?.versionNumber ?? 1;
+
+      await ensureRecoveryWorkflowStep({
+        researchProjectId: project.id,
+        stepType: WORKFLOW_STEP_TYPES.SYNTHESIS,
+        stepKey,
+        maxAttempts: SYNTHESIS_ATTEMPTS,
+        phase: 'synthesizing',
+        metadata: { recovery_origin: 'watchdog', recovery_reason: 'stuck_synthesis' },
+      });
+      await createQueueOutboxEvent(prisma as any, {
+        idempotencyKey: recoveryOutboxKey('synthesis-stuck', logicalId),
+        aggregateType: latestVersion ? 'report_version' : 'research_project',
+        aggregateId: logicalId,
+        metadata: {
+          recovery_origin: 'watchdog',
+          recovery_reason: 'stuck_synthesis',
+        },
+        payload: buildQueueOutboxPayload(
+          QUEUE_NAMES.RESEARCH_SYNTHESIS,
+          'synthesize-report',
+          {
+            job_id: jobId,
+            research_project_id: project.id,
+            ...(isRefinement && latestVersion
+              ? { report_version_id: latestVersion.id, is_refinement: true }
+              : { report_version_number: reportVersionNumber }),
+          },
+          {
+            jobId,
+            attempts: SYNTHESIS_ATTEMPTS,
+            backoff: { type: 'exponential', delay: 30000 },
+            removeOnComplete: 50,
+            removeOnFail: 100,
+          },
+        ),
+      });
+      result.recovered++;
+      recoveredProjectIds.add(project.id);
+      metrics.increment('watchdog_recovered_total', { kind: 'stuck_synthesis' });
+      jobLogger.warn('Watchdog recovered: replayed stuck synthesis', {
+        researchProjectId: project.id,
+        reportVersionId: latestVersion?.id,
+      });
+    }
+  } catch (recoveryErr) {
+    jobLogger.error('Watchdog synthesis recovery pass failed', {
       error: recoveryErr instanceof Error ? recoveryErr.message : String(recoveryErr),
     });
   }
@@ -328,6 +723,9 @@ export async function processWatchdog(job: Job): Promise<WatchdogResult> {
 
     const stuckProjects = await prisma.researchProject.findMany({
       where: {
+        ...(recoveredProjectIds.size > 0
+          ? { id: { notIn: Array.from(recoveredProjectIds) } }
+          : {}),
         status,
         updatedAt: { lt: cutoff },
       },
@@ -388,6 +786,9 @@ export async function processWatchdog(job: Job): Promise<WatchdogResult> {
 
     const stuckVersions = await prisma.reportVersion.findMany({
       where: {
+        ...(recoveredReportVersionIds.size > 0
+          ? { id: { notIn: Array.from(recoveredReportVersionIds) } }
+          : {}),
         status: vStatus,
         // ReportVersion has no `updatedAt` column today, so we measure SLA
         // from `createdAt`. This is acceptable because each row is created

@@ -1,12 +1,21 @@
 const prismaMocks = {
   researchProject: { findMany: jest.fn() },
-  reportVersion: { findMany: jest.fn() },
-  researchTask: { findMany: jest.fn() },
+  reportVersion: { findMany: jest.fn(), findFirst: jest.fn() },
+  researchTask: { findMany: jest.fn(), count: jest.fn(), findFirst: jest.fn() },
+  outboxEvent: {
+    upsert: jest.fn().mockResolvedValue({}),
+    findFirst: jest.fn(),
+  },
+  workflowStep: {
+    upsert: jest.fn(),
+    findFirst: jest.fn(),
+  },
+  researchWorkflow: {
+    upsert: jest.fn(),
+    findMany: jest.fn(),
+    updateMany: jest.fn(),
+  },
 };
-
-const synthesisQueueMock = { add: jest.fn().mockResolvedValue(undefined) };
-const tasksQueueMock = { add: jest.fn().mockResolvedValue(undefined) };
-const pdfQueueMock = { add: jest.fn().mockResolvedValue(undefined) };
 
 jest.mock('@prisma/client', () => ({
   PrismaClient: jest.fn().mockImplementation(() => prismaMocks),
@@ -25,11 +34,13 @@ const loggerChildMock = {
   info: jest.fn(),
   warn: jest.fn(),
   error: jest.fn(),
+  debug: jest.fn(),
 };
 
 jest.mock('@workers/shared/logger', () => ({
   createLogger: jest.fn(() => ({
     child: jest.fn(() => loggerChildMock),
+    warn: loggerChildMock.warn,
   })),
 }));
 
@@ -40,24 +51,34 @@ jest.mock('@workers/shared/metrics', () => ({
   },
 }));
 
+const mockFlags = {
+  DYNAMIC_THRESHOLDS: false,
+  WORKFLOW_SHADOW: false,
+  WORKFLOW_CUTOVER: false,
+  RECONCILER_V2_DRYRUN: false,
+};
+jest.mock('@workers/shared/feature-flags', () => ({
+  FLAGS: mockFlags,
+}));
+
 const stateMachineMocks = {
   transitionProject: jest.fn().mockResolvedValue({ transitioned: true }),
   transitionReportVersion: jest.fn().mockResolvedValue({ transitioned: true }),
+  ensureWorkflowStep: jest.fn().mockResolvedValue({}),
+  WORKFLOW_STEP_TYPES: {
+    SUBMISSION: 'submission',
+    TASK_EXECUTION: 'task_execution',
+    QUALITY_GATE: 'quality_gate',
+    SYNTHESIS: 'synthesis',
+    PDF: 'pdf',
+    EMBEDDINGS: 'embeddings',
+  },
 };
 jest.mock('@workers/shared/state-machine', () => stateMachineMocks);
 
+const publishProgressUpdateMock = jest.fn().mockResolvedValue(undefined);
 jest.mock('@workers/shared/progress', () => ({
-  publishProgressUpdate: jest.fn().mockResolvedValue(undefined),
-}));
-
-let queueCallCount = 0;
-jest.mock('bullmq', () => ({
-  Queue: jest.fn().mockImplementation(() => {
-    queueCallCount++;
-    if (queueCallCount === 1) return synthesisQueueMock;
-    if (queueCallCount === 2) return tasksQueueMock;
-    return pdfQueueMock;
-  }),
+  publishProgressUpdate: publishProgressUpdateMock,
 }));
 
 import { processWatchdog } from './watchdog.processor';
@@ -79,16 +100,513 @@ describe('processWatchdog', () => {
     // The watchdog runs multiple passes — each uses mockResolvedValue (not Once) as default.
     prismaMocks.researchProject.findMany.mockResolvedValue([]);
     prismaMocks.reportVersion.findMany.mockResolvedValue([]);
+    prismaMocks.reportVersion.findFirst.mockResolvedValue(null);
     prismaMocks.researchTask.findMany.mockResolvedValue([]);
+    prismaMocks.researchTask.count.mockResolvedValue(1);
+    prismaMocks.researchTask.findFirst.mockResolvedValue(null);
+    prismaMocks.outboxEvent.findFirst.mockResolvedValue(null);
+    prismaMocks.workflowStep.findFirst.mockResolvedValue(null);
+    prismaMocks.workflowStep.upsert.mockResolvedValue({});
+    prismaMocks.researchWorkflow.upsert.mockResolvedValue({ id: 'workflow-1' });
+    prismaMocks.researchWorkflow.findMany.mockResolvedValue([]);
+    prismaMocks.researchWorkflow.updateMany.mockResolvedValue({ count: 0 });
     stateMachineMocks.transitionProject.mockResolvedValue({ transitioned: true });
     stateMachineMocks.transitionReportVersion.mockResolvedValue({ transitioned: true });
-    synthesisQueueMock.add.mockResolvedValue(undefined);
-    tasksQueueMock.add.mockResolvedValue(undefined);
-    pdfQueueMock.add.mockResolvedValue(undefined);
+    stateMachineMocks.ensureWorkflowStep.mockResolvedValue({});
+    publishProgressUpdateMock.mockResolvedValue(undefined);
+    mockFlags.DYNAMIC_THRESHOLDS = false;
+    mockFlags.WORKFLOW_SHADOW = false;
+    mockFlags.WORKFLOW_CUTOVER = false;
+    mockFlags.RECONCILER_V2_DRYRUN = false;
   });
 
   afterEach(() => {
     jest.restoreAllMocks();
+  });
+
+  describe('Step 13 recovery hardening', () => {
+    it('replays orphaned submitted projects through outbox when no original event is active', async () => {
+      const staleDate = new Date(Date.now() - 15 * 60 * 1000);
+      prismaMocks.researchProject.findMany
+        .mockResolvedValueOnce([{ id: PROJECT_A, updatedAt: staleDate }])
+        .mockResolvedValue([]);
+      prismaMocks.outboxEvent.findFirst.mockResolvedValueOnce(null);
+
+      const result = await processWatchdog(mockJob);
+
+      expect(prismaMocks.outboxEvent.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            idempotencyKey: expect.stringMatching(
+              new RegExp(`^watchdog:submission:${PROJECT_A}:`),
+            ),
+          },
+          create: expect.objectContaining({
+            payload: expect.objectContaining({
+              queueName: 'research-submissions',
+              jobName: 'process-submission',
+              data: expect.objectContaining({
+                research_project_id: PROJECT_A,
+                recovery_reason: 'orphaned_submitted_project',
+              }),
+              options: expect.objectContaining({
+                jobId: expect.stringMatching(
+                  new RegExp(`^watchdog-submission-submission-${PROJECT_A}-`),
+                ),
+              }),
+            }),
+          }),
+        }),
+      );
+      expect(result.recovered).toBeGreaterThanOrEqual(1);
+    });
+
+    it('creates the submission workflow step during shadow-mode recovery', async () => {
+      mockFlags.WORKFLOW_SHADOW = true;
+      const staleDate = new Date(Date.now() - 15 * 60 * 1000);
+      prismaMocks.researchProject.findMany
+        .mockResolvedValueOnce([{ id: PROJECT_A, updatedAt: staleDate }])
+        .mockResolvedValue([]);
+
+      await processWatchdog(mockJob);
+
+      expect(stateMachineMocks.ensureWorkflowStep).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          researchProjectId: PROJECT_A,
+          stepType: 'submission',
+          stepKey: PROJECT_A,
+          metadata: expect.objectContaining({
+            recovery_reason: 'orphaned_submitted_project',
+          }),
+        }),
+      );
+    });
+
+    it('continues recovery when workflow-step shadow writes fail', async () => {
+      mockFlags.WORKFLOW_SHADOW = true;
+      const staleDate = new Date(Date.now() - 15 * 60 * 1000);
+      prismaMocks.researchProject.findMany
+        .mockResolvedValueOnce([{ id: PROJECT_A, updatedAt: staleDate }])
+        .mockResolvedValue([]);
+      stateMachineMocks.ensureWorkflowStep.mockRejectedValueOnce(
+        new Error('workflow write down'),
+      );
+
+      await processWatchdog(mockJob);
+
+      expect(prismaMocks.outboxEvent.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            idempotencyKey: expect.stringMatching(
+              new RegExp(`^watchdog:submission:${PROJECT_A}:`),
+            ),
+          },
+        }),
+      );
+      expect(loggerChildMock.warn).toHaveBeenCalledWith(
+        'Watchdog recovery workflow step shadow write failed',
+        expect.objectContaining({
+          researchProjectId: PROJECT_A,
+          stepType: 'submission',
+          error: 'workflow write down',
+        }),
+      );
+    });
+
+    it('does not replay submitted projects while an original submission outbox event is active', async () => {
+      const staleDate = new Date(Date.now() - 15 * 60 * 1000);
+      prismaMocks.researchProject.findMany
+        .mockResolvedValueOnce([{ id: PROJECT_A, updatedAt: staleDate }])
+        .mockResolvedValue([]);
+      prismaMocks.outboxEvent.findFirst.mockResolvedValueOnce({ id: 'outbox-1' });
+
+      await processWatchdog(mockJob);
+
+      expect(prismaMocks.outboxEvent.upsert).not.toHaveBeenCalled();
+    });
+
+    it('replays processing projects with zero initial tasks through submission recovery', async () => {
+      const staleDate = new Date(Date.now() - 15 * 60 * 1000);
+      prismaMocks.researchProject.findMany
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ id: PROJECT_B, updatedAt: staleDate }])
+        .mockResolvedValue([]);
+      prismaMocks.researchTask.count.mockResolvedValueOnce(0);
+
+      await processWatchdog(mockJob);
+
+      expect(prismaMocks.outboxEvent.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            idempotencyKey: expect.stringMatching(
+              new RegExp(`^watchdog:submission-zero-tasks:${PROJECT_B}:`),
+            ),
+          },
+          create: expect.objectContaining({
+            payload: expect.objectContaining({
+              queueName: 'research-submissions',
+              data: expect.objectContaining({
+                research_project_id: PROJECT_B,
+                recovery_reason: 'processing_zero_tasks',
+              }),
+              options: expect.objectContaining({
+                jobId: expect.stringMatching(
+                  new RegExp(`^watchdog-submission-zero-tasks-submission-${PROJECT_B}-`),
+                ),
+              }),
+            }),
+          }),
+        }),
+      );
+    });
+
+    it('does not replay zero-task projects while submission workflow heartbeat is fresh', async () => {
+      mockFlags.WORKFLOW_SHADOW = true;
+      const staleDate = new Date(Date.now() - 15 * 60 * 1000);
+      prismaMocks.researchProject.findMany
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ id: PROJECT_B, updatedAt: staleDate }])
+        .mockResolvedValue([]);
+      prismaMocks.researchTask.count.mockResolvedValueOnce(0);
+      prismaMocks.workflowStep.findFirst.mockResolvedValueOnce({ id: 'submission-step' });
+
+      await processWatchdog(mockJob);
+
+      expect(prismaMocks.outboxEvent.upsert).not.toHaveBeenCalled();
+    });
+
+    it('replays stale pending tasks even when currentJobId is non-null', async () => {
+      prismaMocks.researchTask.findMany.mockResolvedValueOnce([
+        {
+          id: TASK_B,
+          taskId: 'task_002',
+          taskName: 'Market Analysis',
+          assignedAgent: 'market_intelligence_agent',
+          researchProjectId: PROJECT_B,
+          refinementVersionId: null,
+          currentJobId: `task-${TASK_B}`,
+        },
+      ]);
+
+      await processWatchdog(mockJob);
+
+      expect(prismaMocks.outboxEvent.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            idempotencyKey: expect.stringMatching(
+              new RegExp(`^watchdog:task:${TASK_B}:`),
+            ),
+          },
+          create: expect.objectContaining({
+            metadata: expect.objectContaining({
+              recovery_reason: 'stale_pending_task_job',
+              stale_current_job_id: `task-${TASK_B}`,
+            }),
+            payload: expect.objectContaining({
+              queueName: 'research-tasks',
+              data: expect.objectContaining({ task_row_id: TASK_B }),
+            }),
+          }),
+        }),
+      );
+    });
+
+    it('replays stuck synthesis when completed tasks exist and no active workflow heartbeat is present', async () => {
+      prismaMocks.researchProject.findMany
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ id: PROJECT_C }])
+        .mockResolvedValue([]);
+      prismaMocks.researchTask.findFirst.mockResolvedValueOnce({ id: TASK_A });
+      prismaMocks.reportVersion.findFirst.mockResolvedValueOnce({
+        id: VERSION_A,
+        versionNumber: 1,
+        parentReportVersionId: null,
+      });
+
+      await processWatchdog(mockJob);
+
+      expect(prismaMocks.outboxEvent.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            idempotencyKey: expect.stringMatching(
+              new RegExp(`^watchdog:synthesis-stuck:${VERSION_A}:`),
+            ),
+          },
+          create: expect.objectContaining({
+            payload: expect.objectContaining({
+              queueName: 'research-synthesis',
+              jobName: 'synthesize-report',
+              data: expect.objectContaining({
+                research_project_id: PROJECT_C,
+                report_version_number: 1,
+              }),
+              options: expect.objectContaining({
+                jobId: expect.stringMatching(
+                  new RegExp(`^watchdog-synthesis-stuck-synthesis-${PROJECT_C}-`),
+                ),
+              }),
+            }),
+          }),
+        }),
+      );
+    });
+
+    it('does not replay stuck synthesis when a fresh workflow heartbeat owns the step', async () => {
+      mockFlags.WORKFLOW_SHADOW = true;
+      prismaMocks.researchProject.findMany
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ id: PROJECT_C }])
+        .mockResolvedValue([]);
+      prismaMocks.researchTask.findFirst.mockResolvedValueOnce({ id: TASK_A });
+      prismaMocks.reportVersion.findFirst.mockResolvedValueOnce({
+        id: VERSION_A,
+        versionNumber: 1,
+        parentReportVersionId: null,
+      });
+      prismaMocks.workflowStep.findFirst.mockResolvedValueOnce({ id: 'active-step' });
+
+      await processWatchdog(mockJob);
+
+      expect(prismaMocks.outboxEvent.upsert).not.toHaveBeenCalled();
+    });
+
+    it('replays stuck refinement synthesis with the report-version payload', async () => {
+      prismaMocks.researchProject.findMany
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ id: PROJECT_C }])
+        .mockResolvedValue([]);
+      prismaMocks.researchTask.findFirst.mockResolvedValueOnce({ id: TASK_A });
+      prismaMocks.reportVersion.findFirst.mockResolvedValueOnce({
+        id: VERSION_A,
+        versionNumber: 4,
+        parentReportVersionId: 'parent-version',
+      });
+
+      await processWatchdog(mockJob);
+
+      expect(prismaMocks.outboxEvent.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          create: expect.objectContaining({
+            payload: expect.objectContaining({
+              data: expect.objectContaining({
+                report_version_id: VERSION_A,
+                is_refinement: true,
+              }),
+              options: expect.objectContaining({
+                jobId: expect.stringMatching(
+                  new RegExp(`^watchdog-synthesis-stuck-synthesis-refine-${VERSION_A}-`),
+                ),
+              }),
+            }),
+          }),
+        }),
+      );
+    });
+
+    it('replays stuck synthesis without a report version as initial version one', async () => {
+      prismaMocks.researchProject.findMany
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ id: PROJECT_C }])
+        .mockResolvedValue([]);
+      prismaMocks.researchTask.findFirst.mockResolvedValueOnce({ id: TASK_A });
+      prismaMocks.reportVersion.findFirst.mockResolvedValueOnce(null);
+
+      await processWatchdog(mockJob);
+
+      expect(prismaMocks.outboxEvent.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            idempotencyKey: expect.stringMatching(
+              new RegExp(`^watchdog:synthesis-stuck:${PROJECT_C}:`),
+            ),
+          },
+          create: expect.objectContaining({
+            aggregateType: 'research_project',
+            aggregateId: PROJECT_C,
+            payload: expect.objectContaining({
+              data: expect.objectContaining({
+                report_version_number: 1,
+              }),
+            }),
+          }),
+        }),
+      );
+    });
+
+    it('does not replay stuck synthesis when the project has no completed tasks', async () => {
+      prismaMocks.researchProject.findMany
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ id: PROJECT_C }])
+        .mockResolvedValue([]);
+      prismaMocks.researchTask.findFirst.mockResolvedValueOnce(null);
+
+      await processWatchdog(mockJob);
+
+      expect(prismaMocks.outboxEvent.upsert).not.toHaveBeenCalled();
+    });
+
+    it('falls back to static thresholds when dynamic threshold reads fail', async () => {
+      mockFlags.DYNAMIC_THRESHOLDS = true;
+
+      await processWatchdog(mockJob);
+
+      expect(prismaMocks.researchProject.findMany).toHaveBeenCalled();
+    });
+
+    it('logs and continues when missing synthesis replay cannot be written', async () => {
+      prismaMocks.researchProject.findMany
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ id: PROJECT_A, status: 'processing' }])
+        .mockResolvedValue([]);
+      prismaMocks.researchTask.findMany
+        .mockResolvedValueOnce([
+          { id: 'task-1', status: 'completed' },
+          { id: 'task-2', status: 'completed' },
+        ])
+        .mockResolvedValue([]);
+      prismaMocks.outboxEvent.upsert.mockRejectedValueOnce(new Error('outbox down'));
+
+      await processWatchdog(mockJob);
+
+      expect(loggerChildMock.error).toHaveBeenCalledWith(
+        'Watchdog failed to enqueue recovery synthesis',
+        expect.objectContaining({
+          researchProjectId: PROJECT_A,
+          error: 'outbox down',
+        }),
+      );
+    });
+
+    it('logs and continues when stale task replay cannot be written', async () => {
+      prismaMocks.researchTask.findMany.mockResolvedValueOnce([
+        {
+          id: TASK_A,
+          taskId: 'task_001',
+          taskName: 'Engineering Analysis',
+          assignedAgent: 'engineering_agent',
+          researchProjectId: PROJECT_A,
+          refinementVersionId: null,
+          currentJobId: null,
+        },
+      ]);
+      prismaMocks.outboxEvent.upsert.mockRejectedValueOnce(new Error('task outbox down'));
+
+      await processWatchdog(mockJob);
+
+      expect(loggerChildMock.error).toHaveBeenCalledWith(
+        'Watchdog failed to re-enqueue orphaned task',
+        expect.objectContaining({
+          taskId: TASK_A,
+          error: 'task outbox down',
+        }),
+      );
+    });
+
+    it('logs and continues when PDF replay cannot be written', async () => {
+      prismaMocks.reportVersion.findMany
+        .mockResolvedValueOnce([
+          {
+            id: VERSION_A,
+            researchProjectId: PROJECT_A,
+            versionNumber: 3,
+          },
+        ])
+        .mockResolvedValue([]);
+      prismaMocks.outboxEvent.upsert.mockRejectedValueOnce(new Error('pdf outbox down'));
+
+      await processWatchdog(mockJob);
+
+      expect(loggerChildMock.error).toHaveBeenCalledWith(
+        'Watchdog failed to re-enqueue PDF job',
+        expect.objectContaining({
+          reportVersionId: VERSION_A,
+          error: 'pdf outbox down',
+        }),
+      );
+    });
+
+    it('logs and continues when stuck synthesis recovery evaluation fails', async () => {
+      prismaMocks.researchProject.findMany
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([{ id: PROJECT_C }])
+        .mockResolvedValue([]);
+      prismaMocks.researchTask.findFirst.mockRejectedValueOnce(new Error('task query down'));
+
+      await processWatchdog(mockJob);
+
+      expect(loggerChildMock.error).toHaveBeenCalledWith(
+        'Watchdog synthesis recovery pass failed',
+        expect.objectContaining({ error: 'task query down' }),
+      );
+    });
+
+    it('logs and continues when submitted-project recovery query fails', async () => {
+      prismaMocks.researchProject.findMany
+        .mockRejectedValueOnce(new Error('submitted query down'))
+        .mockResolvedValue([]);
+
+      await processWatchdog(mockJob);
+
+      expect(loggerChildMock.error).toHaveBeenCalledWith(
+        'Watchdog submission recovery pass failed',
+        expect.objectContaining({ error: 'submitted query down' }),
+      );
+    });
+
+    it('logs and continues when S2 recovery query fails', async () => {
+      prismaMocks.researchProject.findMany
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
+        .mockRejectedValueOnce(new Error('s2 query down'))
+        .mockResolvedValue([]);
+
+      await processWatchdog(mockJob);
+
+      expect(loggerChildMock.error).toHaveBeenCalledWith(
+        'Watchdog S2 recovery pass failed',
+        expect.objectContaining({ error: 's2 query down' }),
+      );
+    });
+
+    it('logs and continues when orphan task recovery query fails', async () => {
+      prismaMocks.researchTask.findMany
+        .mockRejectedValueOnce(new Error('orphan query down'))
+        .mockResolvedValue([]);
+
+      await processWatchdog(mockJob);
+
+      expect(loggerChildMock.error).toHaveBeenCalledWith(
+        'Watchdog S3 orphan recovery pass failed',
+        expect.objectContaining({ error: 'orphan query down' }),
+      );
+    });
+
+    it('logs and continues when PDF recovery query fails', async () => {
+      prismaMocks.reportVersion.findMany
+        .mockRejectedValueOnce(new Error('pdf query down'))
+        .mockResolvedValue([]);
+
+      await processWatchdog(mockJob);
+
+      expect(loggerChildMock.error).toHaveBeenCalledWith(
+        'Watchdog PDF recovery pass failed',
+        expect.objectContaining({ error: 'pdf query down' }),
+      );
+    });
   });
 
   // ─── No Stuck Entities ────────────────────────────────────────────
@@ -106,12 +624,13 @@ describe('processWatchdog', () => {
    * Helper for "fail stuck projects" tests.
    *
    * The watchdog flow (simplified):
-   *   1. S2 recovery: researchProject.findMany({status:'processing'})  <-- returns []
-   *   2. S3 recovery: researchTask.findMany({status:'pending', currentJobId:null}) <-- returns []
-   *   3. PDF recovery: reportVersion.findMany({status:'pdf_pending'}) <-- returns []
-   *   4. Stuck project loops (5 statuses): researchProject.findMany × 5
-   *   5. Stuck version loops (2 statuses): reportVersion.findMany × 2
-   *   6. Orphan detection: researchTask.findMany × 2
+   *   1. submitted-project recovery
+   *   2. processing-zero-task recovery
+   *   3. S2 recovery: researchProject.findMany({status:'processing'})
+   *   4. stuck-synthesis recovery
+   *   5. Stuck project loops (5 statuses): researchProject.findMany × 5
+   *   6. Stuck version loops (2 statuses): reportVersion.findMany × 2
+   *   7. Orphan detection: researchTask.findMany × 2
    *
    * mockProjectFindMany configures call #(4 + statusIndex) to return matchedRows.
    * statusIndex: 0=queued, 1=processing, 2=synthesizing, 3=rendering, 4=refining
@@ -122,9 +641,8 @@ describe('processWatchdog', () => {
   ) {
     let callIdx = 0;
     prismaMocks.researchProject.findMany.mockImplementation(() => {
-      // call 0 = S2 recovery (processing projects)
-      // calls 1..5 = stuck project loops
-      const result = callIdx === statusIndex + 1 ? matchedRows : [];
+      // calls 0..3 = recovery passes, calls 4..8 = stuck project loops
+      const result = callIdx === statusIndex + 4 ? matchedRows : [];
       callIdx++;
       return Promise.resolve(result);
     });
@@ -245,9 +763,12 @@ describe('processWatchdog', () => {
 
     it('counts correctly when multiple projects stuck', async () => {
       const staleDate = new Date(Date.now() - 15 * 60 * 1000);
-      // Call 0 = S2 recovery (processing projects), Call 1 = queued stuck loop
+      // Calls 0..3 are recovery passes, Call 4 = queued stuck loop
       prismaMocks.researchProject.findMany
-        .mockResolvedValueOnce([]) // S2 recovery — no processing projects
+        .mockResolvedValueOnce([]) // submitted-project recovery
+        .mockResolvedValueOnce([]) // processing-zero-task recovery
+        .mockResolvedValueOnce([]) // S2 recovery
+        .mockResolvedValueOnce([]) // stuck-synthesis recovery
         .mockResolvedValueOnce([
           { id: PROJECT_A, status: 'queued', updatedAt: staleDate },
           { id: PROJECT_B, status: 'queued', updatedAt: staleDate },
@@ -258,6 +779,22 @@ describe('processWatchdog', () => {
 
       expect(result.stuckProjects).toBe(2);
       expect(result.details).toHaveLength(2);
+    });
+
+    it('logs progress publish failures after failing a stuck project', async () => {
+      const staleDate = new Date(Date.now() - 15 * 60 * 1000);
+      mockProjectFindMany(0, [{ id: PROJECT_A, status: 'queued', updatedAt: staleDate }]);
+      publishProgressUpdateMock.mockRejectedValueOnce(new Error('redis unavailable'));
+
+      await processWatchdog(mockJob);
+
+      expect(loggerChildMock.error).toHaveBeenCalledWith(
+        'Failed to publish watchdog progress update',
+        expect.objectContaining({
+          researchProjectId: PROJECT_A,
+          error: expect.any(Error),
+        }),
+      );
     });
   });
 
@@ -373,6 +910,8 @@ describe('processWatchdog', () => {
     it('enqueues synthesis when all tasks completed but project still in processing', async () => {
       // Recovery pass: project in processing with all tasks completed
       prismaMocks.researchProject.findMany
+        .mockResolvedValueOnce([]) // submitted-project recovery
+        .mockResolvedValueOnce([]) // processing-zero-task recovery
         .mockResolvedValueOnce([{ id: PROJECT_A, status: 'processing' }]) // S2 recovery pass
         .mockResolvedValue([]); // Remaining watchdog status checks
       prismaMocks.researchTask.findMany
@@ -385,16 +924,34 @@ describe('processWatchdog', () => {
 
       const result = await processWatchdog(mockJob);
 
-      expect(synthesisQueueMock.add).toHaveBeenCalledWith(
-        'synthesize-report',
-        expect.objectContaining({ research_project_id: PROJECT_A }),
-        expect.objectContaining({ jobId: `synthesis-${PROJECT_A}` }),
+      expect(prismaMocks.outboxEvent.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            idempotencyKey: expect.stringMatching(
+              new RegExp(`^watchdog:synthesis:${PROJECT_A}:`),
+            ),
+          },
+          create: expect.objectContaining({
+            payload: expect.objectContaining({
+              queueName: 'research-synthesis',
+              jobName: 'synthesize-report',
+              data: expect.objectContaining({ research_project_id: PROJECT_A }),
+              options: expect.objectContaining({
+                jobId: expect.stringMatching(
+                  new RegExp(`^watchdog-synthesis-synthesis-${PROJECT_A}-`),
+                ),
+              }),
+            }),
+          }),
+        }),
       );
       expect(result.recovered).toBeGreaterThanOrEqual(1);
     });
 
     it('does not enqueue synthesis when tasks still in-flight', async () => {
       prismaMocks.researchProject.findMany
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([])
         .mockResolvedValueOnce([{ id: PROJECT_A, status: 'processing' }])
         .mockResolvedValue([]);
       prismaMocks.researchTask.findMany
@@ -406,7 +963,7 @@ describe('processWatchdog', () => {
 
       await processWatchdog(mockJob);
 
-      expect(synthesisQueueMock.add).not.toHaveBeenCalled();
+      expect(prismaMocks.outboxEvent.upsert).not.toHaveBeenCalled();
     });
   });
 
@@ -428,13 +985,127 @@ describe('processWatchdog', () => {
 
       await processWatchdog(mockJob);
 
-      expect(tasksQueueMock.add).toHaveBeenCalledWith(
-        'process-task',
+      expect(prismaMocks.outboxEvent.upsert).toHaveBeenCalledWith(
         expect.objectContaining({
-          task_row_id: TASK_A,
-          research_project_id: PROJECT_A,
+          where: {
+            idempotencyKey: expect.stringMatching(
+              new RegExp(`^watchdog:task:${TASK_A}:`),
+            ),
+          },
+          create: expect.objectContaining({
+            payload: expect.objectContaining({
+              queueName: 'research-tasks',
+              jobName: 'process-task',
+              data: expect.objectContaining({
+                task_row_id: TASK_A,
+                research_project_id: PROJECT_A,
+              }),
+              options: expect.objectContaining({
+                jobId: expect.stringMatching(
+                  new RegExp(`^watchdog-task-task-${TASK_A}-`),
+                ),
+              }),
+            }),
+          }),
         }),
-        expect.objectContaining({ jobId: `task-${TASK_A}` }),
+      );
+    });
+  });
+
+  describe('Recovery: PDF outbox', () => {
+    it('creates a PDF outbox event for stuck pdf_pending report versions', async () => {
+      prismaMocks.reportVersion.findMany
+        .mockResolvedValueOnce([
+          {
+            id: VERSION_A,
+            researchProjectId: PROJECT_A,
+            versionNumber: 3,
+          },
+        ])
+        .mockResolvedValue([]);
+
+      await processWatchdog(mockJob);
+
+      expect(prismaMocks.outboxEvent.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: {
+            idempotencyKey: expect.stringMatching(
+              new RegExp(`^watchdog:pdf:${VERSION_A}:`),
+            ),
+          },
+          create: expect.objectContaining({
+            payload: expect.objectContaining({
+              queueName: 'pdf-generation',
+              jobName: 'generate-pdf',
+              data: expect.objectContaining({
+                research_project_id: PROJECT_A,
+                report_version_id: VERSION_A,
+              }),
+              options: expect.objectContaining({
+                jobId: expect.stringMatching(
+                  new RegExp(`^watchdog-pdf-pdf-${PROJECT_A}-v3-`),
+                ),
+              }),
+            }),
+          }),
+        }),
+      );
+    });
+  });
+
+  describe('Reconciler v2 dry-run', () => {
+    it('logs agreement when workflow-led dry-run matches v1 decisions', async () => {
+      mockFlags.RECONCILER_V2_DRYRUN = true;
+      prismaMocks.researchWorkflow.findMany.mockResolvedValueOnce([]);
+
+      await processWatchdog(mockJob);
+
+      expect(loggerChildMock.debug).toHaveBeenCalledWith(
+        '[Step 19] Reconciler v1/v2 agreement on stuck project count',
+        expect.objectContaining({ count: 0 }),
+      );
+    });
+
+    it('records disagreement when workflow-led dry-run would fail different projects', async () => {
+      mockFlags.RECONCILER_V2_DRYRUN = true;
+      prismaMocks.researchWorkflow.findMany.mockResolvedValueOnce([
+        {
+          id: 'workflow-1',
+          phase: 'processing',
+          researchProjectId: PROJECT_A,
+          updatedAt: new Date(Date.now() - 60 * 60 * 1000),
+        },
+      ]);
+
+      await processWatchdog(mockJob);
+
+      expect(loggerChildMock.warn).toHaveBeenCalledWith(
+        '[Step 19] Reconciler v1/v2 disagreement detected',
+        expect.objectContaining({
+          v1StuckProjects: 0,
+          v2WouldFail: 1,
+        }),
+      );
+      expect(prismaMocks.researchWorkflow.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: { in: ['workflow-1'] } },
+          data: { v2LastEvaluatedAt: expect.any(Date) },
+        }),
+      );
+    });
+
+    it('logs dry-run errors without affecting watchdog completion', async () => {
+      mockFlags.RECONCILER_V2_DRYRUN = true;
+      prismaMocks.researchWorkflow.findMany.mockRejectedValueOnce(
+        new Error('workflow query down'),
+      );
+
+      const result = await processWatchdog(mockJob);
+
+      expect(result.stuckProjects).toBe(0);
+      expect(loggerChildMock.error).toHaveBeenCalledWith(
+        '[Step 19] Reconciler v2 dry-run failed',
+        expect.objectContaining({ error: 'workflow query down' }),
       );
     });
   });
