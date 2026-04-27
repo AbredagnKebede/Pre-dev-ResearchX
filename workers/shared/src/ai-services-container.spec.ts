@@ -22,6 +22,8 @@
 const llmAdapterInstances: Array<{
   setCircuitBreaker: jest.Mock<void, [unknown]>;
   setBudgetService: jest.Mock<void, [unknown]>;
+  setResponseCacheService: jest.Mock<void, [unknown]>;
+  setMetrics: jest.Mock<void, [unknown]>;
 }> = [];
 let agentInitializeCalls = 0;
 let agentInitFailNext = false;
@@ -66,10 +68,19 @@ jest.mock('@backend/modules/ai/llm/services/model-selector.service', () => ({
 
 jest.mock('@backend/modules/ai/llm/services/llm-adapter.service', () => ({
   LLMAdapterService: jest.fn().mockImplementation(() => {
-    const inst = { setCircuitBreaker: jest.fn(), setBudgetService: jest.fn() };
+    const inst = {
+      setCircuitBreaker: jest.fn(),
+      setBudgetService: jest.fn(),
+      setResponseCacheService: jest.fn(),
+      setMetrics: jest.fn(),
+    };
     llmAdapterInstances.push(inst);
     return inst;
   }),
+}));
+
+jest.mock('@backend/modules/ai/llm/services/llm-response-cache.service', () => ({
+  LLMResponseCacheService: jest.fn().mockImplementation(() => ({ kind: 'response_cache' })),
 }));
 
 jest.mock('@backend/modules/ai/agents/agent.registry', () => ({
@@ -236,6 +247,22 @@ describe('getAIServices — circuit breaker flag selection', () => {
     expect((services.circuitBreaker as any).kind).toBe('in_memory_breaker');
     expect(llmAdapterInstances[0]!.setCircuitBreaker).toHaveBeenCalledWith(
       expect.objectContaining({ kind: 'in_memory_breaker' }),
+    );
+  });
+});
+
+describe('getAIServices — observability wiring', () => {
+  test('wires the worker metrics sink into the LLM adapter', async () => {
+    const { getAIServices } = loadContainer({
+      RESILIENCE_V1_SHARED_SERVICES: 'false',
+    });
+
+    await getAIServices({ redis: fakeRedis });
+
+    expect(llmAdapterInstances[0]!.setMetrics).toHaveBeenCalledWith(
+      expect.objectContaining({
+        increment: expect.any(Function),
+      }),
     );
   });
 });

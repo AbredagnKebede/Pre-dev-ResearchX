@@ -6,6 +6,7 @@ import { ExpertAgentService } from '@backend/modules/ai/services/expert-agent.se
 import { ProjectManagerAIService } from '@backend/modules/ai/services/project-manager-ai.service';
 import { IntegrationAIService } from '@backend/modules/ai/services/integration-ai.service';
 import { LLMAdapterService } from '@backend/modules/ai/llm/services/llm-adapter.service';
+import { LLMResponseCacheService } from '@backend/modules/ai/llm/services/llm-response-cache.service';
 import { TokenUsageService } from '@backend/modules/ai/llm/services/token-usage.service';
 import { RateLimiterService } from '@backend/modules/ai/llm/services/rate-limiter.service';
 import { ModelSelectorService } from '@backend/modules/ai/llm/services/model-selector.service';
@@ -24,6 +25,10 @@ import { ProviderCircuitBreaker } from '@backend/modules/ai/llm/utils/circuit-br
 import { RedisBackedCircuitBreaker } from '@backend/modules/ai/llm/utils/redis-circuit-breaker.util';
 import type { ICircuitBreaker } from '@backend/modules/ai/llm/utils/circuit-breaker.interface';
 import { ProjectBudgetService } from '@backend/modules/ai/budget/project-budget.service';
+import { SourceNormalizerService } from '@backend/modules/ai/retrieval/source-normalizer.service';
+import { BraveSearchAdapter } from '@backend/modules/ai/retrieval/adapters/brave-search.adapter';
+import { WebContentFetcherAdapter } from '@backend/modules/ai/retrieval/adapters/web-content-fetcher.adapter';
+import { RetrievalOrchestrationService } from '@backend/modules/ai/retrieval/retrieval-orchestration.service';
 
 import { FLAGS } from './feature-flags';
 import { metrics } from './metrics';
@@ -42,6 +47,11 @@ import { createLogger } from './logger';
 const DEFAULT_BUDGET_LIMITS = {
   llm_calls: parseInt(process.env.BUDGET_LLM_CALLS_DEFAULT || '100', 10),
   tokens: parseInt(process.env.BUDGET_TOKENS_DEFAULT || '1500000', 10),
+};
+
+const HARD_BUDGET_LIMITS = {
+  llm_calls: parseInt(process.env.BUDGET_LLM_CALLS_HARD || '100', 10),
+  tokens: parseInt(process.env.BUDGET_TOKENS_HARD || '1500000', 10),
 };
 
 /**
@@ -140,6 +150,10 @@ async function buildAIServices(deps: AIServicesDeps): Promise<AIServices> {
   const groqProvider = new GroqProvider(configService);
   const openrouterProvider = new OpenRouterProvider(configService);
   const rateLimiter = new RateLimiterService(redisService, configService);
+  rateLimiter.setMetrics({
+    increment: (name, labels, value) => metrics.increment(name, labels, value),
+    setGauge: (name, value, labels) => metrics.setGauge(name, value, labels),
+  });
   const modelSelector = new ModelSelectorService();
 
   // Flag-gated breaker selection. With SHARED_SERVICES=true we get the
@@ -166,6 +180,14 @@ async function buildAIServices(deps: AIServicesDeps): Promise<AIServices> {
   // adapter. Crucially the AgentInitializer below stays synchronous so this
   // ordering is enforced by control flow.
   llmAdapter.setCircuitBreaker(circuitBreaker);
+  llmAdapter.setResponseCacheService(
+    new LLMResponseCacheService({
+      increment: (name, labels, value) => metrics.increment(name, labels, value),
+    }),
+  );
+  llmAdapter.setMetrics({
+    increment: (name, labels, value) => metrics.increment(name, labels, value),
+  });
 
   // Step 10 — wire per-project budget enforcement when the flag is ON.
   // Sharing the same ioredis connection as the circuit breaker keeps the FD
@@ -175,6 +197,7 @@ async function buildAIServices(deps: AIServicesDeps): Promise<AIServices> {
     ? new ProjectBudgetService({
         redis: deps.redis,
         defaultLimits: DEFAULT_BUDGET_LIMITS,
+        hardLimits: HARD_BUDGET_LIMITS,
         metrics: {
           increment: (name, labels, value) => metrics.increment(name, labels, value),
           setGauge: (name, value, labels) => metrics.setGauge(name, value, labels),
@@ -187,7 +210,18 @@ async function buildAIServices(deps: AIServicesDeps): Promise<AIServices> {
   const agentInitializer = new AgentInitializerService(registry, llmAdapter);
   agentInitializer.onModuleInit();
 
-  const expertAgentService = new ExpertAgentService(registry, prismaService);
+  const sourceNormalizer = new SourceNormalizerService();
+  const retrievalService = new RetrievalOrchestrationService(
+    sourceNormalizer,
+    new BraveSearchAdapter(configService),
+    new WebContentFetcherAdapter(configService),
+    configService,
+  );
+  const expertAgentService = new ExpertAgentService(
+    registry,
+    prismaService,
+    retrievalService,
+  );
   const projectManagerAI = new ProjectManagerAIService(llmAdapter, registry);
 
   const dataRepository = new ResearchDataRepository(prismaService);
