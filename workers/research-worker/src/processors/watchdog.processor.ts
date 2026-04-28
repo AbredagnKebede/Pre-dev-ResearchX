@@ -150,6 +150,33 @@ export async function processWatchdog(_job: Job): Promise<WatchdogResult> {
     }
   }
 
+  // ----- Orphan detection: tasks stuck in non-terminal states -----
+  const STALE_PENDING_THRESHOLD_MS = 15 * 60 * 1000;
+  const STALE_PROCESSING_THRESHOLD_MS = 20 * 60 * 1000;
+
+  const stalePending = await prisma.researchTask.findMany({
+    where: {
+      status: 'pending',
+      createdAt: { lt: new Date(Date.now() - STALE_PENDING_THRESHOLD_MS) },
+    },
+    select: { id: true, researchProjectId: true },
+  });
+
+  const staleProcessing = await prisma.researchTask.findMany({
+    where: {
+      status: 'processing',
+      startedAt: { lt: new Date(Date.now() - STALE_PROCESSING_THRESHOLD_MS) },
+    },
+    select: { id: true, researchProjectId: true },
+  });
+
+  if (stalePending.length > 0 || staleProcessing.length > 0) {
+    console.warn(
+      `[Watchdog] Orphan tasks detected: ${stalePending.length} stale pending, ` +
+      `${staleProcessing.length} stale processing`,
+    );
+  }
+
   if (result.stuckProjects > 0 || result.stuckReportVersions > 0) {
     console.log(
       `[Watchdog] Resolved ${result.stuckProjects} stuck projects, ` +
