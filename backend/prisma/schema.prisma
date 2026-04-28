@@ -232,6 +232,7 @@ model BenchmarkScore {
   // Relations
   researchProject ResearchProject @relation(fields: [researchProjectId], references: [id], onDelete: Cascade)
 
+  @@unique([researchProjectId])
   @@index([researchProjectId], name: "idx_benchmark_project")
   @@map("benchmark_scores")
 }

@@ -15,6 +15,7 @@ import { Queue } from 'bullmq';
 import { createHash } from 'crypto';
 import { callIntegrationAI } from '@backend/modules/ai/clients/integration-client';
 import { createConnection } from '@workers/shared/redis';
+import { SynthesisJobPayloadSchema } from '@workers/shared/schemas/job-payload.schemas';
 
 const prisma = new PrismaClient();
 
@@ -34,7 +35,9 @@ const PDF_JOB_BACKOFF_DELAY_MS = parseInt(process.env.PDF_JOB_BACKOFF_DELAY_MS |
  * - Enqueue to 'pdf-generation'
  */
 export async function processSynthesis(job: Job) {
-  const { research_project_id, report_version_number } = job.data;
+  const payload = SynthesisJobPayloadSchema.parse(job.data);
+  const { research_project_id } = payload;
+  const report_version_number = payload.report_version_number ?? 1;
 
   console.log(`[Synthesis Processor] Synthesizing report for project ${research_project_id}`);
 
@@ -83,18 +86,13 @@ export async function processSynthesis(job: Job) {
 
     console.log(`[Synthesis Processor] Created report version ${reportVersion.id}`);
 
-    // Store the combined report (we'll use it in PDF generation)
-    // For now, we can store it in a temporary way or pass it to PDF generation
-    // In a real system, we might store it in a separate table or cache
-
-    // Enqueue to pdf-generation
+    // Enqueue PDF generation with reference-only payload (content lives in DB)
     await pdfQueue.add(
       'generate-pdf',
       {
         job_id: `pdf-${research_project_id}-v${report_version_number}`,
         research_project_id,
         report_version_id: reportVersion.id,
-        markdown_content: combinedReport,
       },
       {
         jobId: `pdf-${research_project_id}-v${report_version_number}`,

@@ -18,6 +18,7 @@ import {
   transitionTask,
   transitionProject,
 } from '@workers/shared/state-machine';
+import { TaskJobPayloadSchema } from '@workers/shared/schemas/job-payload.schemas';
 
 const prisma = new PrismaClient();
 
@@ -153,7 +154,9 @@ async function evaluateProjectState(
  * synthesis or propagate failure.
  */
 export async function processTask(job: Job) {
-  const { research_project_id, task_row_id, task_id, assigned_agent } = job.data;
+  // Validate payload upfront — corrupted jobs fail fast instead of corrupting state
+  const payload = TaskJobPayloadSchema.parse(job.data);
+  const { research_project_id, task_row_id, task_id, assigned_agent } = payload;
 
   console.log(
     `[Task Processor] Processing task ${task_id} for project ${research_project_id}` +
@@ -203,7 +206,7 @@ export async function processTask(job: Job) {
     const startTime = Date.now();
     const agentResult = await callExpertAgent({
       task_id: task_id,
-      task_name: job.data.task_name || task_id,
+      task_name: payload.task_name || task_id,
       assigned_agent: assigned_agent,
       research_project_id: research_project_id,
     });
@@ -233,9 +236,7 @@ export async function processTask(job: Job) {
       `[Task Processor] Task ${task_id} ${isSuccess ? 'completed' : 'failed'} (${executionTimeMs}ms)`,
     );
 
-    // Evaluate project state after every terminal task transition
-    const refinementVersionId = job.data.refinement_version_id;
-    const projectOutcome = await evaluateProjectState(research_project_id, refinementVersionId);
+    const projectOutcome = await evaluateProjectState(research_project_id, payload.refinement_version_id);
 
     return {
       task_id,
@@ -254,9 +255,7 @@ export async function processTask(job: Job) {
       await publishProgressUpdate(prisma, redisConnection, research_project_id);
     }
 
-    // Still evaluate project state — this task's failure may complete the project
-    const refinementVersionId = job.data.refinement_version_id;
-    await evaluateProjectState(research_project_id, refinementVersionId);
+    await evaluateProjectState(research_project_id, payload.refinement_version_id);
 
     throw error;
   }

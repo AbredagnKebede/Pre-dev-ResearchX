@@ -16,6 +16,12 @@ import {
   ValidationResult,
   BaseExpertAgentConstructorParams,
 } from './base-expert-agent.interface';
+import {
+  cleanLLMResponse,
+  repairJson,
+  validateSemantics,
+} from '../../validation/llm-output-pipeline';
+import { AGENT_OUTPUT_SCHEMAS } from '../../validation/schemas/agent-output.schemas';
 
 /**
  * Abstract Base Expert Agent
@@ -128,10 +134,25 @@ export abstract class BaseExpertAgent implements ExpertAgent {
         }
 
         try {
-          const cleaned = this.cleanJsonResponse(llmResponse.content);
-          const fixed = this.validateAndFixJson(cleaned);
-          const parsedResult = this.parseResponse(fixed);
+          // Use the unified validation pipeline: clean → repair → parse → Zod → semantic
+          const zodSchema = AGENT_OUTPUT_SCHEMAS[this.id];
+          const cleaned = cleanLLMResponse(llmResponse.content);
+          const parsedResult = this.parseResponse(
+            repairJson(cleaned),
+          );
 
+          // Zod schema validation (if a schema is registered for this agent)
+          if (zodSchema && !options?.skipValidation) {
+            const zodResult = zodSchema.safeParse(parsedResult);
+            if (!zodResult.success) {
+              const issues = zodResult.error.issues
+                .map((i) => `${i.path.join('.')}: ${i.message}`)
+                .join('; ');
+              this.logger.warn(`Zod schema issues (non-blocking): ${issues}`);
+            }
+          }
+
+          // Existing per-agent validation (structural checks in subclasses)
           if (!options?.skipValidation) {
             const validation = this.validateResponse(parsedResult);
             if (!validation.valid && validation.errors?.length) {
@@ -141,6 +162,19 @@ export abstract class BaseExpertAgent implements ExpertAgent {
             }
             if (validation.warnings?.length) {
               this.logger.warn(`Validation warnings: ${validation.warnings.join(', ')}`);
+            }
+          }
+
+          // Semantic validation — catches prompt echo, placeholders, suspiciously short output
+          if (!options?.skipValidation) {
+            const semantics = validateSemantics(parsedResult, context.task_name);
+            if (!semantics.valid) {
+              throw new Error(
+                `Semantic validation failed: ${semantics.errors.join('; ')}`,
+              );
+            }
+            if (semantics.warnings.length > 0) {
+              this.logger.warn(`Semantic warnings: ${semantics.warnings.join('; ')}`);
             }
           }
 

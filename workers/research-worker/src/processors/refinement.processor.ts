@@ -13,6 +13,7 @@ import { PrismaClient } from '@prisma/client';
 import { Queue } from 'bullmq';
 import { createConnection } from '@workers/shared/redis';
 import { transitionProject, transitionReportVersion } from '@workers/shared/state-machine';
+import { RefinementJobPayloadSchema } from '@workers/shared/schemas/job-payload.schemas';
 
 const prisma = new PrismaClient();
 const redisConnection = createConnection();
@@ -31,12 +32,13 @@ const TASK_JOB_BACKOFF_DELAY_MS = parseInt(process.env.TASK_JOB_BACKOFF_DELAY_MS
  * with the refinement context.
  */
 export async function processRefinement(job: Job) {
+  const payload = RefinementJobPayloadSchema.parse(job.data);
   const {
     research_project_id,
     report_version_id,
     base_report_version_id,
     affected_tasks,
-  } = job.data;
+  } = payload;
 
   console.log(`[Refinement Processor] Processing refinement for project ${research_project_id}`);
 

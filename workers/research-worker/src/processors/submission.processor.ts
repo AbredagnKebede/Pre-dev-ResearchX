@@ -14,6 +14,7 @@ import { callProjectManagerAI } from '@backend/modules/ai/clients/project-manage
 import { createConnection } from '@workers/shared/redis';
 import { publishProgressUpdate } from '@workers/shared/progress';
 import { transitionProject } from '@workers/shared/state-machine';
+import { SubmissionJobPayloadSchema } from '@workers/shared/schemas/job-payload.schemas';
 
 const prisma = new PrismaClient();
 const redisConnection = createConnection();
@@ -27,7 +28,8 @@ const redisConnection = createConnection();
  * - Returns tasks for the outer worker to enqueue to research-tasks queue
  */
 export async function processSubmission(job: Job) {
-  const { research_project_id } = job.data;
+  const payload = SubmissionJobPayloadSchema.parse(job.data);
+  const { research_project_id } = payload;
 
   console.log(`[Submission Processor] Processing research project: ${research_project_id}`);
 

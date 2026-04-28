@@ -18,6 +18,7 @@ import {
   buildExecutiveSummaryUserPrompt,
   buildNextStepsUserPrompt,
 } from '../prompts/integration-ai-prompts';
+import { HolisticAnalysisSchema } from '../../validation/schemas/agent-output.schemas';
 
 /**
  * Service responsible for orchestrating LLM calls for synthesis
@@ -213,6 +214,15 @@ export class SynthesisOrchestrator {
         this.logger,
       );
 
+      // Validate against Zod schema — uses defaults for missing arrays
+      const validated = HolisticAnalysisSchema.safeParse(parsed);
+      if (validated.success) {
+        return validated.data as HolisticAnalysisResult;
+      }
+
+      this.logger.warn(
+        `Holistic analysis schema issues (falling back to raw): ${validated.error.issues.map((i) => i.message).join('; ')}`,
+      );
       return {
         gaps: parsed.gaps || [],
         cross_references: parsed.cross_references || [],

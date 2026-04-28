@@ -125,17 +125,21 @@ export class BenchmarkScoreService {
   ): Promise<void> {
     this.logger.log('Storing benchmark scores');
 
+    const scoreData = {
+      marketViability: benchmarkScores.scores.market_viability,
+      implementationDifficulty: benchmarkScores.scores.implementation_difficulty,
+      competitiveAdvantage: benchmarkScores.scores.competitive_advantage,
+      financialFeasibility: benchmarkScores.scores.financial_feasibility,
+      overallSuccessProbability: benchmarkScores.scores.overall_success_probability,
+      reasoning: JSON.parse(JSON.stringify(benchmarkScores.reasoning)),
+    };
+
     try {
-      await this.prisma.benchmarkScore.create({
-        data: {
-          researchProjectId,
-          marketViability: benchmarkScores.scores.market_viability,
-          implementationDifficulty: benchmarkScores.scores.implementation_difficulty,
-          competitiveAdvantage: benchmarkScores.scores.competitive_advantage,
-          financialFeasibility: benchmarkScores.scores.financial_feasibility,
-          overallSuccessProbability: benchmarkScores.scores.overall_success_probability,
-          reasoning: JSON.parse(JSON.stringify(benchmarkScores.reasoning)),
-        },
+      // Upsert: one benchmark score per project (prevents unbounded duplicate rows)
+      await this.prisma.benchmarkScore.upsert({
+        where: { researchProjectId },
+        create: { researchProjectId, ...scoreData },
+        update: scoreData,
       });
 
       this.logger.log('Benchmark scores stored successfully');
