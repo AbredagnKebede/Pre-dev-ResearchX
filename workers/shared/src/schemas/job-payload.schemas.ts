@@ -11,6 +11,9 @@ export const SubmissionJobPayloadSchema = z.object({
   job_id: z.string().optional(),
   correlation_id: z.string().uuid().optional(),
   research_project_id: z.string().uuid(),
+  recovery_reason: z
+    .enum(['orphaned_submitted_project', 'processing_zero_tasks'])
+    .optional(),
   traceparent: traceparentField,
 });
 
@@ -22,6 +25,9 @@ export const TaskJobPayloadSchema = z.object({
   task_id: z.string(),
   task_name: z.string().optional(),
   assigned_agent: z.string().min(1),
+  tenant_id: z.string().uuid().optional(),
+  tenant_tier: z.enum(['free', 'basic', 'premium', 'enterprise']).optional(),
+  queue_priority: z.number().int().positive().optional(),
   refinement_version_id: z.string().uuid().optional(),
   traceparent: traceparentField,
 });

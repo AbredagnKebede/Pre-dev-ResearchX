@@ -39,6 +39,26 @@ describe('SubmissionJobPayloadSchema', () => {
     expect(result.data!.correlation_id).toBe(VALID_UUID_2);
   });
 
+  it('accepts watchdog recovery reasons used by submission replay', () => {
+    const result = SubmissionJobPayloadSchema.safeParse({
+      ...minValid,
+      recovery_reason: 'processing_zero_tasks',
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.data!.recovery_reason).toBe('processing_zero_tasks');
+  });
+
+  it('rejects unknown submission recovery reasons', () => {
+    const result = SubmissionJobPayloadSchema.safeParse({
+      ...minValid,
+      recovery_reason: 'retry_anything',
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.error!.issues[0].path).toContain('recovery_reason');
+  });
+
   it('sets job_id to undefined when omitted', () => {
     const result = SubmissionJobPayloadSchema.safeParse(minValid);
     expect(result.success).toBe(true);
@@ -85,6 +105,9 @@ describe('TaskJobPayloadSchema', () => {
     job_id: 'job-xyz',
     correlation_id: VALID_UUID,
     task_name: 'Analyze market trends',
+    tenant_id: VALID_UUID_3,
+    tenant_tier: 'premium',
+    queue_priority: 2,
     refinement_version_id: VALID_UUID_3,
   };
 
@@ -144,6 +167,22 @@ describe('TaskJobPayloadSchema', () => {
     const result = TaskJobPayloadSchema.safeParse(minValid);
     expect(result.success).toBe(true);
     expect(result.data!.refinement_version_id).toBeUndefined();
+  });
+
+  it('accepts optional tenant fairness and queue priority hints', () => {
+    const result = TaskJobPayloadSchema.safeParse({
+      ...minValid,
+      tenant_id: VALID_UUID_3,
+      tenant_tier: 'enterprise',
+      queue_priority: 1,
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.data).toMatchObject({
+      tenant_id: VALID_UUID_3,
+      tenant_tier: 'enterprise',
+      queue_priority: 1,
+    });
   });
 
   it('strips unknown extra fields', () => {
