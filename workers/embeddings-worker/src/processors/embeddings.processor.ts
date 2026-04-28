@@ -24,16 +24,12 @@ import { PrismaClient } from '@prisma/client';
 import { ConfigService } from '@nestjs/config';
 import { PineconeService } from '../../../../backend/src/common/pinecone/pinecone.service';
 import { GeminiProvider } from '../../../../backend/src/modules/ai/llm/providers/gemini.provider';
+import { EmbeddingsJobPayloadSchema } from '../../../shared/src/schemas/job-payload.schemas';
 
+// Reference-only payload — content is fetched from DB, not passed via Redis
 type EmbeddingsJobData = {
   researchProjectId: string;
   reportVersionId: string;
-  content: string;
-  sections: Array<{
-    name: string;
-    content: string;
-    index: number;
-  }>;
 };
 
 export type EmbeddingsProcessorDeps = {
@@ -69,33 +65,82 @@ function approximateChunks(text: string, maxTokens: number, overlap: number): st
   return chunks;
 }
 
+/**
+ * Parse markdown content into sections for embedding chunking.
+ * Splits on ## headings, collecting content under each heading.
+ */
+function parseMarkdownSections(markdown: string): Array<{ name: string; content: string; index: number }> {
+  const sections: Array<{ name: string; content: string; index: number }> = [];
+  const lines = markdown.split('\n');
+  let currentSection: { name: string; content: string[] } | null = null;
+  let sectionIndex = 0;
+
+  for (const line of lines) {
+    const headingMatch = line.match(/^##\s+(.+)$/);
+    if (headingMatch && headingMatch[1]) {
+      if (currentSection) {
+        sections.push({
+          name: currentSection.name,
+          content: currentSection.content.join('\n').trim(),
+          index: sectionIndex++,
+        });
+      }
+      currentSection = { name: headingMatch[1].trim(), content: [] };
+    } else if (currentSection) {
+      currentSection.content.push(line);
+    }
+  }
+
+  if (currentSection) {
+    sections.push({
+      name: currentSection.name,
+      content: currentSection.content.join('\n').trim(),
+      index: sectionIndex,
+    });
+  }
+
+  return sections;
+}
+
 export async function processEmbeddings(
   job: Job<EmbeddingsJobData>,
   deps?: EmbeddingsProcessorDeps,
 ) {
   const pineconeService = deps?.pineconeService ?? defaultPineconeService;
-  const jobData = job.data;
 
-  const researchProjectId = jobData.researchProjectId || (jobData as any).research_project_id;
-  const reportVersionId = jobData.reportVersionId || (jobData as any).report_version_id;
-  const sections = jobData.sections || [];
+  // Validate payload upfront — normalise legacy snake_case keys into camelCase
+  const raw = job.data as Record<string, unknown>;
+  const normalised = {
+    researchProjectId: (raw.researchProjectId || raw.research_project_id) as string,
+    reportVersionId: (raw.reportVersionId || raw.report_version_id) as string,
+  };
+  const payload = EmbeddingsJobPayloadSchema.parse(normalised);
+  const { researchProjectId, reportVersionId } = payload;
 
-  if (!researchProjectId || !reportVersionId) {
-    console.error(`[Embeddings Processor] Invalid job payload:`, {
-      jobId: job.id,
-      hasResearchProjectId: !!researchProjectId,
-      hasReportVersionId: !!reportVersionId,
-      payloadKeys: Object.keys(jobData),
-    });
+  // Load markdown content from DB (reference-only payload pattern)
+  const reportVersion = await prisma.reportVersion.findUnique({
+    where: { id: reportVersionId },
+    select: { id: true, researchProjectId: true, markdownContent: true },
+  });
+
+  if (!reportVersion || reportVersion.researchProjectId !== researchProjectId) {
     throw new Error(
-      `Missing required fields: researchProjectId and reportVersionId are required. ` +
-        `Received keys: ${Object.keys(jobData).join(', ')}`,
+      `ReportVersion ${reportVersionId} not found or does not belong to project ${researchProjectId}`,
     );
   }
 
-  if (!sections || !Array.isArray(sections) || sections.length === 0) {
+  if (!reportVersion.markdownContent) {
     console.warn(
-      `[Embeddings Processor] No sections provided for project ${researchProjectId}, version ${reportVersionId}`,
+      `[Embeddings Processor] No markdown content for version ${reportVersionId}`,
+    );
+    return { chunksCreated: 0, vectorsStored: 0 };
+  }
+
+  const sections = parseMarkdownSections(reportVersion.markdownContent);
+
+  if (sections.length === 0) {
+    console.warn(
+      `[Embeddings Processor] No sections parsed for project ${researchProjectId}, version ${reportVersionId}`,
     );
     return { chunksCreated: 0, vectorsStored: 0 };
   }
@@ -114,17 +159,6 @@ export async function processEmbeddings(
   if (validSections.length < sections.length) {
     console.warn(
       `[Embeddings Processor] Filtered out ${sections.length - validSections.length} empty sections for project ${researchProjectId}, version ${reportVersionId}`,
-    );
-  }
-
-  const reportVersion = await prisma.reportVersion.findUnique({
-    where: { id: reportVersionId },
-    select: { id: true, researchProjectId: true },
-  });
-
-  if (!reportVersion || reportVersion.researchProjectId !== researchProjectId) {
-    throw new Error(
-      `ReportVersion ${reportVersionId} not found or does not belong to project ${researchProjectId}`,
     );
   }
 
@@ -199,17 +233,8 @@ export async function processEmbeddings(
     }
   }
 
-  await prisma.mrpChunk.deleteMany({ where: { reportVersionId } });
-
-  const createManyBatchSize = 500;
-  for (let i = 0; i < chunkRecords.length; i += createManyBatchSize) {
-    const batch = chunkRecords.slice(i, i + createManyBatchSize);
-    await prisma.mrpChunk.createMany({ data: batch });
-  }
-
-  if (existingVectorIds.length > 0) {
-    await pineconeService.deleteVectorsByIds(existingVectorIds);
-  }
+  // ── Safe Swap: write new data first, delete old data after ──
+  // Phase 1: Upsert new vectors into Pinecone (idempotent, safe to retry)
   if (vectorPayloads.length > 0) {
     const batchSize = 100;
     for (let i = 0; i < vectorPayloads.length; i += batchSize) {
@@ -220,6 +245,30 @@ export async function processEmbeddings(
     }
   }
 
+  // Phase 2: Write new DB chunks, then delete old ones in a single transaction.
+  // If this crashes mid-way, the old chunks are still intact (queries still work)
+  // and the next retry will overwrite the partial new chunks via Pinecone upsert.
+  await prisma.$transaction(async (tx) => {
+    // Delete existing chunks for THIS version only (safe: new vectors already in Pinecone)
+    await tx.mrpChunk.deleteMany({ where: { reportVersionId } });
+
+    const createManyBatchSize = 500;
+    for (let i = 0; i < chunkRecords.length; i += createManyBatchSize) {
+      const batch = chunkRecords.slice(i, i + createManyBatchSize);
+      await tx.mrpChunk.createMany({ data: batch });
+    }
+  });
+
+  // Phase 3: Clean up old Pinecone vectors only AFTER new DB rows are committed.
+  // Filter out any IDs that are also in the NEW set — on retry after Phase 2
+  // committed, "existing" chunks ARE the new ones and must not be deleted.
+  const newVectorIdSet = new Set(chunkRecords.map((c) => c.pineconeVectorId));
+  const staleVectorIds = existingVectorIds.filter((id) => !newVectorIdSet.has(id));
+  if (staleVectorIds.length > 0) {
+    await pineconeService.deleteVectorsByIds(staleVectorIds);
+  }
+
+  // Phase 4: Clean up older version chunks (cross-version garbage collection)
   const olderChunks = await prisma.mrpChunk.findMany({
     where: {
       researchProjectId,
