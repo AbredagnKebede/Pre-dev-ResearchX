@@ -1,0 +1,359 @@
+// ── Mock layer ───────────────────────────────────────────────────────────
+
+const prismaMocks = {
+  reportVersion: {
+    findUnique: jest.fn(),
+    update: jest.fn().mockResolvedValue({}),
+  },
+  researchProject: { findUnique: jest.fn() },
+  attachment: {
+    create: jest.fn(),
+    update: jest.fn(),
+  },
+};
+
+jest.mock('@prisma/client', () => ({
+  PrismaClient: jest.fn().mockImplementation(() => prismaMocks),
+}));
+
+jest.mock('dotenv', () => ({ config: jest.fn() }));
+jest.mock('path', () => ({
+  ...jest.requireActual('path'),
+  resolve: jest.fn((...args: string[]) => args.join('/')),
+}));
+
+jest.mock('crypto', () => ({
+  createHash: jest.fn().mockReturnValue({
+    update: jest.fn().mockReturnValue({
+      digest: jest.fn().mockReturnValue('sha256_mock_hash'),
+    }),
+  }),
+}));
+
+const puppeteerMock = {
+  launch: jest.fn().mockResolvedValue({
+    newPage: jest.fn().mockResolvedValue({
+      setContent: jest.fn().mockResolvedValue(undefined),
+      pdf: jest.fn().mockResolvedValue(Buffer.from('fake-pdf-content')),
+    }),
+    close: jest.fn().mockResolvedValue(undefined),
+  }),
+};
+
+jest.mock('puppeteer', () => puppeteerMock);
+
+jest.mock('@workers/shared/s3', () => ({
+  uploadBufferToS3: jest.fn().mockResolvedValue(undefined),
+}));
+
+jest.mock('@workers/shared/redis', () => ({
+  createConnection: jest.fn().mockReturnValue({}),
+}));
+
+const embeddingsQueueMock = { add: jest.fn().mockResolvedValue(undefined) };
+
+jest.mock('bullmq', () => ({
+  Queue: jest.fn().mockImplementation(() => embeddingsQueueMock),
+}));
+
+const stateMachineMocks = {
+  transitionProject: jest.fn().mockResolvedValue({ transitioned: true }),
+  transitionReportVersion: jest.fn().mockResolvedValue({ transitioned: true }),
+};
+
+jest.mock('@workers/shared/state-machine', () => stateMachineMocks);
+
+jest.mock('../../../shared/src/schemas/job-payload.schemas', () => ({
+  PdfJobPayloadSchema: {
+    parse: jest.fn((data: any) => data),
+  },
+}));
+
+import { processPdfGeneration } from './pdf-generation.processor';
+
+// ── Helpers ──────────────────────────────────────────────────────────────
+
+const PROJECT_ID = 'a1111111-1111-1111-1111-111111111111';
+const VERSION_ID = 'b2222222-2222-2222-2222-222222222222';
+const ATTACHMENT_ID = 'c3333333-3333-3333-3333-333333333333';
+
+function makeJob(overrides: Record<string, unknown> = {}) {
+  return {
+    data: {
+      research_project_id: PROJECT_ID,
+      report_version_id: VERSION_ID,
+      ...overrides,
+    },
+  } as any;
+}
+
+function seedHappyPath() {
+  prismaMocks.reportVersion.findUnique.mockResolvedValue({
+    id: VERSION_ID,
+    versionNumber: 1,
+    status: 'generating',
+    mrpPdfAttachmentId: null,
+    markdownContent: '## Test Report\nSome content here.',
+  });
+  prismaMocks.researchProject.findUnique.mockResolvedValue({
+    id: PROJECT_ID,
+    title: 'Test Research Project',
+  });
+  prismaMocks.attachment.create.mockResolvedValue({ id: ATTACHMENT_ID });
+  prismaMocks.reportVersion.update.mockResolvedValue({});
+}
+
+// ── Tests ────────────────────────────────────────────────────────────────
+
+describe('processPdfGeneration', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    stateMachineMocks.transitionProject.mockResolvedValue({ transitioned: true });
+    stateMachineMocks.transitionReportVersion.mockResolvedValue({ transitioned: true });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  // ─── Reference-Only Payload ──────────────────────────────────────────
+
+  describe('Reference-only payload', () => {
+    it('fetches markdown from DB, not from job payload', async () => {
+      seedHappyPath();
+
+      await processPdfGeneration(makeJob());
+
+      expect(prismaMocks.reportVersion.findUnique).toHaveBeenCalledWith({
+        where: { id: VERSION_ID },
+        select: expect.objectContaining({ markdownContent: true }),
+      });
+    });
+
+    it('job payload does not contain markdown_content', async () => {
+      seedHappyPath();
+      const job = makeJob();
+
+      await processPdfGeneration(job);
+
+      expect(job.data.markdown_content).toBeUndefined();
+    });
+  });
+
+  // ─── Happy Path ──────────────────────────────────────────────────────
+
+  describe('Happy path', () => {
+    beforeEach(() => seedHappyPath());
+
+    it('generates PDF and returns success result', async () => {
+      const result = await processPdfGeneration(makeJob());
+
+      expect(result).toMatchObject({
+        research_project_id: PROJECT_ID,
+        report_version_id: VERSION_ID,
+        attachment_id: ATTACHMENT_ID,
+        status: 'completed',
+      });
+    });
+
+    it('creates attachment record in DB', async () => {
+      await processPdfGeneration(makeJob());
+
+      expect(prismaMocks.attachment.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          researchProjectId: PROJECT_ID,
+          kind: 'generated_report',
+          contentType: 'application/pdf',
+          status: 'completed',
+        }),
+      });
+    });
+
+    it('enqueues embeddings with reference-only payload (no content)', async () => {
+      await processPdfGeneration(makeJob());
+
+      expect(embeddingsQueueMock.add).toHaveBeenCalledWith(
+        'generate-embeddings',
+        {
+          researchProjectId: PROJECT_ID,
+          reportVersionId: VERSION_ID,
+        },
+        expect.objectContaining({
+          attempts: 3,
+        }),
+      );
+
+      // Verify payload does NOT contain content or sections
+      const payload = embeddingsQueueMock.add.mock.calls[0][1];
+      expect(payload.content).toBeUndefined();
+      expect(payload.sections).toBeUndefined();
+      expect(payload.markdown_content).toBeUndefined();
+    });
+  });
+
+  // ─── Guarded State Transitions ───────────────────────────────────────
+
+  describe('Guarded state transitions', () => {
+    beforeEach(() => seedHappyPath());
+
+    it('uses transitionReportVersion (not raw update) for status change', async () => {
+      await processPdfGeneration(makeJob());
+
+      expect(stateMachineMocks.transitionReportVersion).toHaveBeenCalledWith(
+        expect.anything(),
+        VERSION_ID,
+        'generating',
+        'ready',
+      );
+    });
+
+    it('uses transitionProject (not raw update) for completion', async () => {
+      await processPdfGeneration(makeJob());
+
+      expect(stateMachineMocks.transitionProject).toHaveBeenCalledWith(
+        expect.anything(),
+        PROJECT_ID,
+        'processing',
+        'completed',
+        expect.objectContaining({ completedAt: expect.any(Date) }),
+      );
+    });
+
+    it('writes attachment data only after successful version transition', async () => {
+      stateMachineMocks.transitionReportVersion.mockResolvedValue({ transitioned: false });
+
+      await processPdfGeneration(makeJob());
+
+      // If transition failed, attachment metadata should NOT be written
+      expect(prismaMocks.reportVersion.update).not.toHaveBeenCalled();
+    });
+
+    it('writes attachment data when version transition succeeds', async () => {
+      stateMachineMocks.transitionReportVersion.mockResolvedValue({ transitioned: true });
+
+      await processPdfGeneration(makeJob());
+
+      expect(prismaMocks.reportVersion.update).toHaveBeenCalledWith({
+        where: { id: VERSION_ID },
+        data: expect.objectContaining({
+          mrpPdfAttachmentId: ATTACHMENT_ID,
+        }),
+      });
+    });
+  });
+
+  // ─── Idempotency ────────────────────────────────────────────────────
+
+  describe('Idempotency', () => {
+    it('skips processing when report version is already ready', async () => {
+      prismaMocks.reportVersion.findUnique.mockResolvedValue({
+        id: VERSION_ID,
+        versionNumber: 1,
+        status: 'ready',
+        mrpPdfAttachmentId: ATTACHMENT_ID,
+        markdownContent: '## Already done',
+      });
+
+      const result = await processPdfGeneration(makeJob());
+
+      expect(result.status).toBe('completed');
+      expect(result.attachment_id).toBe(ATTACHMENT_ID);
+      expect(puppeteerMock.launch).not.toHaveBeenCalled();
+      expect(stateMachineMocks.transitionProject).not.toHaveBeenCalled();
+    });
+
+    it('updates existing attachment on retry with mrpPdfAttachmentId', async () => {
+      prismaMocks.reportVersion.findUnique.mockResolvedValue({
+        id: VERSION_ID,
+        versionNumber: 1,
+        status: 'generating',
+        mrpPdfAttachmentId: ATTACHMENT_ID,
+        markdownContent: '## Retry scenario',
+      });
+      prismaMocks.researchProject.findUnique.mockResolvedValue({
+        id: PROJECT_ID,
+        title: 'Test',
+      });
+      prismaMocks.attachment.update.mockResolvedValue({ id: ATTACHMENT_ID });
+
+      await processPdfGeneration(makeJob());
+
+      expect(prismaMocks.attachment.update).toHaveBeenCalledWith({
+        where: { id: ATTACHMENT_ID },
+        data: expect.objectContaining({
+          status: 'completed',
+          contentType: 'application/pdf',
+        }),
+      });
+      expect(prismaMocks.attachment.create).not.toHaveBeenCalled();
+    });
+  });
+
+  // ─── Error Paths ─────────────────────────────────────────────────────
+
+  describe('Error paths', () => {
+    it('throws when report version not found', async () => {
+      prismaMocks.reportVersion.findUnique.mockResolvedValue(null);
+
+      await expect(processPdfGeneration(makeJob())).rejects.toThrow(/not found/);
+    });
+
+    it('throws when markdown content is missing', async () => {
+      prismaMocks.reportVersion.findUnique.mockResolvedValue({
+        id: VERSION_ID,
+        versionNumber: 1,
+        status: 'generating',
+        mrpPdfAttachmentId: null,
+        markdownContent: null,
+      });
+
+      await expect(processPdfGeneration(makeJob())).rejects.toThrow(/no markdown content/);
+    });
+
+    it('uses guarded transitions on failure path', async () => {
+      prismaMocks.reportVersion.findUnique.mockResolvedValue({
+        id: VERSION_ID,
+        versionNumber: 1,
+        status: 'generating',
+        mrpPdfAttachmentId: null,
+        markdownContent: '## Test',
+      });
+      prismaMocks.researchProject.findUnique.mockResolvedValue(null);
+
+      await expect(processPdfGeneration(makeJob())).rejects.toThrow(/not found/);
+
+      expect(stateMachineMocks.transitionReportVersion).toHaveBeenCalledWith(
+        expect.anything(),
+        VERSION_ID,
+        'generating',
+        'failed',
+      );
+      expect(stateMachineMocks.transitionProject).toHaveBeenCalledWith(
+        expect.anything(),
+        PROJECT_ID,
+        'processing',
+        'failed',
+      );
+    });
+
+    it('does not throw secondary error if failure transitions fail', async () => {
+      prismaMocks.reportVersion.findUnique.mockResolvedValue({
+        id: VERSION_ID,
+        versionNumber: 1,
+        status: 'generating',
+        mrpPdfAttachmentId: null,
+        markdownContent: '## Test',
+      });
+      prismaMocks.researchProject.findUnique.mockResolvedValue(null);
+
+      stateMachineMocks.transitionReportVersion.mockRejectedValue(
+        new Error('DB down'),
+      );
+
+      // Primary error should still propagate, not the secondary one
+      await expect(processPdfGeneration(makeJob())).rejects.toThrow(/not found/);
+    });
+  });
+});

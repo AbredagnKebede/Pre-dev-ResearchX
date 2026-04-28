@@ -17,56 +17,14 @@ import { Queue } from 'bullmq';
 import { createConnection } from '@workers/shared/redis';
 import { uploadBufferToS3 } from '@workers/shared/s3';
 import { QUEUE_NAMES } from '../../../../backend/src/common/queues/queue-names';
+import { PdfJobPayloadSchema } from '../../../shared/src/schemas/job-payload.schemas';
+import { transitionProject, transitionReportVersion } from '@workers/shared/state-machine';
 
 const prisma = new PrismaClient();
 const redisConnection = createConnection();
 const embeddingsQueue = new Queue(QUEUE_NAMES.EMBEDDINGS_GENERATE, {
   connection: redisConnection,
 });
-
-/**
- * Parse markdown content into sections for embedding generation
- */
-function parseMarkdownSections(markdown: string): Array<{ name: string; content: string; index: number }> {
-  const sections: Array<{ name: string; content: string; index: number }> = [];
-  const lines = markdown.split('\n');
-  let currentSection: { name: string; content: string[] } | null = null;
-  let sectionIndex = 0;
-
-  for (const line of lines) {
-    // Match ## headings (section headers)
-    const headingMatch = line.match(/^##\s+(.+)$/);
-    if (headingMatch && headingMatch[1]) {
-      // Save previous section if exists
-      if (currentSection) {
-        sections.push({
-          name: currentSection.name,
-          content: currentSection.content.join('\n').trim(),
-          index: sectionIndex++,
-        });
-      }
-      // Start new section
-      currentSection = {
-        name: headingMatch[1].trim(),
-        content: [],
-      };
-    } else if (currentSection) {
-      // Add content to current section
-      currentSection.content.push(line);
-    }
-  }
-
-  // Add last section
-  if (currentSection) {
-    sections.push({
-      name: currentSection.name,
-      content: currentSection.content.join('\n').trim(),
-      index: sectionIndex,
-    });
-  }
-
-  return sections;
-}
 
 /**
  * Convert markdown to HTML
@@ -178,12 +136,14 @@ function generateHtmlTemplate(content: string, title: string): string {
  * - Update research_projects status='completed'
  */
 export async function processPdfGeneration(job: Job) {
-  const { research_project_id, report_version_id, markdown_content } = job.data;
+  const payload = PdfJobPayloadSchema.parse(job.data);
+  const { research_project_id, report_version_id } = payload;
 
   console.log(`[PDF Processor] Generating PDF for project ${research_project_id}, version ${report_version_id}`);
 
   let browser;
   try {
+    // Fetch content from DB instead of reading from queue payload (reference-only payloads)
     const reportVersion = await prisma.reportVersion.findUnique({
       where: { id: report_version_id },
       select: {
@@ -191,11 +151,17 @@ export async function processPdfGeneration(job: Job) {
         versionNumber: true,
         status: true,
         mrpPdfAttachmentId: true,
+        markdownContent: true,
       },
     });
 
     if (!reportVersion) {
       throw new Error(`Report version not found: ${report_version_id}`);
+    }
+
+    const markdown_content = reportVersion.markdownContent;
+    if (!markdown_content) {
+      throw new Error(`Report version ${report_version_id} has no markdown content`);
     }
 
     if (reportVersion.status === 'ready' && reportVersion.mrpPdfAttachmentId) {
@@ -280,41 +246,30 @@ export async function processPdfGeneration(job: Job) {
           },
         });
 
-    // Update report_version with attachment
-    await prisma.reportVersion.update({
-      where: { id: report_version_id },
-      data: {
-        status: 'ready',
-        mrpPdfAttachmentId: attachment.id,
-        fileSizeBytes: BigInt(pdfBuffer.length),
-        pageCount: Math.ceil(pdfBuffer.length / 5000), // Rough estimate
-      },
-    });
-
-    // Update research_projects status to 'completed'
-    await prisma.researchProject.update({
-      where: { id: research_project_id },
-      data: {
-        status: 'completed',
-        completedAt: new Date(),
-      },
-    });
-
-    // Parse markdown sections for embeddings
-    const sections = parseMarkdownSections(markdown_content);
-
-    if (sections.length === 0) {
-      console.warn(`[PDF Processor] No sections found in markdown content - embeddings will be empty`);
+    // Guarded status transition first, then write attachment data only if it succeeded
+    const versionTransitioned = await transitionReportVersion(prisma, report_version_id, 'generating', 'ready');
+    if (versionTransitioned.transitioned) {
+      await prisma.reportVersion.update({
+        where: { id: report_version_id },
+        data: {
+          mrpPdfAttachmentId: attachment.id,
+          fileSizeBytes: BigInt(pdfBuffer.length),
+          pageCount: Math.ceil(pdfBuffer.length / 5000),
+        },
+      });
     }
 
-    // Enqueue embeddings generation job
+    // Guarded transition: processing → completed (watchdog may have already failed it)
+    await transitionProject(prisma, research_project_id, 'processing', 'completed', {
+      completedAt: new Date(),
+    });
+
+    // Enqueue embeddings with reference-only payload (processor reads content from DB)
     await embeddingsQueue.add(
       'generate-embeddings',
       {
         researchProjectId: research_project_id,
         reportVersionId: report_version_id,
-        content: markdown_content,
-        sections,
       },
       {
         jobId: `embeddings-${research_project_id}-v${report_version_id}`,
@@ -327,7 +282,7 @@ export async function processPdfGeneration(job: Job) {
     );
 
     console.log(`[PDF Processor] PDF generated and uploaded successfully`);
-    console.log(`[PDF Processor] Enqueued embeddings generation for ${sections.length} sections`);
+    console.log(`[PDF Processor] Enqueued embeddings generation for version ${report_version_id}`);
 
     return {
       research_project_id,
@@ -342,17 +297,10 @@ export async function processPdfGeneration(job: Job) {
       await browser.close();
     }
 
-    // Update report version status to 'failed'
+    // Guarded failure transitions — won't overwrite if another process already moved state
     try {
-      await prisma.reportVersion.update({
-        where: { id: report_version_id },
-        data: { status: 'failed' },
-      });
-
-      await prisma.researchProject.update({
-        where: { id: research_project_id },
-        data: { status: 'failed' },
-      });
+      await transitionReportVersion(prisma, report_version_id, 'generating', 'failed');
+      await transitionProject(prisma, research_project_id, 'processing', 'failed');
     } catch (updateError) {
       console.error(`[PDF Processor] Failed to update status:`, updateError);
     }
