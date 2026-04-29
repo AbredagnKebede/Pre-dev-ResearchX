@@ -1,4 +1,5 @@
 import { PrismaClient, Prisma } from '@prisma/client';
+import { getMaxTaskAttempts } from '@backend/common/retry/task-attempts.config';
 
 // ---------------------------------------------------------------------------
 // Canonical transition maps — single source of truth for status lifecycle
@@ -27,10 +28,21 @@ const TASK_TRANSITIONS: Record<string, string[]> = {
 
 const REPORT_VERSION_TRANSITIONS: Record<string, string[]> = {
   // generating: synthesis is writing markdown content
-  generating: ['pdf_pending', 'ready', 'failed'],
+  generating: ['pdf_pending', 'ready', 'degraded', 'failed'],
+  // degraded: markdown exists with explicit quality warnings; PDF may still render.
+  degraded: ['ready', 'failed'],
   // pdf_pending: markdown done, PDF job enqueued, waiting for pdf-worker
   pdf_pending: ['ready', 'failed'],
   failed: ['generating'],
+};
+
+const WORKFLOW_STEP_TRANSITIONS: Record<string, string[]> = {
+  pending: ['processing', 'failed', 'skipped'],
+  processing: ['processing', 'completed', 'failed', 'pending'],
+  // Failed workflow steps can be explicitly retried until their logical cap.
+  failed: ['processing', 'failed'],
+  completed: [],
+  skipped: [],
 };
 
 // ---------------------------------------------------------------------------
@@ -40,6 +52,27 @@ const REPORT_VERSION_TRANSITIONS: Record<string, string[]> = {
 export interface TransitionResult {
   transitioned: boolean;
 }
+
+export const WORKFLOW_STEP_TYPES = {
+  SUBMISSION: 'submission',
+  TASK_EXECUTION: 'task_execution',
+  QUALITY_GATE: 'quality_gate',
+  SYNTHESIS: 'synthesis',
+  PDF: 'pdf',
+  EMBEDDINGS: 'embeddings',
+} as const;
+
+export type WorkflowStepType = typeof WORKFLOW_STEP_TYPES[keyof typeof WORKFLOW_STEP_TYPES];
+
+export type WorkflowStepClaimResult =
+  | { claimed: true; stepId: string; attemptsMade: number }
+  | {
+      claimed: false;
+      reason: 'max_attempts_exceeded' | 'lost_cas' | 'terminal_status';
+      stepId?: string;
+      attemptsMade?: number;
+      status?: string;
+    };
 
 export class IllegalTransitionError extends Error {
   constructor(
@@ -137,12 +170,14 @@ export async function transitionTask(
   fromStatus: string | string[],
   toStatus: string,
   additionalData?: {
-    startedAt?: Date;
-    completedAt?: Date;
+    startedAt?: Date | null;
+    completedAt?: Date | null;
     executionTimeMs?: number;
     resultData?: Prisma.InputJsonValue | typeof Prisma.JsonNull;
     markdownReport?: string | null;
     errorMessage?: string | null;
+    safetyMetadata?: Prisma.InputJsonValue | typeof Prisma.JsonNull;
+    currentJobId?: string | null;
   },
 ): Promise<TransitionResult> {
   const fromStatuses = Array.isArray(fromStatus) ? fromStatus : [fromStatus];
@@ -174,7 +209,7 @@ const STALE_TASK_LOCK_MS = parseInt(
 
 /** Hard cap on total task execution attempts across all BullMQ deliveries */
 export const MAX_TASK_ATTEMPTS = parseInt(
-  process.env.MAX_TASK_ATTEMPTS || '5',
+  String(getMaxTaskAttempts()),
   10,
 );
 
@@ -186,8 +221,9 @@ export type ClaimResult =
   | { claimed: true; attemptsMade: number }
   | {
       claimed: false;
-      reason: 'max_attempts_exceeded' | 'lost_cas' | 'already_completed' | 'not_found';
+      reason: 'max_attempts_exceeded' | 'lost_cas' | 'terminal_status' | 'not_found';
       attemptsMade?: number;
+      status?: string;
     };
 
 /**
@@ -217,7 +253,9 @@ export async function claimOrReclaimTask(
   });
 
   if (!task) return { claimed: false, reason: 'not_found' };
-  if (task.status === 'completed') return { claimed: false, reason: 'already_completed' };
+  if (task.status === 'completed' || task.status === 'failed') {
+    return { claimed: false, reason: 'terminal_status', status: task.status };
+  }
 
   // Enforce hard cap — prevents poison-task infinite loops
   if (task.attemptsMade >= MAX_TASK_ATTEMPTS) {
@@ -230,7 +268,7 @@ export async function claimOrReclaimTask(
     (task.currentJobId !== jobId) &&
     (task.startedAt == null || task.startedAt < staleThreshold);
 
-  const isPending = task.status === 'pending' || task.status === 'failed';
+  const isPending = task.status === 'pending';
 
   if (!isPending && !isReclaimable) {
     // Task is processing but NOT stale yet — another worker still holds the lock
@@ -241,6 +279,7 @@ export async function claimOrReclaimTask(
   const updated = await prisma.researchTask.updateMany({
     where: {
       id: taskId,
+      status: task.status,
       version: task.version, // optimistic lock
     },
     data: {
@@ -288,6 +327,261 @@ export async function transitionReportVersion(
 }
 
 // ---------------------------------------------------------------------------
+// Workflow-step transitions and CAS claims
+// ---------------------------------------------------------------------------
+
+type WorkflowStepRecord = {
+  id: string;
+  status: string;
+  attemptsMade: number;
+  maxAttempts: number;
+  currentJobId: string | null;
+  lastHeartbeatAt: Date | null;
+  version: number;
+};
+
+export interface EnsureWorkflowStepInput {
+  researchProjectId: string;
+  stepType: WorkflowStepType;
+  stepKey: string;
+  maxAttempts?: number;
+  inputChecksum?: string | null;
+  metadata?: Prisma.InputJsonValue | typeof Prisma.JsonNull;
+  correlationId?: string;
+  phase?: string;
+}
+
+export interface WorkflowStepTransitionData {
+  currentJobId?: string | null;
+  inputChecksum?: string | null;
+  outputChecksum?: string | null;
+  failureCode?: string | null;
+  failureMessage?: string | null;
+  metadata?: Prisma.InputJsonValue | typeof Prisma.JsonNull;
+  lastHeartbeatAt?: Date | null;
+}
+
+const DEFAULT_WORKFLOW_STEP_STALE_MS = parseInt(
+  process.env.WORKFLOW_STEP_STALE_MS || String(15 * 60 * 1000),
+  10,
+);
+
+async function ensureResearchWorkflow(
+  prisma: PrismaClient,
+  input: {
+    researchProjectId: string;
+    correlationId?: string;
+    phase?: string;
+  },
+): Promise<{ id: string }> {
+  return (prisma as any).researchWorkflow.upsert({
+    where: { researchProjectId: input.researchProjectId },
+    create: {
+      researchProjectId: input.researchProjectId,
+      phase: input.phase ?? 'submitted',
+      correlationId: input.correlationId,
+      totalTasks: 0,
+      terminalTasks: 0,
+    },
+    update: {
+      ...(input.phase ? { phase: input.phase } : {}),
+      ...(input.correlationId ? { correlationId: input.correlationId } : {}),
+    },
+    select: { id: true },
+  });
+}
+
+export async function ensureWorkflowStep(
+  prisma: PrismaClient,
+  input: EnsureWorkflowStepInput,
+): Promise<WorkflowStepRecord> {
+  const workflow = await ensureResearchWorkflow(prisma, input);
+  const maxAttempts = input.maxAttempts ?? 1;
+
+  return (prisma as any).workflowStep.upsert({
+    where: {
+      workflowId_stepType_stepKey: {
+        workflowId: workflow.id,
+        stepType: input.stepType,
+        stepKey: input.stepKey,
+      },
+    },
+    create: {
+      workflowId: workflow.id,
+      stepType: input.stepType,
+      stepKey: input.stepKey,
+      status: 'pending',
+      maxAttempts,
+      inputChecksum: input.inputChecksum ?? undefined,
+      metadata: input.metadata,
+    },
+    update: {
+      maxAttempts,
+      ...(input.inputChecksum !== undefined ? { inputChecksum: input.inputChecksum } : {}),
+      ...(input.metadata !== undefined ? { metadata: input.metadata } : {}),
+    },
+    select: {
+      id: true,
+      status: true,
+      attemptsMade: true,
+      maxAttempts: true,
+      currentJobId: true,
+      lastHeartbeatAt: true,
+      version: true,
+    },
+  });
+}
+
+export async function ensureWorkflowSteps(
+  prisma: PrismaClient,
+  inputs: EnsureWorkflowStepInput[],
+): Promise<void> {
+  for (const input of inputs) {
+    await ensureWorkflowStep(prisma, input);
+  }
+}
+
+export async function claimWorkflowStep(
+  prisma: PrismaClient,
+  input: EnsureWorkflowStepInput & {
+    jobId: string;
+    staleAfterMs?: number;
+  },
+): Promise<WorkflowStepClaimResult> {
+  const step = await ensureWorkflowStep(prisma, input);
+  if (step.status === 'completed' || step.status === 'skipped') {
+    return {
+      claimed: false,
+      reason: 'terminal_status',
+      stepId: step.id,
+      status: step.status,
+    };
+  }
+
+  const maxAttempts = input.maxAttempts ?? step.maxAttempts;
+  if (step.attemptsMade >= maxAttempts) {
+    return {
+      claimed: false,
+      reason: 'max_attempts_exceeded',
+      stepId: step.id,
+      attemptsMade: step.attemptsMade,
+      status: step.status,
+    };
+  }
+
+  const now = new Date();
+  const staleCutoff = new Date(
+    now.getTime() - (input.staleAfterMs ?? DEFAULT_WORKFLOW_STEP_STALE_MS),
+  );
+  const isClaimable =
+    step.status === 'pending' ||
+    step.status === 'failed' ||
+    (
+      step.status === 'processing' &&
+      (!step.lastHeartbeatAt || step.lastHeartbeatAt < staleCutoff)
+    );
+
+  if (!isClaimable) {
+    return {
+      claimed: false,
+      reason: 'lost_cas',
+      stepId: step.id,
+      attemptsMade: step.attemptsMade,
+      status: step.status,
+    };
+  }
+
+  validateTransition(
+    WORKFLOW_STEP_TRANSITIONS,
+    'workflowStep',
+    [step.status],
+    'processing',
+  );
+
+  const claimed = await (prisma as any).workflowStep.updateMany({
+    where: {
+      id: step.id,
+      status: step.status,
+      version: step.version,
+    },
+    data: {
+      status: 'processing',
+      currentJobId: input.jobId,
+      lastHeartbeatAt: now,
+      failureCode: null,
+      failureMessage: null,
+      attemptsMade: { increment: 1 },
+      version: { increment: 1 },
+    },
+  });
+
+  if (claimed.count !== 1) {
+    return {
+      claimed: false,
+      reason: 'lost_cas',
+      stepId: step.id,
+      attemptsMade: step.attemptsMade,
+      status: step.status,
+    };
+  }
+
+  return {
+    claimed: true,
+    stepId: step.id,
+    attemptsMade: step.attemptsMade + 1,
+  };
+}
+
+export async function transitionWorkflowStep(
+  prisma: PrismaClient,
+  researchProjectId: string,
+  stepType: WorkflowStepType,
+  stepKey: string,
+  fromStatus: string | string[],
+  toStatus: string,
+  data: WorkflowStepTransitionData = {},
+): Promise<TransitionResult> {
+  const fromStatuses = Array.isArray(fromStatus) ? fromStatus : [fromStatus];
+  validateTransition(WORKFLOW_STEP_TRANSITIONS, 'workflowStep', fromStatuses, toStatus);
+
+  const result = await (prisma as any).workflowStep.updateMany({
+    where: {
+      workflow: { researchProjectId },
+      stepType,
+      stepKey,
+      status: { in: fromStatuses },
+    },
+    data: {
+      status: toStatus,
+      ...data,
+    },
+  });
+
+  return { transitioned: result.count > 0 };
+}
+
+export async function heartbeatWorkflowStep(
+  prisma: PrismaClient,
+  researchProjectId: string,
+  stepType: WorkflowStepType,
+  stepKey: string,
+  jobId: string,
+): Promise<TransitionResult> {
+  const result = await (prisma as any).workflowStep.updateMany({
+    where: {
+      workflow: { researchProjectId },
+      stepType,
+      stepKey,
+      status: 'processing',
+      currentJobId: jobId,
+    },
+    data: { lastHeartbeatAt: new Date() },
+  });
+
+  return { transitioned: result.count > 0 };
+}
+
+// ---------------------------------------------------------------------------
 // Utility: check if a transition is legal without executing it
 // ---------------------------------------------------------------------------
 
@@ -303,6 +597,10 @@ export function isLegalReportVersionTransition(from: string, to: string): boolea
   return REPORT_VERSION_TRANSITIONS[from]?.includes(to) ?? false;
 }
 
+export function isLegalWorkflowStepTransition(from: string, to: string): boolean {
+  return WORKFLOW_STEP_TRANSITIONS[from]?.includes(to) ?? false;
+}
+
 // ---------------------------------------------------------------------------
 // Exports for testing and external reference
 // ---------------------------------------------------------------------------
@@ -311,4 +609,5 @@ export const TRANSITIONS = {
   project: PROJECT_TRANSITIONS,
   task: TASK_TRANSITIONS,
   reportVersion: REPORT_VERSION_TRANSITIONS,
+  workflowStep: WORKFLOW_STEP_TRANSITIONS,
 } as const;

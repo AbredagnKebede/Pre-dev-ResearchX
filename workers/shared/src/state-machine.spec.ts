@@ -2,11 +2,18 @@ import {
   transitionProject,
   transitionTask,
   transitionReportVersion,
+  claimOrReclaimTask,
+  claimWorkflowStep,
+  ensureWorkflowStep,
+  heartbeatWorkflowStep,
   isLegalProjectTransition,
   isLegalTaskTransition,
   isLegalReportVersionTransition,
+  isLegalWorkflowStepTransition,
   IllegalTransitionError,
+  transitionWorkflowStep,
   TRANSITIONS,
+  WORKFLOW_STEP_TYPES,
 } from './state-machine';
 
 // ---------------------------------------------------------------------------
@@ -14,10 +21,29 @@ import {
 // ---------------------------------------------------------------------------
 
 function createMockPrisma(updateManyResult = { count: 1 }) {
+  const workflowStepRecord = {
+    id: 'step-1',
+    status: 'pending',
+    attemptsMade: 0,
+    maxAttempts: 3,
+    currentJobId: null,
+    lastHeartbeatAt: null,
+    version: 0,
+  };
   return {
     researchProject: { updateMany: jest.fn().mockResolvedValue(updateManyResult) },
-    researchTask: { updateMany: jest.fn().mockResolvedValue(updateManyResult) },
+    researchTask: {
+      findUnique: jest.fn(),
+      updateMany: jest.fn().mockResolvedValue(updateManyResult),
+    },
     reportVersion: { updateMany: jest.fn().mockResolvedValue(updateManyResult) },
+    researchWorkflow: {
+      upsert: jest.fn().mockResolvedValue({ id: 'workflow-1' }),
+    },
+    workflowStep: {
+      upsert: jest.fn().mockResolvedValue(workflowStepRecord),
+      updateMany: jest.fn().mockResolvedValue(updateManyResult),
+    },
   } as any;
 }
 
@@ -42,8 +68,13 @@ describe('Transition map completeness', () => {
 
   test('reportVersion transitions cover all non-terminal statuses', () => {
     // 'ready' is terminal — no outgoing transitions
-    const expected = ['generating', 'pdf_pending', 'failed'];
+    const expected = ['generating', 'degraded', 'pdf_pending', 'failed'];
     expect(Object.keys(TRANSITIONS.reportVersion).sort()).toEqual(expected.sort());
+  });
+
+  test('workflow step transitions cover durable step statuses', () => {
+    const expected = ['pending', 'processing', 'failed', 'completed', 'skipped'];
+    expect(Object.keys(TRANSITIONS.workflowStep).sort()).toEqual(expected.sort());
   });
 });
 
@@ -146,6 +177,28 @@ describe('isLegalReportVersionTransition', () => {
 
   test('failed → generating is legal (retry)', () => {
     expect(isLegalReportVersionTransition('failed', 'generating')).toBe(true);
+  });
+});
+
+describe('isLegalWorkflowStepTransition', () => {
+  test('allows pending → processing claim', () => {
+    expect(isLegalWorkflowStepTransition('pending', 'processing')).toBe(true);
+  });
+
+  test('allows processing → pending retry', () => {
+    expect(isLegalWorkflowStepTransition('processing', 'pending')).toBe(true);
+  });
+
+  test('allows processing → processing stale reclaim', () => {
+    expect(isLegalWorkflowStepTransition('processing', 'processing')).toBe(true);
+  });
+
+  test('allows failed → processing explicit retry', () => {
+    expect(isLegalWorkflowStepTransition('failed', 'processing')).toBe(true);
+  });
+
+  test('rejects completed → processing', () => {
+    expect(isLegalWorkflowStepTransition('completed', 'processing')).toBe(false);
   });
 });
 
@@ -282,6 +335,12 @@ describe('transitionReportVersion', () => {
     expect(result.transitioned).toBe(true);
   });
 
+  test('transitions degraded → ready after explicit degraded PDF rendering', async () => {
+    const prisma = createMockPrisma({ count: 1 });
+    const result = await transitionReportVersion(prisma, 'rv-1', 'degraded', 'ready');
+    expect(result.transitioned).toBe(true);
+  });
+
   test('rejects ready → failed (terminal state)', async () => {
     const prisma = createMockPrisma();
     await expect(
@@ -308,5 +367,344 @@ describe('Concurrency: two workers race to transition the same task', () => {
     // Exactly one transition should succeed
     expect(result1.transitioned).toBe(true);
     expect(result2.transitioned).toBe(false);
+  });
+});
+
+describe('claimOrReclaimTask', () => {
+  it('claims only pending tasks in the normal path', async () => {
+    const prisma = createMockPrisma({ count: 1 });
+    prisma.researchTask.findUnique.mockResolvedValue({
+      status: 'pending',
+      version: 3,
+      startedAt: null,
+      currentJobId: null,
+      attemptsMade: 1,
+    });
+
+    const result = await claimOrReclaimTask(prisma, 'task-1', 'job-1');
+
+    expect(result).toEqual({ claimed: true, attemptsMade: 2 });
+    expect(prisma.researchTask.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'task-1',
+        status: 'pending',
+        version: 3,
+      },
+      data: expect.objectContaining({
+        status: 'processing',
+        currentJobId: 'job-1',
+        attemptsMade: { increment: 1 },
+      }),
+    });
+  });
+
+  it('does not claim failed tasks from stale normal jobs', async () => {
+    const prisma = createMockPrisma({ count: 1 });
+    prisma.researchTask.findUnique.mockResolvedValue({
+      status: 'failed',
+      version: 3,
+      startedAt: new Date(),
+      currentJobId: 'old-job',
+      attemptsMade: 2,
+    });
+
+    const result = await claimOrReclaimTask(prisma, 'task-1', 'job-1');
+
+    expect(result).toEqual({
+      claimed: false,
+      reason: 'terminal_status',
+      status: 'failed',
+    });
+    expect(prisma.researchTask.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('uses status in the CAS predicate so terminal transitions cannot be resurrected', async () => {
+    const prisma = createMockPrisma({ count: 0 });
+    prisma.researchTask.findUnique.mockResolvedValue({
+      status: 'pending',
+      version: 3,
+      startedAt: null,
+      currentJobId: null,
+      attemptsMade: 1,
+    });
+
+    const result = await claimOrReclaimTask(prisma, 'task-1', 'job-1');
+
+    expect(result).toEqual({ claimed: false, reason: 'lost_cas' });
+    expect(prisma.researchTask.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          status: 'pending',
+          version: 3,
+        }),
+      }),
+    );
+  });
+});
+
+describe('workflow step helpers', () => {
+  it('upserts workflow and step with stable identity', async () => {
+    const prisma = createMockPrisma();
+
+    const step = await ensureWorkflowStep(prisma, {
+      researchProjectId: 'project-1',
+      stepType: WORKFLOW_STEP_TYPES.SUBMISSION,
+      stepKey: 'project-1',
+      maxAttempts: 2,
+      correlationId: 'correlation-1',
+      metadata: { source: 'test' },
+    });
+
+    expect(step.id).toBe('step-1');
+    expect(prisma.researchWorkflow.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { researchProjectId: 'project-1' },
+      }),
+    );
+    expect(prisma.workflowStep.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          workflowId_stepType_stepKey: {
+            workflowId: 'workflow-1',
+            stepType: WORKFLOW_STEP_TYPES.SUBMISSION,
+            stepKey: 'project-1',
+          },
+        },
+        create: expect.objectContaining({
+          workflowId: 'workflow-1',
+          maxAttempts: 2,
+          metadata: { source: 'test' },
+        }),
+      }),
+    );
+  });
+
+  it('claims pending step with CAS and increments attempts', async () => {
+    const prisma = createMockPrisma({ count: 1 });
+
+    const result = await claimWorkflowStep(prisma, {
+      researchProjectId: 'project-1',
+      stepType: WORKFLOW_STEP_TYPES.TASK_EXECUTION,
+      stepKey: 'task-1',
+      jobId: 'job-1',
+      maxAttempts: 3,
+    });
+
+    expect(result).toEqual({ claimed: true, stepId: 'step-1', attemptsMade: 1 });
+    expect(prisma.workflowStep.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: 'step-1',
+        status: 'pending',
+        version: 0,
+      },
+      data: expect.objectContaining({
+        status: 'processing',
+        currentJobId: 'job-1',
+        attemptsMade: { increment: 1 },
+        version: { increment: 1 },
+      }),
+    });
+  });
+
+  it('does not claim terminal workflow steps', async () => {
+    const prisma = createMockPrisma();
+    prisma.workflowStep.upsert.mockResolvedValue({
+      id: 'step-1',
+      status: 'completed',
+      attemptsMade: 1,
+      maxAttempts: 3,
+      currentJobId: null,
+      lastHeartbeatAt: new Date(),
+      version: 2,
+    });
+
+    const result = await claimWorkflowStep(prisma, {
+      researchProjectId: 'project-1',
+      stepType: WORKFLOW_STEP_TYPES.PDF,
+      stepKey: 'report-1',
+      jobId: 'job-1',
+      maxAttempts: 3,
+    });
+
+    expect(result).toEqual({
+      claimed: false,
+      reason: 'terminal_status',
+      stepId: 'step-1',
+      status: 'completed',
+    });
+    expect(prisma.workflowStep.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('respects workflow step attempt caps', async () => {
+    const prisma = createMockPrisma();
+    prisma.workflowStep.upsert.mockResolvedValue({
+      id: 'step-1',
+      status: 'failed',
+      attemptsMade: 3,
+      maxAttempts: 3,
+      currentJobId: null,
+      lastHeartbeatAt: null,
+      version: 3,
+    });
+
+    const result = await claimWorkflowStep(prisma, {
+      researchProjectId: 'project-1',
+      stepType: WORKFLOW_STEP_TYPES.SYNTHESIS,
+      stepKey: 'initial-v1',
+      jobId: 'job-1',
+      maxAttempts: 3,
+    });
+
+    expect(result).toEqual({
+      claimed: false,
+      reason: 'max_attempts_exceeded',
+      stepId: 'step-1',
+      attemptsMade: 3,
+      status: 'failed',
+    });
+  });
+
+  it('reclaims stale processing workflow step from a different job', async () => {
+    const prisma = createMockPrisma({ count: 1 });
+    prisma.workflowStep.upsert.mockResolvedValue({
+      id: 'step-1',
+      status: 'processing',
+      attemptsMade: 1,
+      maxAttempts: 3,
+      currentJobId: 'old-job',
+      lastHeartbeatAt: new Date(Date.now() - 60_000),
+      version: 4,
+    });
+
+    const result = await claimWorkflowStep(prisma, {
+      researchProjectId: 'project-1',
+      stepType: WORKFLOW_STEP_TYPES.SYNTHESIS,
+      stepKey: 'initial-v1',
+      jobId: 'new-job',
+      maxAttempts: 3,
+      staleAfterMs: 1000,
+    });
+
+    expect(result).toEqual({ claimed: true, stepId: 'step-1', attemptsMade: 2 });
+    expect(prisma.workflowStep.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: 'step-1', status: 'processing', version: 4 }),
+      }),
+    );
+  });
+
+  it('reclaims stale processing workflow step from the same job after a worker crash', async () => {
+    const prisma = createMockPrisma({ count: 1 });
+    prisma.workflowStep.upsert.mockResolvedValue({
+      id: 'step-1',
+      status: 'processing',
+      attemptsMade: 1,
+      maxAttempts: 3,
+      currentJobId: 'same-job',
+      lastHeartbeatAt: new Date(Date.now() - 60_000),
+      version: 4,
+    });
+
+    const result = await claimWorkflowStep(prisma, {
+      researchProjectId: 'project-1',
+      stepType: WORKFLOW_STEP_TYPES.SYNTHESIS,
+      stepKey: 'initial-v1',
+      jobId: 'same-job',
+      maxAttempts: 3,
+      staleAfterMs: 1000,
+    });
+
+    expect(result).toEqual({ claimed: true, stepId: 'step-1', attemptsMade: 2 });
+    expect(prisma.workflowStep.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          id: 'step-1',
+          status: 'processing',
+          version: 4,
+        }),
+        data: expect.objectContaining({
+          currentJobId: 'same-job',
+          attemptsMade: { increment: 1 },
+        }),
+      }),
+    );
+  });
+
+  it('does not reclaim active workflow step from a different job before stale cutoff', async () => {
+    const prisma = createMockPrisma({ count: 1 });
+    prisma.workflowStep.upsert.mockResolvedValue({
+      id: 'step-1',
+      status: 'processing',
+      attemptsMade: 1,
+      maxAttempts: 3,
+      currentJobId: 'old-job',
+      lastHeartbeatAt: new Date(),
+      version: 4,
+    });
+
+    const result = await claimWorkflowStep(prisma, {
+      researchProjectId: 'project-1',
+      stepType: WORKFLOW_STEP_TYPES.SYNTHESIS,
+      stepKey: 'initial-v1',
+      jobId: 'new-job',
+      maxAttempts: 3,
+      staleAfterMs: 60_000,
+    });
+
+    expect(result).toMatchObject({ claimed: false, reason: 'lost_cas' });
+    expect(prisma.workflowStep.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('transitions workflow step by project, type, and key', async () => {
+    const prisma = createMockPrisma({ count: 1 });
+
+    const result = await transitionWorkflowStep(
+      prisma,
+      'project-1',
+      WORKFLOW_STEP_TYPES.QUALITY_GATE,
+      'task-1',
+      'processing',
+      'completed',
+      { outputChecksum: 'a'.repeat(64), currentJobId: null },
+    );
+
+    expect(result.transitioned).toBe(true);
+    expect(prisma.workflowStep.updateMany).toHaveBeenCalledWith({
+      where: {
+        workflow: { researchProjectId: 'project-1' },
+        stepType: WORKFLOW_STEP_TYPES.QUALITY_GATE,
+        stepKey: 'task-1',
+        status: { in: ['processing'] },
+      },
+      data: {
+        status: 'completed',
+        outputChecksum: 'a'.repeat(64),
+        currentJobId: null,
+      },
+    });
+  });
+
+  it('updates heartbeat only for current processing owner', async () => {
+    const prisma = createMockPrisma({ count: 1 });
+
+    const result = await heartbeatWorkflowStep(
+      prisma,
+      'project-1',
+      WORKFLOW_STEP_TYPES.TASK_EXECUTION,
+      'task-1',
+      'job-1',
+    );
+
+    expect(result.transitioned).toBe(true);
+    expect(prisma.workflowStep.updateMany).toHaveBeenCalledWith({
+      where: {
+        workflow: { researchProjectId: 'project-1' },
+        stepType: WORKFLOW_STEP_TYPES.TASK_EXECUTION,
+        stepKey: 'task-1',
+        status: 'processing',
+        currentJobId: 'job-1',
+      },
+      data: { lastHeartbeatAt: expect.any(Date) },
+    });
   });
 });
