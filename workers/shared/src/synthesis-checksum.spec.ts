@@ -1,5 +1,6 @@
 import {
   computeSynthesisChecksum,
+  SYNTHESIS_SCHEMA_VERSION,
   SYNTHESIS_PROMPT_VERSION,
   type SynthesisInputTask,
 } from './synthesis-checksum';
@@ -111,13 +112,15 @@ describe('computeSynthesisChecksum', () => {
     expect(computeSynthesisChecksum([])).toBe(computeSynthesisChecksum([]));
   });
 
-  it('changes when SYNTHESIS_PROMPT_VERSION is bumped (verified via spy)', () => {
+  it('includes prompt and schema versions in the checksum contract', () => {
     // We don't mutate the const directly — instead we emulate a prompt-bump
     // by composing a manual checksum and comparing structurally.
     expect(SYNTHESIS_PROMPT_VERSION.length).toBeGreaterThan(0);
+    expect(SYNTHESIS_SCHEMA_VERSION.length).toBeGreaterThan(0);
     // If a future commit changes the constant, this test is the canary —
     // the implementation must change to reflect the new version, and the
     // surrounding documentation must be updated.
-    expect(SYNTHESIS_PROMPT_VERSION).toBe('v1');
+    expect(SYNTHESIS_PROMPT_VERSION).toBe('integration-synthesis-prompt-v1');
+    expect(SYNTHESIS_SCHEMA_VERSION).toBe('integration-synthesis-schema-v1');
   });
 });

@@ -1,4 +1,8 @@
 import { createHash } from 'crypto';
+import {
+  INTEGRATION_AI_OUTPUT_SCHEMA_VERSION,
+  INTEGRATION_AI_PROMPT_VERSION,
+} from '@backend/modules/ai/services/versioning/integration-synthesis-versions';
 
 /**
  * Step 13 — Synthesis content-level idempotency.
@@ -14,13 +18,13 @@ import { createHash } from 'crypto';
  *   - Task creation order (we sort by `taskId`)
  *
  * It MUST change when ANY of:
- *   - The synthesis prompt version
+ *   - The synthesis prompt or output schema version
  *   - The set of contributing tasks
  *   - Any task's output content
  *
- * Cache invalidation is handled organically: bumping `SYNTHESIS_PROMPT_VERSION`
+ * Cache invalidation is handled organically: bumping prompt/schema versions
  * invalidates every cached checksum, exactly the behaviour we want when the
- * prompt changes meaning. Task output changes invalidate per-project rows.
+ * synthesis contract changes meaning. Task output changes invalidate per-project rows.
  */
 
 /**
@@ -30,7 +34,8 @@ import { createHash } from 'crypto';
  * deploy artifact — production must never run two pods on different
  * versions because they would write conflicting cache entries.
  */
-export const SYNTHESIS_PROMPT_VERSION = 'v1';
+export const SYNTHESIS_PROMPT_VERSION = INTEGRATION_AI_PROMPT_VERSION;
+export const SYNTHESIS_SCHEMA_VERSION = INTEGRATION_AI_OUTPUT_SCHEMA_VERSION;
 
 export interface SynthesisInputTask {
   /**
@@ -88,6 +93,7 @@ export function computeSynthesisChecksum(
   const taskHashes = sorted.map((t) => `${t.taskId}:${hashTask(t)}`);
   const composite = JSON.stringify({
     promptVersion: SYNTHESIS_PROMPT_VERSION,
+    schemaVersion: SYNTHESIS_SCHEMA_VERSION,
     tasks: taskHashes,
   });
   return createHash('sha256').update(composite).digest('hex');
