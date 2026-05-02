@@ -207,7 +207,9 @@ export class OpenRouterProvider implements LLMProvider {
 
     if (
       error.code === 'ECONNABORTED' ||
+      error.code === 'ETIMEDOUT' ||
       error.message?.includes('timeout') ||
+      error.message?.toLowerCase().includes('timed out') ||
       error.name === 'AbortError'
     ) {
       return new LLMTimeoutError('openrouter', effectiveTimeout, error);

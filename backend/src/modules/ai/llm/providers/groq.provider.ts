@@ -149,7 +149,9 @@ export class GroqProvider implements LLMProvider {
 
     if (
       error.code === 'ECONNABORTED' ||
+      error.code === 'ETIMEDOUT' ||
       error.message?.includes('timeout') ||
+      error.message?.toLowerCase().includes('timed out') ||
       error.name === 'AbortError'
     ) {
       return new LLMTimeoutError('groq', effectiveTimeout, error);
