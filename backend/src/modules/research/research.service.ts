@@ -34,6 +34,8 @@ export class ResearchService {
    * Submit a new research project
    */
   async submitResearch(userId: string, dto: SubmitResearchDto) {
+    const correlationId = uuidv4();
+
     // Create research project record
     const researchProject = await this.prisma.researchProject.create({
       data: {
@@ -55,6 +57,7 @@ export class ResearchService {
       'process-submission',
       {
         job_id: uuidv4(),
+        correlation_id: correlationId,
         research_project_id: researchProject.id,
       },
       {
@@ -308,6 +311,7 @@ export class ResearchService {
       'process-refinement',
       {
         job_id: jobId,
+        correlation_id: jobId,
         research_project_id: researchId,
         report_version_id: result.newReportVersion.id,
         base_report_version_id: result.baseVersion.id,
@@ -1072,6 +1076,7 @@ export class ResearchService {
       const hasCompletedTasks = tasks.some((t) => t.status === 'completed');
       return hasCompletedTasks ? 'Processing Tasks' : 'Initializing';
     }
+    if (status === 'refining') return 'Refining Report';
     if (status === 'completed') return 'Completed';
     if (status === 'failed') return 'Failed';
     return 'Unknown';
