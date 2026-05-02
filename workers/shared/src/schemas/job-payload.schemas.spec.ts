@@ -32,6 +32,13 @@ describe('SubmissionJobPayloadSchema', () => {
     expect(result.data).toEqual(input);
   });
 
+  it('accepts optional correlation_id', () => {
+    const input = { ...minValid, correlation_id: VALID_UUID_2 };
+    const result = SubmissionJobPayloadSchema.safeParse(input);
+    expect(result.success).toBe(true);
+    expect(result.data!.correlation_id).toBe(VALID_UUID_2);
+  });
+
   it('sets job_id to undefined when omitted', () => {
     const result = SubmissionJobPayloadSchema.safeParse(minValid);
     expect(result.success).toBe(true);
@@ -76,6 +83,7 @@ describe('TaskJobPayloadSchema', () => {
   const fullValid = {
     ...minValid,
     job_id: 'job-xyz',
+    correlation_id: VALID_UUID,
     task_name: 'Analyze market trends',
     refinement_version_id: VALID_UUID_3,
   };
@@ -158,6 +166,7 @@ describe('SynthesisJobPayloadSchema', () => {
   const fullValid = {
     ...minValid,
     job_id: 'synth-job-1',
+    correlation_id: VALID_UUID_2,
     report_version_number: 3,
     report_version_id: VALID_UUID_2,
     is_refinement: true,
@@ -252,6 +261,7 @@ describe('RefinementJobPayloadSchema', () => {
   const fullValid = {
     ...minValid,
     job_id: 'refine-job-1',
+    correlation_id: VALID_UUID,
     sections: [{ title: 'Market Analysis' }, { title: 'Financials' }],
     instructions: 'Focus on competitor pricing gaps',
     affected_tasks: [
@@ -395,6 +405,13 @@ describe('PdfJobPayloadSchema', () => {
     expect(result.data).toEqual(input);
   });
 
+  it('accepts optional correlation_id', () => {
+    const input = { ...minValid, correlation_id: VALID_UUID_3 };
+    const result = PdfJobPayloadSchema.safeParse(input);
+    expect(result.success).toBe(true);
+    expect(result.data!.correlation_id).toBe(VALID_UUID_3);
+  });
+
   it('rejects missing report_version_id', () => {
     const result = PdfJobPayloadSchema.safeParse({
       research_project_id: VALID_UUID,
@@ -446,11 +463,12 @@ describe('PdfJobPayloadSchema', () => {
 
 describe('EmbeddingsJobPayloadSchema', () => {
   const minValid = {
+    correlationId: VALID_UUID_3,
     researchProjectId: VALID_UUID,
     reportVersionId: VALID_UUID_2,
   };
 
-  it('accepts valid payload with camelCase keys', () => {
+  it('accepts valid payload with camelCase keys and optional correlationId', () => {
     const result = EmbeddingsJobPayloadSchema.safeParse(minValid);
     expect(result.success).toBe(true);
     expect(result.data).toEqual(minValid);

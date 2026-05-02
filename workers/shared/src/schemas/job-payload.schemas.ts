@@ -2,11 +2,13 @@ import { z } from 'zod';
 
 export const SubmissionJobPayloadSchema = z.object({
   job_id: z.string().optional(),
+  correlation_id: z.string().uuid().optional(),
   research_project_id: z.string().uuid(),
 });
 
 export const TaskJobPayloadSchema = z.object({
   job_id: z.string().optional(),
+  correlation_id: z.string().uuid().optional(),
   research_project_id: z.string().uuid(),
   task_row_id: z.string().uuid(),
   task_id: z.string(),
@@ -17,6 +19,7 @@ export const TaskJobPayloadSchema = z.object({
 
 export const SynthesisJobPayloadSchema = z.object({
   job_id: z.string().optional(),
+  correlation_id: z.string().uuid().optional(),
   research_project_id: z.string().uuid(),
   report_version_number: z.number().int().positive().optional(),
   report_version_id: z.string().uuid().optional(),
@@ -25,6 +28,7 @@ export const SynthesisJobPayloadSchema = z.object({
 
 export const RefinementJobPayloadSchema = z.object({
   job_id: z.string().optional(),
+  correlation_id: z.string().uuid().optional(),
   research_project_id: z.string().uuid(),
   report_version_id: z.string().uuid(),
   base_report_version_id: z.string().uuid(),
@@ -40,11 +44,13 @@ export const RefinementJobPayloadSchema = z.object({
 
 export const PdfJobPayloadSchema = z.object({
   job_id: z.string().optional(),
+  correlation_id: z.string().uuid().optional(),
   research_project_id: z.string().uuid(),
   report_version_id: z.string().uuid(),
 });
 
 export const EmbeddingsJobPayloadSchema = z.object({
+  correlationId: z.string().uuid().optional(),
   researchProjectId: z.string().uuid(),
   reportVersionId: z.string().uuid(),
 });
