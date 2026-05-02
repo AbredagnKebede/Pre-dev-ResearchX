@@ -16,6 +16,11 @@ jest.mock('@prisma/client', () => ({
   PrismaClient: jest.fn().mockImplementation(() => prismaMocks),
 }));
 
+jest.mock('@workers/shared/dependencies', () => ({
+  getWorkerPrisma: jest.fn(() => prismaMocks),
+  getWorkerRedisConnection: jest.fn(() => ({})),
+}));
+
 jest.mock('dotenv', () => ({ config: jest.fn() }));
 jest.mock('path', () => ({
   ...jest.requireActual('path'),
@@ -30,17 +35,19 @@ jest.mock('crypto', () => ({
   }),
 }));
 
-const puppeteerMock = {
-  launch: jest.fn().mockResolvedValue({
-    newPage: jest.fn().mockResolvedValue({
-      setContent: jest.fn().mockResolvedValue(undefined),
-      pdf: jest.fn().mockResolvedValue(Buffer.from('fake-pdf-content')),
-    }),
-    close: jest.fn().mockResolvedValue(undefined),
-  }),
+const pageMock = {
+  setContent: jest.fn().mockResolvedValue(undefined),
+  pdf: jest.fn().mockResolvedValue(Buffer.from('fake-pdf-content')),
+  close: jest.fn().mockResolvedValue(undefined),
 };
 
-jest.mock('puppeteer', () => puppeteerMock);
+const browserMock = {
+  newPage: jest.fn().mockResolvedValue(pageMock),
+};
+
+jest.mock('../services/browser-pool', () => ({
+  getPuppeteerBrowser: jest.fn().mockResolvedValue(browserMock),
+}));
 
 jest.mock('@workers/shared/s3', () => ({
   uploadBufferToS3: jest.fn().mockResolvedValue(undefined),
@@ -48,6 +55,23 @@ jest.mock('@workers/shared/s3', () => ({
 
 jest.mock('@workers/shared/redis', () => ({
   createConnection: jest.fn().mockReturnValue({}),
+}));
+
+jest.mock('@workers/shared/logger', () => ({
+  createLogger: jest.fn(() => ({
+    child: jest.fn(() => ({
+      info: jest.fn(),
+      warn: jest.fn(),
+      error: jest.fn(),
+    })),
+  })),
+}));
+
+jest.mock('@workers/shared/metrics', () => ({
+  metrics: {
+    increment: jest.fn(),
+    observe: jest.fn(),
+  },
 }));
 
 const embeddingsQueueMock = { add: jest.fn().mockResolvedValue(undefined) };
@@ -76,6 +100,7 @@ import { processPdfGeneration } from './pdf-generation.processor';
 const PROJECT_ID = 'a1111111-1111-1111-1111-111111111111';
 const VERSION_ID = 'b2222222-2222-2222-2222-222222222222';
 const ATTACHMENT_ID = 'c3333333-3333-3333-3333-333333333333';
+const CORRELATION_ID = 'd4444444-4444-4444-4444-444444444444';
 
 function makeJob(overrides: Record<string, unknown> = {}) {
   return {
@@ -172,11 +197,12 @@ describe('processPdfGeneration', () => {
     });
 
     it('enqueues embeddings with reference-only payload (no content)', async () => {
-      await processPdfGeneration(makeJob());
+      await processPdfGeneration(makeJob({ correlation_id: CORRELATION_ID }));
 
       expect(embeddingsQueueMock.add).toHaveBeenCalledWith(
         'generate-embeddings',
         {
+          correlationId: CORRELATION_ID,
           researchProjectId: PROJECT_ID,
           reportVersionId: VERSION_ID,
         },
@@ -215,7 +241,7 @@ describe('processPdfGeneration', () => {
       expect(stateMachineMocks.transitionProject).toHaveBeenCalledWith(
         expect.anything(),
         PROJECT_ID,
-        'processing',
+        ['processing', 'refining'],
         'completed',
         expect.objectContaining({ completedAt: expect.any(Date) }),
       );
@@ -260,7 +286,7 @@ describe('processPdfGeneration', () => {
 
       expect(result.status).toBe('completed');
       expect(result.attachment_id).toBe(ATTACHMENT_ID);
-      expect(puppeteerMock.launch).not.toHaveBeenCalled();
+      expect(browserMock.newPage).not.toHaveBeenCalled();
       expect(stateMachineMocks.transitionProject).not.toHaveBeenCalled();
     });
 
@@ -333,7 +359,7 @@ describe('processPdfGeneration', () => {
       expect(stateMachineMocks.transitionProject).toHaveBeenCalledWith(
         expect.anything(),
         PROJECT_ID,
-        'processing',
+        ['processing', 'refining'],
         'failed',
       );
     });

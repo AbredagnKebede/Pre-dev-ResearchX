@@ -10,18 +10,21 @@ if (!process.env.DATABASE_URL) {
 }
 
 import { Job } from 'bullmq';
-import { PrismaClient } from '@prisma/client';
-import puppeteer from 'puppeteer';
+import type { Page } from 'puppeteer';
 import { createHash } from 'crypto';
 import { Queue } from 'bullmq';
-import { createConnection } from '@workers/shared/redis';
+import { getWorkerPrisma, getWorkerRedisConnection } from '@workers/shared/dependencies';
+import { createLogger } from '@workers/shared/logger';
+import { metrics } from '@workers/shared/metrics';
 import { uploadBufferToS3 } from '@workers/shared/s3';
 import { QUEUE_NAMES } from '../../../../backend/src/common/queues/queue-names';
 import { PdfJobPayloadSchema } from '../../../shared/src/schemas/job-payload.schemas';
 import { transitionProject, transitionReportVersion } from '@workers/shared/state-machine';
+import { getPuppeteerBrowser } from '../services/browser-pool';
 
-const prisma = new PrismaClient();
-const redisConnection = createConnection();
+const prisma = getWorkerPrisma();
+const redisConnection = getWorkerRedisConnection();
+const logger = createLogger('pdf-processor');
 const embeddingsQueue = new Queue(QUEUE_NAMES.EMBEDDINGS_GENERATE, {
   connection: redisConnection,
 });
@@ -137,12 +140,18 @@ function generateHtmlTemplate(content: string, title: string): string {
  */
 export async function processPdfGeneration(job: Job) {
   const payload = PdfJobPayloadSchema.parse(job.data);
-  const { research_project_id, report_version_id } = payload;
+  const { correlation_id, research_project_id, report_version_id } = payload;
+  const jobLogger = logger.child({
+    correlationId: correlation_id,
+    researchProjectId: research_project_id,
+    jobId: String(job.id ?? payload.job_id ?? ''),
+  });
 
-  console.log(`[PDF Processor] Generating PDF for project ${research_project_id}, version ${report_version_id}`);
+  jobLogger.info('Generating PDF', { reportVersionId: report_version_id });
 
-  let browser;
+  let page: Page | null = null;
   try {
+    const startedAt = Date.now();
     // Fetch content from DB instead of reading from queue payload (reference-only payloads)
     const reportVersion = await prisma.reportVersion.findUnique({
       where: { id: report_version_id },
@@ -165,9 +174,9 @@ export async function processPdfGeneration(job: Job) {
     }
 
     if (reportVersion.status === 'ready' && reportVersion.mrpPdfAttachmentId) {
-      console.log(
-        `[PDF Processor] Report version ${report_version_id} is already ready. Skipping duplicate processing.`,
-      );
+      jobLogger.info('Report version already ready, skipping duplicate PDF job', {
+        reportVersionId: report_version_id,
+      });
       return {
         research_project_id,
         report_version_id,
@@ -189,13 +198,9 @@ export async function processPdfGeneration(job: Job) {
     const htmlContent = markdownToHtml(markdown_content);
     const fullHtml = generateHtmlTemplate(htmlContent, project.title);
 
-    // Generate PDF with Puppeteer
-    browser = await puppeteer.launch({
-      headless: true,
-      args: ['--no-sandbox', '--disable-setuid-sandbox'],
-    });
-
-    const page = await browser.newPage();
+    // The browser is shared per worker process; each job owns only its page.
+    const browser = await getPuppeteerBrowser();
+    page = await browser.newPage();
     await page.setContent(fullHtml, { waitUntil: 'networkidle0' });
 
     const pdfBuffer = await page.pdf({
@@ -209,7 +214,8 @@ export async function processPdfGeneration(job: Job) {
       printBackground: true,
     });
 
-    await browser.close();
+    await page.close();
+    page = null;
 
     const versionNumber = reportVersion.versionNumber;
 
@@ -259,8 +265,7 @@ export async function processPdfGeneration(job: Job) {
       });
     }
 
-    // Guarded transition: processing → completed (watchdog may have already failed it)
-    await transitionProject(prisma, research_project_id, 'processing', 'completed', {
+    await transitionProject(prisma, research_project_id, ['processing', 'refining'], 'completed', {
       completedAt: new Date(),
     });
 
@@ -270,6 +275,7 @@ export async function processPdfGeneration(job: Job) {
       {
         researchProjectId: research_project_id,
         reportVersionId: report_version_id,
+        correlationId: correlation_id,
       },
       {
         jobId: `embeddings-${research_project_id}-v${report_version_id}`,
@@ -281,8 +287,16 @@ export async function processPdfGeneration(job: Job) {
       },
     );
 
-    console.log(`[PDF Processor] PDF generated and uploaded successfully`);
-    console.log(`[PDF Processor] Enqueued embeddings generation for version ${report_version_id}`);
+    metrics.observe('queue_job_duration_seconds', (Date.now() - startedAt) / 1000, {
+      queue_name: 'pdf-generation',
+      status: 'success',
+    });
+    metrics.increment('pipeline_completed_total', { status: 'success' });
+    jobLogger.info('PDF generated and embeddings job enqueued', {
+      reportVersionId: report_version_id,
+      attachmentId: attachment.id,
+      sizeBytes: pdfBuffer.length,
+    });
 
     return {
       research_project_id,
@@ -291,18 +305,28 @@ export async function processPdfGeneration(job: Job) {
       status: 'completed',
     };
   } catch (error) {
-    console.error(`[PDF Processor] Error generating PDF:`, error);
+    metrics.increment('queue_job_failed_total', { queue_name: 'pdf-generation' });
+    jobLogger.error('Error generating PDF', {
+      reportVersionId: report_version_id,
+      error: error instanceof Error ? error : new Error(String(error)),
+    });
 
-    if (browser) {
-      await browser.close();
+    if (page) {
+      await page.close().catch((closeError) =>
+        jobLogger.warn('Failed to close Puppeteer page after PDF error', {
+          error: closeError instanceof Error ? closeError : new Error(String(closeError)),
+        }),
+      );
     }
 
     // Guarded failure transitions — won't overwrite if another process already moved state
     try {
       await transitionReportVersion(prisma, report_version_id, 'generating', 'failed');
-      await transitionProject(prisma, research_project_id, 'processing', 'failed');
+      await transitionProject(prisma, research_project_id, ['processing', 'refining'], 'failed');
     } catch (updateError) {
-      console.error(`[PDF Processor] Failed to update status:`, updateError);
+      jobLogger.error('Failed to update status after PDF error', {
+        error: updateError instanceof Error ? updateError : new Error(String(updateError)),
+      });
     }
 
     throw error;
