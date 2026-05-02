@@ -9,15 +9,23 @@ if (!process.env.DATABASE_URL) {
 }
 
 import { Job } from 'bullmq';
-import { PrismaClient } from '@prisma/client';
 import { callProjectManagerAI } from '@backend/modules/ai/clients/project-manager-client';
-import { createConnection } from '@workers/shared/redis';
+import { getWorkerPrisma, getWorkerRedisConnection } from '@workers/shared/dependencies';
+import { createLogger } from '@workers/shared/logger';
+import { metrics } from '@workers/shared/metrics';
 import { publishProgressUpdate } from '@workers/shared/progress';
 import { transitionProject } from '@workers/shared/state-machine';
 import { SubmissionJobPayloadSchema } from '@workers/shared/schemas/job-payload.schemas';
 
-const prisma = new PrismaClient();
-const redisConnection = createConnection();
+const prisma = getWorkerPrisma();
+const redisConnection = getWorkerRedisConnection();
+const logger = createLogger('submission-processor');
+
+function isFinalBullMqAttempt(job: Job): boolean {
+  const attempts = job.opts.attempts ?? 1;
+  const currentAttempt = (job.attemptsMade ?? 0) + 1;
+  return currentAttempt >= attempts;
+}
 
 /**
  * Process research submission job.
@@ -29,9 +37,14 @@ const redisConnection = createConnection();
  */
 export async function processSubmission(job: Job) {
   const payload = SubmissionJobPayloadSchema.parse(job.data);
-  const { research_project_id } = payload;
+  const { correlation_id, research_project_id } = payload;
+  const jobLogger = logger.child({
+    correlationId: correlation_id,
+    researchProjectId: research_project_id,
+    jobId: String(job.id ?? payload.job_id ?? ''),
+  });
 
-  console.log(`[Submission Processor] Processing research project: ${research_project_id}`);
+  jobLogger.info('Processing research submission');
 
   // Guarded transition: submitted/queued → processing
   // Handles re-delivery: if already processing/completed, the transition fails cleanly
@@ -50,9 +63,9 @@ export async function processSubmission(job: Job) {
 
     // If already processing or beyond, another worker handled it
     if (current?.status === 'processing' || current?.status === 'completed') {
-      console.log(
-        `[Submission Processor] Project ${research_project_id} already ${current.status}, checking for existing tasks`,
-      );
+      jobLogger.info('Project already moved past submission start', {
+        currentStatus: current.status,
+      });
 
       // Check if tasks already exist (idempotent: re-enqueue pending tasks only)
       const existingTasks = await prisma.researchTask.findMany({
@@ -64,6 +77,7 @@ export async function processSubmission(job: Job) {
         const pendingTasks = existingTasks.filter((t) => t.status === 'pending');
         return {
           research_project_id,
+          correlation_id,
           tasks: pendingTasks.map((t) => ({
             task_id: t.id,
             task_row_id: t.id,
@@ -72,15 +86,27 @@ export async function processSubmission(job: Job) {
           })),
         };
       }
-    }
 
-    console.log(
-      `[Submission Processor] Project ${research_project_id} in unexpected state: ${current?.status}, skipping`,
-    );
-    return { research_project_id, tasks: [] };
+      if (current.status === 'processing' && (job.attemptsMade ?? 0) > 0) {
+        jobLogger.info('Retrying submission after previous attempt failed before task creation', {
+          attemptsMade: job.attemptsMade,
+        });
+      } else {
+        jobLogger.info('Skipping project in unexpected state', {
+          currentStatus: current?.status,
+        });
+        return { research_project_id, correlation_id, tasks: [] };
+      }
+    } else {
+      jobLogger.info('Skipping project in unexpected state', {
+        currentStatus: current?.status,
+      });
+      return { research_project_id, correlation_id, tasks: [] };
+    }
   }
 
   try {
+    const startedAt = Date.now();
     const project = await prisma.researchProject.findUnique({
       where: { id: research_project_id },
     });
@@ -110,11 +136,17 @@ export async function processSubmission(job: Job) {
       ),
     );
 
-    console.log(`[Submission Processor] Created ${createdTasks.length} tasks`);
+    metrics.increment('pipeline_task_created_total', {}, createdTasks.length);
+    metrics.observe('queue_job_duration_seconds', (Date.now() - startedAt) / 1000, {
+      queue_name: 'research-submissions',
+      status: 'success',
+    });
+    jobLogger.info('Created research tasks', { taskCount: createdTasks.length });
     await publishProgressUpdate(prisma, redisConnection, research_project_id);
 
     return {
       research_project_id,
+      correlation_id,
       tasks: createdTasks.map((t) => ({
         task_id: t.id,
         task_row_id: t.id,
@@ -124,12 +156,22 @@ export async function processSubmission(job: Job) {
     };
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : String(error);
-    console.error(`[Submission Processor] Error processing submission: ${errorMsg}`);
+    metrics.increment('queue_job_failed_total', { queue_name: 'research-submissions' });
+    jobLogger.error('Error processing submission', {
+      error: error instanceof Error ? error : new Error(errorMsg),
+    });
 
-    // Transition to failed (guarded — won't corrupt if state already changed)
-    const failed = await transitionProject(prisma, research_project_id, 'processing', 'failed');
-    if (failed.transitioned) {
-      await publishProgressUpdate(prisma, redisConnection, research_project_id);
+    if (isFinalBullMqAttempt(job)) {
+      // Only terminally fail the project after BullMQ has exhausted submission attempts.
+      const failed = await transitionProject(prisma, research_project_id, 'processing', 'failed');
+      if (failed.transitioned) {
+        await publishProgressUpdate(prisma, redisConnection, research_project_id);
+      }
+    } else {
+      jobLogger.warn('Submission attempt failed; leaving project processing for BullMQ retry', {
+        attemptsMade: job.attemptsMade ?? 0,
+        attempts: job.opts.attempts ?? 1,
+      });
     }
 
     throw error;

@@ -13,6 +13,28 @@ jest.mock('@prisma/client', () => ({
   PrismaClient: jest.fn().mockImplementation(() => prismaMocks),
 }));
 
+jest.mock('@workers/shared/dependencies', () => ({
+  getWorkerPrisma: jest.fn(() => prismaMocks),
+  getWorkerRedisConnection: jest.fn(() => ({})),
+}));
+
+jest.mock('@workers/shared/logger', () => ({
+  createLogger: jest.fn(() => ({
+    child: jest.fn(() => ({
+      info: jest.fn(),
+      warn: jest.fn(),
+      error: jest.fn(),
+    })),
+  })),
+}));
+
+jest.mock('@workers/shared/metrics', () => ({
+  metrics: {
+    increment: jest.fn(),
+    observe: jest.fn(),
+  },
+}));
+
 jest.mock('dotenv', () => ({ config: jest.fn() }));
 jest.mock('path', () => ({
   ...jest.requireActual('path'),
@@ -48,12 +70,18 @@ import { processSubmission } from './submission.processor';
 
 const PROJECT_ID = 'a1111111-1111-1111-1111-111111111111';
 
-function makeJob(overrides: Record<string, unknown> = {}) {
+function makeJob(
+  overrides: Record<string, unknown> = {},
+  jobOverrides: Record<string, unknown> = {},
+) {
   return {
     data: {
       research_project_id: PROJECT_ID,
       ...overrides,
     },
+    attemptsMade: 0,
+    opts: { attempts: 2 },
+    ...jobOverrides,
   } as any;
 }
 
@@ -183,6 +211,28 @@ describe('processSubmission', () => {
 
       expect(result.tasks).toHaveLength(0);
     });
+
+    it('retries PM decomposition when project is processing without created tasks on a BullMQ retry', async () => {
+      stateMachineMocks.transitionProject.mockResolvedValue({ transitioned: false });
+      prismaMocks.researchProject.findUnique.mockResolvedValue({
+        id: PROJECT_ID,
+        title: 'Retry Project',
+        description: 'Retry desc',
+        industry: 'Tech',
+        status: 'processing',
+      });
+      prismaMocks.researchTask.findMany.mockResolvedValue([]);
+
+      const result = await processSubmission(makeJob({}, { attemptsMade: 1 }));
+
+      expect(callProjectManagerAIMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'Retry Project',
+          description: 'Retry desc',
+        }),
+      );
+      expect(result.tasks).toHaveLength(2);
+    });
   });
 
   // ─── Error Paths ─────────────────────────────────────────────────────
@@ -191,7 +241,9 @@ describe('processSubmission', () => {
     it('throws and transitions to failed when project not found', async () => {
       prismaMocks.researchProject.findUnique.mockResolvedValue(null);
 
-      await expect(processSubmission(makeJob())).rejects.toThrow(/not found/);
+      await expect(
+        processSubmission(makeJob({}, { attemptsMade: 1, opts: { attempts: 2 } })),
+      ).rejects.toThrow(/not found/);
 
       expect(stateMachineMocks.transitionProject).toHaveBeenCalledWith(
         expect.anything(),
@@ -201,10 +253,25 @@ describe('processSubmission', () => {
       );
     });
 
-    it('throws and transitions to failed when PM AI fails', async () => {
+    it('throws without failing the project when PM AI fails before the final BullMQ attempt', async () => {
       callProjectManagerAIMock.mockRejectedValue(new Error('LLM down'));
 
       await expect(processSubmission(makeJob())).rejects.toThrow('LLM down');
+
+      expect(stateMachineMocks.transitionProject).not.toHaveBeenCalledWith(
+        expect.anything(),
+        PROJECT_ID,
+        'processing',
+        'failed',
+      );
+    });
+
+    it('throws and transitions to failed when PM AI fails on the final BullMQ attempt', async () => {
+      callProjectManagerAIMock.mockRejectedValue(new Error('LLM down'));
+
+      await expect(
+        processSubmission(makeJob({}, { attemptsMade: 1, opts: { attempts: 2 } })),
+      ).rejects.toThrow('LLM down');
 
       expect(stateMachineMocks.transitionProject).toHaveBeenCalledWith(
         expect.anything(),
