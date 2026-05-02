@@ -9,10 +9,11 @@ if (!process.env.DATABASE_URL) {
 }
 
 import { Job } from 'bullmq';
-import { PrismaClient } from '@prisma/client';
 import { Queue } from 'bullmq';
 import { callExpertAgent } from '@backend/modules/ai/clients/expert-agent-client';
-import { createConnection } from '@workers/shared/redis';
+import { getWorkerPrisma, getWorkerRedisConnection } from '@workers/shared/dependencies';
+import { createLogger } from '@workers/shared/logger';
+import { metrics } from '@workers/shared/metrics';
 import { publishProgressUpdate } from '@workers/shared/progress';
 import {
   transitionTask,
@@ -20,9 +21,10 @@ import {
 } from '@workers/shared/state-machine';
 import { TaskJobPayloadSchema } from '@workers/shared/schemas/job-payload.schemas';
 
-const prisma = new PrismaClient();
+const prisma = getWorkerPrisma();
 
-const redisConnection = createConnection();
+const redisConnection = getWorkerRedisConnection();
+const logger = createLogger('task-processor');
 
 const synthesisQueue = new Queue('research-synthesis', {
   connection: redisConnection,
@@ -30,6 +32,19 @@ const synthesisQueue = new Queue('research-synthesis', {
 
 const SYNTHESIS_ATTEMPTS = parseInt(process.env.SYNTHESIS_JOB_ATTEMPTS || '3', 10);
 const SYNTHESIS_BACKOFF_DELAY_MS = parseInt(process.env.SYNTHESIS_BACKOFF_DELAY_MS || '30000', 10);
+
+class RetryableTaskAttemptError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RetryableTaskAttemptError';
+  }
+}
+
+function isFinalBullMqAttempt(job: Job): boolean {
+  const attempts = job.opts.attempts ?? 1;
+  const currentAttempt = (job.attemptsMade ?? 0) + 1;
+  return currentAttempt >= attempts;
+}
 
 /**
  * Unified fan-in: evaluate project state after every terminal task transition.
@@ -47,8 +62,13 @@ const SYNTHESIS_BACKOFF_DELAY_MS = parseInt(process.env.SYNTHESIS_BACKOFF_DELAY_
 async function evaluateProjectState(
   researchProjectId: string,
   refinementVersionId?: string,
+  correlationId?: string,
 ): Promise<'synthesis_enqueued' | 'project_failed' | 'waiting'> {
   const isRefinement = !!refinementVersionId;
+  const stateLogger = logger.child({
+    correlationId,
+    researchProjectId,
+  });
 
   // Scope the query to either refinement tasks or initial-run tasks
   const taskFilter = isRefinement
@@ -81,10 +101,12 @@ async function evaluateProjectState(
     );
 
     if (result.transitioned) {
-      console.log(
-        `[Task Processor] Project ${researchProjectId} failed: ${failed.length}/${tasks.length} tasks failed` +
-        (isRefinement ? ` (refinement ${refinementVersionId})` : ''),
-      );
+      metrics.increment('pipeline_completed_total', { status: 'failed' });
+      stateLogger.warn('Project failed because all tasks resolved with failures', {
+        failedTasks: failed.length,
+        totalTasks: tasks.length,
+        refinementVersionId,
+      });
       await publishProgressUpdate(prisma, redisConnection, researchProjectId);
     }
     return 'project_failed';
@@ -92,14 +114,16 @@ async function evaluateProjectState(
 
   if (completed.length === tasks.length && tasks.length > 0) {
     if (isRefinement) {
-      console.log(
-        `[Task Processor] All ${tasks.length} refinement tasks completed, enqueuing refinement synthesis (version=${refinementVersionId})`,
-      );
+      stateLogger.info('All refinement tasks completed, enqueuing synthesis', {
+        taskCount: tasks.length,
+        refinementVersionId,
+      });
 
       await synthesisQueue.add(
         'synthesize-report',
         {
           job_id: `synthesis-refine-${refinementVersionId}`,
+          correlation_id: correlationId,
           research_project_id: researchProjectId,
           report_version_id: refinementVersionId,
           is_refinement: true,
@@ -116,14 +140,15 @@ async function evaluateProjectState(
         },
       );
     } else {
-      console.log(
-        `[Task Processor] All ${tasks.length} tasks completed, enqueuing synthesis for ${researchProjectId}`,
-      );
+      stateLogger.info('All research tasks completed, enqueuing synthesis', {
+        taskCount: tasks.length,
+      });
 
       await synthesisQueue.add(
         'synthesize-report',
         {
           job_id: `synthesis-${researchProjectId}`,
+          correlation_id: correlationId,
           research_project_id: researchProjectId,
           report_version_number: 1,
         },
@@ -156,12 +181,17 @@ async function evaluateProjectState(
 export async function processTask(job: Job) {
   // Validate payload upfront — corrupted jobs fail fast instead of corrupting state
   const payload = TaskJobPayloadSchema.parse(job.data);
-  const { research_project_id, task_row_id, task_id, assigned_agent } = payload;
+  const { correlation_id, research_project_id, task_row_id, task_id, assigned_agent } = payload;
+  const jobLogger = logger.child({
+    correlationId: correlation_id,
+    researchProjectId: research_project_id,
+    taskId: task_id,
+    jobId: String(job.id ?? payload.job_id ?? ''),
+  });
 
-  console.log(
-    `[Task Processor] Processing task ${task_id} for project ${research_project_id}` +
-    ` (attempt ${(job.attemptsMade ?? 0) + 1})`,
-  );
+  jobLogger.info('Processing research task', {
+    attempt: (job.attemptsMade ?? 0) + 1,
+  });
 
   // Idempotency: check current state before doing any work
   const current = await prisma.researchTask.findUnique({
@@ -170,12 +200,12 @@ export async function processTask(job: Job) {
   });
 
   if (!current) {
-    console.error(`[Task Processor] Task ${task_row_id} not found — stale job data`);
+    jobLogger.warn('Task not found, skipping stale job', { taskRowId: task_row_id });
     return { task_id, status: 'not_found', skipped: true };
   }
 
   if (current.status === 'completed') {
-    console.log(`[Task Processor] Task ${task_id} already completed, skipping`);
+    jobLogger.info('Task already completed, skipping duplicate job');
     return { task_id, status: 'already_completed', skipped: true };
   }
 
@@ -183,7 +213,7 @@ export async function processTask(job: Job) {
   if (current.status === 'failed') {
     const reset = await transitionTask(prisma, task_row_id, 'failed', 'pending');
     if (!reset.transitioned) {
-      console.log(`[Task Processor] Task ${task_id} failed→pending reset failed, skipping`);
+      jobLogger.warn('Task retry reset failed, skipping');
       return { task_id, status: 'skipped', reason: 'reset_failed' };
     }
   }
@@ -194,9 +224,7 @@ export async function processTask(job: Job) {
   });
 
   if (!started.transitioned) {
-    console.log(
-      `[Task Processor] Task ${task_id} not in pending state (current: ${current.status}), skipping`,
-    );
+    jobLogger.info('Task not in pending state, skipping', { currentStatus: current.status });
     return { task_id, status: 'skipped', reason: 'not_pending' };
   }
 
@@ -223,20 +251,64 @@ export async function processTask(job: Job) {
         errorMessage: null,
       });
     } else {
-      await transitionTask(prisma, task_row_id, 'processing', 'failed', {
-        completedAt: new Date(),
-        executionTimeMs,
-        errorMessage: agentResult.error?.message || 'Agent execution failed',
-      });
+      const errorMessage = agentResult.error?.message || 'Agent execution failed';
+      const shouldRetry = agentResult.error?.retryable === true && !isFinalBullMqAttempt(job);
+      await transitionTask(
+        prisma,
+        task_row_id,
+        'processing',
+        shouldRetry ? 'pending' : 'failed',
+        shouldRetry
+          ? {
+              executionTimeMs,
+              errorMessage,
+            }
+          : {
+              completedAt: new Date(),
+              executionTimeMs,
+              errorMessage,
+            },
+      );
+
+      if (shouldRetry) {
+        await publishProgressUpdate(prisma, redisConnection, research_project_id);
+        metrics.observe('llm_call_duration_seconds', executionTimeMs / 1000, {
+          operation: 'expert-agent',
+          status: 'failure',
+        });
+        metrics.increment('llm_call_total', {
+          operation: 'expert-agent',
+          status: 'failure',
+        });
+        jobLogger.warn('Retryable task failure; throwing for BullMQ retry', {
+          errorMessage,
+          attemptsMade: job.attemptsMade ?? 0,
+          attempts: job.opts.attempts ?? 1,
+        });
+        throw new RetryableTaskAttemptError(errorMessage);
+      }
     }
 
     await publishProgressUpdate(prisma, redisConnection, research_project_id);
 
-    console.log(
-      `[Task Processor] Task ${task_id} ${isSuccess ? 'completed' : 'failed'} (${executionTimeMs}ms)`,
-    );
+    metrics.observe('llm_call_duration_seconds', executionTimeMs / 1000, {
+      operation: 'expert-agent',
+      status: isSuccess ? 'success' : 'failure',
+    });
+    metrics.increment('llm_call_total', {
+      operation: 'expert-agent',
+      status: isSuccess ? 'success' : 'failure',
+    });
+    jobLogger.info('Task execution finished', {
+      status: isSuccess ? 'completed' : 'failed',
+      executionTimeMs,
+    });
 
-    const projectOutcome = await evaluateProjectState(research_project_id, payload.refinement_version_id);
+    const projectOutcome = await evaluateProjectState(
+      research_project_id,
+      payload.refinement_version_id,
+      correlation_id,
+    );
 
     return {
       task_id,
@@ -244,10 +316,17 @@ export async function processTask(job: Job) {
       project_outcome: projectOutcome,
     };
   } catch (error) {
-    console.error(`[Task Processor] Error processing task ${task_id}:`, error);
+    metrics.increment('queue_job_failed_total', { queue_name: 'research-tasks' });
+    jobLogger.error('Error processing task', {
+      error: error instanceof Error ? error : new Error(String(error)),
+    });
 
-    // Transition to failed; if already moved by another process, that's fine
-    const failResult = await transitionTask(prisma, task_row_id, 'processing', 'failed', {
+    if (error instanceof RetryableTaskAttemptError) {
+      throw error;
+    }
+
+    const finalAttempt = isFinalBullMqAttempt(job);
+    const failResult = await transitionTask(prisma, task_row_id, 'processing', finalAttempt ? 'failed' : 'pending', {
       errorMessage: error instanceof Error ? error.message : 'Unknown error',
     });
 
@@ -255,7 +334,18 @@ export async function processTask(job: Job) {
       await publishProgressUpdate(prisma, redisConnection, research_project_id);
     }
 
-    await evaluateProjectState(research_project_id, payload.refinement_version_id);
+    if (finalAttempt) {
+      await evaluateProjectState(
+        research_project_id,
+        payload.refinement_version_id,
+        correlation_id,
+      );
+    } else {
+      jobLogger.warn('Task attempt failed; leaving project in progress for BullMQ retry', {
+        attemptsMade: job.attemptsMade ?? 0,
+        attempts: job.opts.attempts ?? 1,
+      });
+    }
 
     throw error;
   }

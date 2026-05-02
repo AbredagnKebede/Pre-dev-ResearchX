@@ -12,6 +12,28 @@ jest.mock('@prisma/client', () => ({
   PrismaClient: jest.fn().mockImplementation(() => prismaMocks),
 }));
 
+jest.mock('@workers/shared/dependencies', () => ({
+  getWorkerPrisma: jest.fn(() => prismaMocks),
+  getWorkerRedisConnection: jest.fn(() => ({})),
+}));
+
+jest.mock('@workers/shared/logger', () => ({
+  createLogger: jest.fn(() => ({
+    child: jest.fn(() => ({
+      info: jest.fn(),
+      warn: jest.fn(),
+      error: jest.fn(),
+    })),
+  })),
+}));
+
+jest.mock('@workers/shared/metrics', () => ({
+  metrics: {
+    increment: jest.fn(),
+    observe: jest.fn(),
+  },
+}));
+
 jest.mock('dotenv', () => ({ config: jest.fn() }));
 jest.mock('path', () => ({
   ...jest.requireActual('path'),
@@ -56,8 +78,12 @@ const PROJECT_ID = 'a1111111-1111-1111-1111-111111111111';
 const TASK_ROW_ID = 'b2222222-2222-2222-2222-222222222222';
 const TASK_ID = 'engineering_analysis';
 const AGENT_ID = 'engineering_agent';
+const CORRELATION_ID = 'c3333333-3333-3333-3333-333333333333';
 
-function makeJob(overrides: Record<string, unknown> = {}) {
+function makeJob(
+  overrides: Record<string, unknown> = {},
+  jobOverrides: Record<string, unknown> = {},
+) {
   return {
     data: {
       research_project_id: PROJECT_ID,
@@ -68,6 +94,8 @@ function makeJob(overrides: Record<string, unknown> = {}) {
       ...overrides,
     },
     attemptsMade: 0,
+    opts: { attempts: 3 },
+    ...jobOverrides,
   } as any;
 }
 
@@ -77,11 +105,18 @@ const SUCCESSFUL_AGENT_RESULT = {
   markdown_report: '## Engineering Analysis\nResults here.',
 };
 
-const FAILED_AGENT_RESULT = {
+const RETRYABLE_FAILED_AGENT_RESULT = {
   success: false,
   result_data: { error: 'Agent execution failed' },
   markdown_report: '## Error',
   error: { code: 'LLM_TIMEOUT', message: 'Timed out', retryable: true },
+};
+
+const NON_RETRYABLE_FAILED_AGENT_RESULT = {
+  success: false,
+  result_data: { error: 'Agent execution failed' },
+  markdown_report: '## Error',
+  error: { code: 'VALIDATION_ERROR', message: 'Invalid agent output', retryable: false },
 };
 
 // ── Tests ────────────────────────────────────────────────────────────────
@@ -253,10 +288,33 @@ describe('processTask', () => {
   // ─── Agent Failure Path ──────────────────────────────────────────────
 
   describe('Agent failure', () => {
-    it('transitions to failed when agent returns success: false', async () => {
-      callExpertAgentMock.mockResolvedValue(FAILED_AGENT_RESULT);
+    it('throws for BullMQ retry when agent returns retryable failure before final attempt', async () => {
+      callExpertAgentMock.mockResolvedValue(RETRYABLE_FAILED_AGENT_RESULT);
 
-      const result = await processTask(makeJob());
+      await expect(processTask(makeJob())).rejects.toThrow('Timed out');
+
+      expect(stateMachineMocks.transitionTask).toHaveBeenCalledWith(
+        expect.anything(),
+        TASK_ROW_ID,
+        'processing',
+        'pending',
+        expect.objectContaining({
+          errorMessage: 'Timed out',
+        }),
+      );
+      expect(prismaMocks.researchTask.findMany).not.toHaveBeenCalled();
+      expect(stateMachineMocks.transitionProject).not.toHaveBeenCalled();
+      expect(synthesisQueueMock.add).not.toHaveBeenCalled();
+    });
+
+    it('terminally fails retryable agent failures on the final BullMQ attempt', async () => {
+      callExpertAgentMock.mockResolvedValue(RETRYABLE_FAILED_AGENT_RESULT);
+      prismaMocks.researchTask.findMany.mockResolvedValue([
+        { id: TASK_ROW_ID, status: 'failed' },
+        { id: 'task-2', status: 'completed' },
+      ]);
+
+      const result = await processTask(makeJob({}, { attemptsMade: 2, opts: { attempts: 3 } }));
 
       expect(stateMachineMocks.transitionTask).toHaveBeenCalledWith(
         expect.anything(),
@@ -268,12 +326,64 @@ describe('processTask', () => {
         }),
       );
       expect(result.status).toBe('failed');
+      expect(result.project_outcome).toBe('project_failed');
+      expect(stateMachineMocks.transitionProject).toHaveBeenCalledWith(
+        expect.anything(),
+        PROJECT_ID,
+        'processing',
+        'failed',
+        expect.objectContaining({ completedAt: expect.any(Date) }),
+      );
     });
 
-    it('transitions to failed and re-throws when agent throws exception', async () => {
+    it('terminally fails non-retryable agent failures immediately', async () => {
+      callExpertAgentMock.mockResolvedValue(NON_RETRYABLE_FAILED_AGENT_RESULT);
+      prismaMocks.researchTask.findMany.mockResolvedValue([
+        { id: TASK_ROW_ID, status: 'failed' },
+        { id: 'task-2', status: 'completed' },
+      ]);
+
+      const result = await processTask(makeJob());
+
+      expect(result.status).toBe('failed');
+      expect(result.project_outcome).toBe('project_failed');
+      expect(stateMachineMocks.transitionProject).toHaveBeenCalledWith(
+        expect.anything(),
+        PROJECT_ID,
+        'processing',
+        'failed',
+        expect.objectContaining({ completedAt: expect.any(Date) }),
+      );
+    });
+
+    it('throws without project fan-in when agent throws before final BullMQ attempt', async () => {
       callExpertAgentMock.mockRejectedValue(new Error('Network error'));
 
       await expect(processTask(makeJob())).rejects.toThrow('Network error');
+
+      expect(stateMachineMocks.transitionTask).toHaveBeenCalledWith(
+        expect.anything(),
+        TASK_ROW_ID,
+        'processing',
+        'pending',
+        expect.objectContaining({
+          errorMessage: 'Network error',
+        }),
+      );
+      expect(prismaMocks.researchTask.findMany).not.toHaveBeenCalled();
+      expect(stateMachineMocks.transitionProject).not.toHaveBeenCalled();
+    });
+
+    it('transitions to failed, evaluates fan-in, and re-throws on final thrown exception', async () => {
+      callExpertAgentMock.mockRejectedValue(new Error('Network error'));
+      prismaMocks.researchTask.findMany.mockResolvedValue([
+        { id: TASK_ROW_ID, status: 'failed' },
+        { id: 'task-2', status: 'completed' },
+      ]);
+
+      await expect(
+        processTask(makeJob({}, { attemptsMade: 2, opts: { attempts: 3 } })),
+      ).rejects.toThrow('Network error');
 
       expect(stateMachineMocks.transitionTask).toHaveBeenCalledWith(
         expect.anything(),
@@ -283,6 +393,13 @@ describe('processTask', () => {
         expect.objectContaining({
           errorMessage: 'Network error',
         }),
+      );
+      expect(stateMachineMocks.transitionProject).toHaveBeenCalledWith(
+        expect.anything(),
+        PROJECT_ID,
+        'processing',
+        'failed',
+        expect.objectContaining({ completedAt: expect.any(Date) }),
       );
     });
   });
@@ -310,8 +427,22 @@ describe('processTask', () => {
       expect(result.project_outcome).toBe('synthesis_enqueued');
     });
 
+    it('propagates correlation_id to synthesis jobs', async () => {
+      prismaMocks.researchTask.findMany.mockResolvedValue([
+        { id: TASK_ROW_ID, status: 'completed' },
+      ]);
+
+      await processTask(makeJob({ correlation_id: CORRELATION_ID }));
+
+      expect(synthesisQueueMock.add).toHaveBeenCalledWith(
+        'synthesize-report',
+        expect.objectContaining({ correlation_id: CORRELATION_ID }),
+        expect.any(Object),
+      );
+    });
+
     it('fails project when no in-flight tasks and some failed', async () => {
-      callExpertAgentMock.mockResolvedValue(FAILED_AGENT_RESULT);
+      callExpertAgentMock.mockResolvedValue(NON_RETRYABLE_FAILED_AGENT_RESULT);
 
       prismaMocks.researchTask.findMany.mockResolvedValue([
         { id: TASK_ROW_ID, status: 'failed' },
@@ -351,6 +482,7 @@ describe('processTask', () => {
         task_id: TASK_ID,
         task_name: 'Engineering Analysis',
         assigned_agent: AGENT_ID,
+        correlation_id: CORRELATION_ID,
         refinement_version_id: REFINEMENT_VERSION_ID,
       });
 
@@ -364,6 +496,7 @@ describe('processTask', () => {
         'synthesize-report',
         expect.objectContaining({
           is_refinement: true,
+          correlation_id: CORRELATION_ID,
           report_version_id: REFINEMENT_VERSION_ID,
         }),
         expect.any(Object),
@@ -377,7 +510,9 @@ describe('processTask', () => {
         { id: TASK_ROW_ID, status: 'failed' },
       ]);
 
-      await expect(processTask(makeJob())).rejects.toThrow('Boom');
+      await expect(
+        processTask(makeJob({}, { attemptsMade: 2, opts: { attempts: 3 } })),
+      ).rejects.toThrow('Boom');
 
       // evaluateProjectState should still have been called
       expect(prismaMocks.researchTask.findMany).toHaveBeenCalled();
