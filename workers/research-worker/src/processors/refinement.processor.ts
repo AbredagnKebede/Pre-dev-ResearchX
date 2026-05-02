@@ -9,14 +9,16 @@ if (!process.env.DATABASE_URL) {
 }
 
 import { Job } from 'bullmq';
-import { PrismaClient } from '@prisma/client';
 import { Queue } from 'bullmq';
-import { createConnection } from '@workers/shared/redis';
+import { getWorkerPrisma, getWorkerRedisConnection } from '@workers/shared/dependencies';
+import { createLogger } from '@workers/shared/logger';
+import { metrics } from '@workers/shared/metrics';
 import { transitionProject, transitionReportVersion } from '@workers/shared/state-machine';
 import { RefinementJobPayloadSchema } from '@workers/shared/schemas/job-payload.schemas';
 
-const prisma = new PrismaClient();
-const redisConnection = createConnection();
+const prisma = getWorkerPrisma();
+const redisConnection = getWorkerRedisConnection();
+const logger = createLogger('refinement-processor');
 
 const tasksQueue = new Queue('research-tasks', { connection: redisConnection });
 
@@ -34,15 +36,22 @@ const TASK_JOB_BACKOFF_DELAY_MS = parseInt(process.env.TASK_JOB_BACKOFF_DELAY_MS
 export async function processRefinement(job: Job) {
   const payload = RefinementJobPayloadSchema.parse(job.data);
   const {
+    correlation_id,
     research_project_id,
     report_version_id,
     base_report_version_id,
     affected_tasks,
   } = payload;
+  const jobLogger = logger.child({
+    correlationId: correlation_id,
+    researchProjectId: research_project_id,
+    jobId: String(job.id ?? payload.job_id ?? ''),
+  });
 
-  console.log(`[Refinement Processor] Processing refinement for project ${research_project_id}`);
+  jobLogger.info('Processing refinement');
 
   try {
+    const startedAt = Date.now();
     const project = await prisma.researchProject.findUnique({
       where: { id: research_project_id },
     });
@@ -57,17 +66,21 @@ export async function processRefinement(job: Job) {
       throw new Error(`Base report version not found: ${base_report_version_id}`);
     }
 
-    // Guarded: completed → refining
-    const transitioned = await transitionProject(
-      prisma,
-      research_project_id,
-      'completed',
-      'refining',
-    );
-    if (!transitioned.transitioned) {
-      console.log(
-        `[Refinement Processor] Project ${research_project_id} not in completed state, skipping`,
+    if (project.status === 'completed') {
+      const transitioned = await transitionProject(
+        prisma,
+        research_project_id,
+        'completed',
+        'refining',
       );
+      if (!transitioned.transitioned) {
+        jobLogger.info('Project was not completed, skipping refinement');
+        return { research_project_id, status: 'skipped' };
+      }
+    } else if (project.status !== 'refining') {
+      jobLogger.info('Project is not refineable, skipping refinement', {
+        projectStatus: project.status,
+      });
       return { research_project_id, status: 'skipped' };
     }
 
@@ -87,9 +100,10 @@ export async function processRefinement(job: Job) {
       ),
     );
 
-    console.log(
-      `[Refinement Processor] Created ${createdTasks.length} refinement tasks (version=${report_version_id})`,
-    );
+    jobLogger.info('Created refinement tasks', {
+      reportVersionId: report_version_id,
+      taskCount: createdTasks.length,
+    });
 
     // Enqueue each task job with refinement context in payload
     for (const task of createdTasks) {
@@ -97,6 +111,7 @@ export async function processRefinement(job: Job) {
         'process-task',
         {
           job_id: `task-${task.id}`,
+          correlation_id,
           research_project_id,
           task_row_id: task.id,
           task_id: task.taskId,
@@ -117,9 +132,13 @@ export async function processRefinement(job: Job) {
       );
     }
 
-    console.log(
-      `[Refinement Processor] Enqueued ${createdTasks.length} tasks — returning immediately (fan-in handled by task processor)`,
-    );
+    metrics.observe('queue_job_duration_seconds', (Date.now() - startedAt) / 1000, {
+      queue_name: 'research-refinements',
+      status: 'success',
+    });
+    jobLogger.info('Enqueued refinement tasks', {
+      taskCount: createdTasks.length,
+    });
 
     return {
       research_project_id,
@@ -128,14 +147,17 @@ export async function processRefinement(job: Job) {
       status: 'tasks_enqueued',
     };
   } catch (error) {
-    console.error(`[Refinement Processor] Error:`, error);
+    metrics.increment('queue_job_failed_total', { queue_name: 'research-refinements' });
+    jobLogger.error('Error processing refinement', {
+      error: error instanceof Error ? error : new Error(String(error)),
+    });
 
     // Fail the report version and project using guarded transitions
     await transitionReportVersion(prisma, report_version_id, 'generating', 'failed').catch(
-      (e) => console.error(`[Refinement Processor] Failed to fail report version:`, e),
+      (e) => jobLogger.error('Failed to fail report version', { error: e }),
     );
     await transitionProject(prisma, research_project_id, 'refining', 'failed').catch(
-      (e) => console.error(`[Refinement Processor] Failed to fail project:`, e),
+      (e) => jobLogger.error('Failed to fail project', { error: e }),
     );
 
     throw error;

@@ -11,6 +11,28 @@ jest.mock('@prisma/client', () => ({
   PrismaClient: jest.fn().mockImplementation(() => prismaMocks),
 }));
 
+jest.mock('@workers/shared/dependencies', () => ({
+  getWorkerPrisma: jest.fn(() => prismaMocks),
+  getWorkerRedisConnection: jest.fn(() => ({})),
+}));
+
+jest.mock('@workers/shared/logger', () => ({
+  createLogger: jest.fn(() => ({
+    child: jest.fn(() => ({
+      info: jest.fn(),
+      warn: jest.fn(),
+      error: jest.fn(),
+    })),
+  })),
+}));
+
+jest.mock('@workers/shared/metrics', () => ({
+  metrics: {
+    increment: jest.fn(),
+    observe: jest.fn(),
+  },
+}));
+
 jest.mock('dotenv', () => ({ config: jest.fn() }));
 jest.mock('path', () => ({
   ...jest.requireActual('path'),
@@ -45,6 +67,7 @@ import { processRefinement } from './refinement.processor';
 const PROJECT_ID = 'a1111111-1111-1111-1111-111111111111';
 const REPORT_VERSION_ID = 'b2222222-2222-2222-2222-222222222222';
 const BASE_VERSION_ID = 'c3333333-3333-3333-3333-333333333333';
+const CORRELATION_ID = 'd4444444-4444-4444-4444-444444444444';
 
 const AFFECTED_TASKS = [
   { task_id: 'eng_analysis_v2', task_name: 'Engineering Analysis v2', assigned_agent: 'engineering_agent' },
@@ -151,14 +174,34 @@ describe('processRefinement', () => {
     });
 
     it('enqueues each task with refinement context in payload', async () => {
-      await processRefinement(makeJob());
+      await processRefinement(makeJob({ correlation_id: CORRELATION_ID }));
 
       const firstCallPayload = tasksQueueMock.add.mock.calls[0][1];
       expect(firstCallPayload).toMatchObject({
+        correlation_id: CORRELATION_ID,
         research_project_id: PROJECT_ID,
         refinement_version_id: REPORT_VERSION_ID,
         task_row_id: 'row-0',
       });
+    });
+
+    it('continues when the API already moved the project to refining', async () => {
+      prismaMocks.researchProject.findUnique.mockResolvedValue({
+        id: PROJECT_ID,
+        status: 'refining',
+      });
+
+      const result = await processRefinement(makeJob());
+
+      expect(stateMachineMocks.transitionProject).not.toHaveBeenCalledWith(
+        expect.anything(),
+        PROJECT_ID,
+        'completed',
+        'refining',
+      );
+      expect(prismaMocks.$transaction).toHaveBeenCalledTimes(1);
+      expect(tasksQueueMock.add).toHaveBeenCalledTimes(2);
+      expect(result.status).toBe('tasks_enqueued');
     });
   });
 
@@ -171,6 +214,20 @@ describe('processRefinement', () => {
       const result = await processRefinement(makeJob());
 
       expect(result.status).toBe('skipped');
+      expect(prismaMocks.$transaction).not.toHaveBeenCalled();
+      expect(tasksQueueMock.add).not.toHaveBeenCalled();
+    });
+
+    it('skips when project is neither completed nor refining', async () => {
+      prismaMocks.researchProject.findUnique.mockResolvedValue({
+        id: PROJECT_ID,
+        status: 'processing',
+      });
+
+      const result = await processRefinement(makeJob());
+
+      expect(result.status).toBe('skipped');
+      expect(stateMachineMocks.transitionProject).not.toHaveBeenCalled();
       expect(prismaMocks.$transaction).not.toHaveBeenCalled();
       expect(tasksQueueMock.add).not.toHaveBeenCalled();
     });
