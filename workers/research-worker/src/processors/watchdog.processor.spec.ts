@@ -8,8 +8,32 @@ jest.mock('@prisma/client', () => ({
   PrismaClient: jest.fn().mockImplementation(() => prismaMocks),
 }));
 
+jest.mock('@workers/shared/dependencies', () => ({
+  getWorkerPrisma: jest.fn(() => prismaMocks),
+  getWorkerRedisConnection: jest.fn(() => ({})),
+}));
+
 jest.mock('@workers/shared/redis', () => ({
   createConnection: jest.fn().mockReturnValue({}),
+}));
+
+const loggerChildMock = {
+  info: jest.fn(),
+  warn: jest.fn(),
+  error: jest.fn(),
+};
+
+jest.mock('@workers/shared/logger', () => ({
+  createLogger: jest.fn(() => ({
+    child: jest.fn(() => loggerChildMock),
+  })),
+}));
+
+jest.mock('@workers/shared/metrics', () => ({
+  metrics: {
+    increment: jest.fn(),
+    observe: jest.fn(),
+  },
 }));
 
 const stateMachineMocks = {
@@ -36,9 +60,6 @@ describe('processWatchdog', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    jest.spyOn(console, 'warn').mockImplementation(() => {});
-    jest.spyOn(console, 'log').mockImplementation(() => {});
-    jest.spyOn(console, 'error').mockImplementation(() => {});
 
     prismaMocks.researchProject.findMany.mockResolvedValue([]);
     prismaMocks.reportVersion.findMany.mockResolvedValue([]);
@@ -191,8 +212,9 @@ describe('processWatchdog', () => {
 
       await processWatchdog(mockJob);
 
-      expect(console.warn).toHaveBeenCalledWith(
-        expect.stringContaining('1 stale pending'),
+      expect(loggerChildMock.warn).toHaveBeenCalledWith(
+        'Orphan tasks detected',
+        expect.objectContaining({ stalePending: 1 }),
       );
     });
 
@@ -203,8 +225,9 @@ describe('processWatchdog', () => {
 
       await processWatchdog(mockJob);
 
-      expect(console.warn).toHaveBeenCalledWith(
-        expect.stringContaining('1 stale processing'),
+      expect(loggerChildMock.warn).toHaveBeenCalledWith(
+        'Orphan tasks detected',
+        expect.objectContaining({ staleProcessing: 1 }),
       );
     });
 
@@ -213,7 +236,7 @@ describe('processWatchdog', () => {
 
       await processWatchdog(mockJob);
 
-      const orphanWarnings = (console.warn as jest.Mock).mock.calls.filter(
+      const orphanWarnings = loggerChildMock.warn.mock.calls.filter(
         (call) => String(call[0]).includes('Orphan tasks detected'),
       );
       expect(orphanWarnings).toHaveLength(0);

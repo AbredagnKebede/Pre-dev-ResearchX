@@ -15,7 +15,7 @@ const PROJECT_TRANSITIONS: Record<string, string[]> = {
 
 const TASK_TRANSITIONS: Record<string, string[]> = {
   pending: ['processing'],
-  processing: ['completed', 'failed'],
+  processing: ['completed', 'failed', 'pending'],
   failed: ['pending'],
 };
 

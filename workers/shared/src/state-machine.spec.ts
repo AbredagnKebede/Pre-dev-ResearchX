@@ -91,6 +91,10 @@ describe('isLegalTaskTransition', () => {
     expect(isLegalTaskTransition('processing', 'completed')).toBe(true);
   });
 
+  test('processing → pending is legal for retryable in-flight failures', () => {
+    expect(isLegalTaskTransition('processing', 'pending')).toBe(true);
+  });
+
   test('failed → pending is legal (retry)', () => {
     expect(isLegalTaskTransition('failed', 'pending')).toBe(true);
   });

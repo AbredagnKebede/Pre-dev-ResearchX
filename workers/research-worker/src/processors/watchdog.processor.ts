@@ -9,16 +9,18 @@ if (!process.env.DATABASE_URL) {
 }
 
 import { Job } from 'bullmq';
-import { PrismaClient } from '@prisma/client';
 import {
   transitionProject,
   transitionReportVersion,
 } from '@workers/shared/state-machine';
-import { createConnection } from '@workers/shared/redis';
+import { getWorkerPrisma, getWorkerRedisConnection } from '@workers/shared/dependencies';
+import { createLogger } from '@workers/shared/logger';
+import { metrics } from '@workers/shared/metrics';
 import { publishProgressUpdate } from '@workers/shared/progress';
 
-const prisma = new PrismaClient();
-const redisConnection = createConnection();
+const prisma = getWorkerPrisma();
+const redisConnection = getWorkerRedisConnection();
+const logger = createLogger('watchdog-processor');
 
 // Configurable thresholds (minutes) — override via env vars
 const STUCK_THRESHOLD_QUEUED_MS =
@@ -51,7 +53,8 @@ interface WatchdogResult {
  *   - Missed synthesis enqueue
  *   - Any unknown edge case
  */
-export async function processWatchdog(_job: Job): Promise<WatchdogResult> {
+export async function processWatchdog(job: Job): Promise<WatchdogResult> {
+  const jobLogger = logger.child({ jobId: String(job.id ?? '') });
   const result: WatchdogResult = {
     stuckProjects: 0,
     stuckReportVersions: 0,
@@ -90,10 +93,13 @@ export async function processWatchdog(_job: Job): Promise<WatchdogResult> {
           (Date.now() - project.updatedAt.getTime()) / 60_000,
         );
 
-        console.warn(
-          `[Watchdog] Failed stuck project ${project.id}: ` +
-          `status='${status}' for ${stuckMinutes} min (threshold: ${thresholdMs / 60_000} min)`,
-        );
+        metrics.increment('pipeline_watchdog_detections', { previous_status: status });
+        jobLogger.warn('Failed stuck project', {
+          researchProjectId: project.id,
+          previousStatus: status,
+          stuckSinceMinutes: stuckMinutes,
+          thresholdMinutes: thresholdMs / 60_000,
+        });
 
         result.stuckProjects++;
         result.details.push({
@@ -105,7 +111,11 @@ export async function processWatchdog(_job: Job): Promise<WatchdogResult> {
 
         // Notify the user via progress channel
         await publishProgressUpdate(prisma, redisConnection, project.id).catch(
-          (err) => console.error(`[Watchdog] Failed to publish progress for ${project.id}:`, err),
+          (err) =>
+            jobLogger.error('Failed to publish watchdog progress update', {
+              researchProjectId: project.id,
+              error: err instanceof Error ? err : new Error(String(err)),
+            }),
         );
       }
     }
@@ -135,10 +145,13 @@ export async function processWatchdog(_job: Job): Promise<WatchdogResult> {
         (Date.now() - version.createdAt.getTime()) / 60_000,
       );
 
-      console.warn(
-        `[Watchdog] Failed stuck report version ${version.id} ` +
-        `(project ${version.researchProjectId}): generating for ${stuckMinutes} min`,
-      );
+      metrics.increment('pipeline_watchdog_detections', { previous_status: 'generating' });
+      jobLogger.warn('Failed stuck report version', {
+        researchProjectId: version.researchProjectId,
+        reportVersionId: version.id,
+        previousStatus: 'generating',
+        stuckSinceMinutes: stuckMinutes,
+      });
 
       result.stuckReportVersions++;
       result.details.push({
@@ -171,17 +184,17 @@ export async function processWatchdog(_job: Job): Promise<WatchdogResult> {
   });
 
   if (stalePending.length > 0 || staleProcessing.length > 0) {
-    console.warn(
-      `[Watchdog] Orphan tasks detected: ${stalePending.length} stale pending, ` +
-      `${staleProcessing.length} stale processing`,
-    );
+    jobLogger.warn('Orphan tasks detected', {
+      stalePending: stalePending.length,
+      staleProcessing: staleProcessing.length,
+    });
   }
 
   if (result.stuckProjects > 0 || result.stuckReportVersions > 0) {
-    console.log(
-      `[Watchdog] Resolved ${result.stuckProjects} stuck projects, ` +
-      `${result.stuckReportVersions} stuck report versions`,
-    );
+    jobLogger.info('Watchdog resolved stuck entities', {
+      stuckProjects: result.stuckProjects,
+      stuckReportVersions: result.stuckReportVersions,
+    });
   }
 
   return result;
