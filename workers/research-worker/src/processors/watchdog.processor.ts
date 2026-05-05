@@ -389,10 +389,14 @@ export async function processWatchdog(job: Job): Promise<WatchdogResult> {
     const stuckVersions = await prisma.reportVersion.findMany({
       where: {
         status: vStatus,
-        // Use updatedAt — using createdAt caused false positives for long synthesis (SC9)
-        // updatedAt tracks the last actual state change, giving more accurate SLA measurement.
-        // Note: ReportVersion has no `updatedAt` field in the schema; use `createdAt` as fallback
-        // until updatedAt is added. TODO: add updatedAt to ReportVersion in a future migration.
+        // ReportVersion has no `updatedAt` column today, so we measure SLA
+        // from `createdAt`. This is acceptable because each row is created
+        // exactly once at synthesis start; the only false-positive risk is
+        // a multi-hour synthesis that legitimately exceeds the threshold —
+        // those are caught by the project-level `synthesizing` watchdog
+        // first, so we'd already have failed the project before this loop
+        // runs. TODO(SC9): add updatedAt to ReportVersion + a migration so
+        // we can switch to true last-state-change semantics.
         createdAt: { lt: vCutoff },
       },
       select: { id: true, researchProjectId: true, createdAt: true },
