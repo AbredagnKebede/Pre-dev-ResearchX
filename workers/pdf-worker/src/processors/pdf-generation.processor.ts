@@ -252,8 +252,21 @@ export async function processPdfGeneration(job: Job) {
           },
         });
 
-    // Guarded status transition first, then write attachment data only if it succeeded
-    const versionTransitioned = await transitionReportVersion(prisma, report_version_id, 'generating', 'ready');
+    // Accept pdf_pending → ready (new path) or generating → ready (legacy fallback)
+    let versionTransitioned = await transitionReportVersion(
+      prisma,
+      report_version_id,
+      'pdf_pending',
+      'ready',
+    );
+    if (!versionTransitioned.transitioned) {
+      versionTransitioned = await transitionReportVersion(
+        prisma,
+        report_version_id,
+        'generating',
+        'ready',
+      );
+    }
     if (versionTransitioned.transitioned) {
       await prisma.reportVersion.update({
         where: { id: report_version_id },
@@ -265,9 +278,25 @@ export async function processPdfGeneration(job: Job) {
       });
     }
 
-    await transitionProject(prisma, research_project_id, ['processing', 'refining'], 'completed', {
-      completedAt: new Date(),
-    });
+    // Primary path: rendering → completed (new sub-state lifecycle)
+    // Fallback: accept processing/refining → completed for backward compat with
+    // in-flight projects that were started before this migration.
+    const completedViaRendering = await transitionProject(
+      prisma,
+      research_project_id,
+      'rendering',
+      'completed',
+      { completedAt: new Date() },
+    );
+    if (!completedViaRendering.transitioned) {
+      await transitionProject(
+        prisma,
+        research_project_id,
+        ['processing', 'refining'],
+        'completed',
+        { completedAt: new Date() },
+      );
+    }
 
     // Enqueue embeddings with reference-only payload (processor reads content from DB)
     await embeddingsQueue.add(

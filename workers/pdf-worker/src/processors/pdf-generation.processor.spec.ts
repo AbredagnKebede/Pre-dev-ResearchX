@@ -224,10 +224,37 @@ describe('processPdfGeneration', () => {
   describe('Guarded state transitions', () => {
     beforeEach(() => seedHappyPath());
 
-    it('uses transitionReportVersion (not raw update) for status change', async () => {
+    // Step 6 sub-states wiring: PDF worker now drives the report version from
+    // the new pdf_pending state and the project from the new rendering state.
+    // The processor falls back to the legacy edges (generating, processing/
+    // refining) for in-flight projects started before the migration.
+    it('uses transitionReportVersion with pdf_pending → ready (new sub-state path)', async () => {
       await processPdfGeneration(makeJob());
 
       expect(stateMachineMocks.transitionReportVersion).toHaveBeenCalledWith(
+        expect.anything(),
+        VERSION_ID,
+        'pdf_pending',
+        'ready',
+      );
+    });
+
+    it('falls back to generating → ready when the new pdf_pending edge does not match', async () => {
+      stateMachineMocks.transitionReportVersion
+        .mockResolvedValueOnce({ transitioned: false })
+        .mockResolvedValueOnce({ transitioned: true });
+
+      await processPdfGeneration(makeJob());
+
+      expect(stateMachineMocks.transitionReportVersion).toHaveBeenNthCalledWith(
+        1,
+        expect.anything(),
+        VERSION_ID,
+        'pdf_pending',
+        'ready',
+      );
+      expect(stateMachineMocks.transitionReportVersion).toHaveBeenNthCalledWith(
+        2,
         expect.anything(),
         VERSION_ID,
         'generating',
@@ -235,13 +262,13 @@ describe('processPdfGeneration', () => {
       );
     });
 
-    it('uses transitionProject (not raw update) for completion', async () => {
+    it('uses transitionProject with rendering → completed (new sub-state path)', async () => {
       await processPdfGeneration(makeJob());
 
       expect(stateMachineMocks.transitionProject).toHaveBeenCalledWith(
         expect.anything(),
         PROJECT_ID,
-        ['processing', 'refining'],
+        'rendering',
         'completed',
         expect.objectContaining({ completedAt: expect.any(Date) }),
       );

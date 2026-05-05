@@ -29,6 +29,10 @@ describe('browser pool', () => {
 
     expect(first).toBe(second);
     expect(launchMock).toHaveBeenCalledTimes(1);
+    expect(launchMock).toHaveBeenCalledWith({
+      headless: 'new',
+      args: ['--no-sandbox', '--disable-setuid-sandbox'],
+    });
   });
 
   it('closes and clears the pooled browser', async () => {

@@ -6,7 +6,9 @@ export async function getPuppeteerBrowser(): Promise<Browser> {
   if (!browserPromise) {
     browserPromise = puppeteer
       .launch({
-        headless: true,
+        // Puppeteer v21 maps headless=true to chrome-headless-shell, which is
+        // not installed in our dev/runtime setup. "new" uses regular Chrome.
+        headless: 'new',
         args: ['--no-sandbox', '--disable-setuid-sandbox'],
       })
       .catch((error) => {
