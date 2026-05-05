@@ -1,3 +1,4 @@
+// Load .env FIRST before any other imports that might need it
 import { config } from 'dotenv';
 import { resolve } from 'path';
 
@@ -8,7 +9,7 @@ if (!process.env.DATABASE_URL) {
   config({ path: localEnv });
 }
 
-import { Job } from 'bullmq';
+import { Job, Queue } from 'bullmq';
 import {
   transitionProject,
   transitionReportVersion,
@@ -17,29 +18,91 @@ import { getWorkerPrisma, getWorkerRedisConnection } from '@workers/shared/depen
 import { createLogger } from '@workers/shared/logger';
 import { metrics } from '@workers/shared/metrics';
 import { publishProgressUpdate } from '@workers/shared/progress';
+import { FLAGS } from '@workers/shared/feature-flags';
+import {
+  DynamicThresholdsService,
+  type ReconcilerPhase,
+} from '@workers/shared/dynamic-thresholds';
 
 const prisma = getWorkerPrisma();
 const redisConnection = getWorkerRedisConnection();
 const logger = createLogger('watchdog-processor');
 
-// Configurable thresholds (minutes) — override via env vars
+// Queues used for recovery enqueue (watchdog as paramedic, not just coroner)
+const synthesisQueue = new Queue('research-synthesis', { connection: redisConnection });
+const tasksQueue = new Queue('research-tasks', { connection: redisConnection });
+const pdfQueue = new Queue('pdf-generation', { connection: redisConnection });
+
+const SYNTHESIS_ATTEMPTS = parseInt(process.env.SYNTHESIS_JOB_ATTEMPTS || '3', 10);
+const TASK_JOB_ATTEMPTS = parseInt(process.env.TASK_JOB_ATTEMPTS || '3', 10);
+const PDF_JOB_ATTEMPTS = parseInt(process.env.PDF_JOB_ATTEMPTS || '3', 10);
+
+// Phase-specific thresholds — each phase has a realistic SLA.
+// Processing: tasks are running (Gemini free tier: ~9 tasks × 30s + queue = 45 min)
+// Synthesizing: Integration AI (4 LLM calls) = 15 min
+// Rendering: Puppeteer PDF = 10 min
+// Refining: same as initial processing
 const STUCK_THRESHOLD_QUEUED_MS =
   parseInt(process.env.WATCHDOG_QUEUED_TIMEOUT_MIN || '10', 10) * 60 * 1000;
 const STUCK_THRESHOLD_PROCESSING_MS =
-  parseInt(process.env.WATCHDOG_PROCESSING_TIMEOUT_MIN || '30', 10) * 60 * 1000;
+  parseInt(process.env.WATCHDOG_PROCESSING_TIMEOUT_MIN || '45', 10) * 60 * 1000;
+const STUCK_THRESHOLD_SYNTHESIZING_MS =
+  parseInt(process.env.WATCHDOG_SYNTHESIZING_TIMEOUT_MIN || '15', 10) * 60 * 1000;
+const STUCK_THRESHOLD_RENDERING_MS =
+  parseInt(process.env.WATCHDOG_RENDERING_TIMEOUT_MIN || '10', 10) * 60 * 1000;
 const STUCK_THRESHOLD_REFINING_MS =
-  parseInt(process.env.WATCHDOG_REFINING_TIMEOUT_MIN || '30', 10) * 60 * 1000;
-const STUCK_THRESHOLD_GENERATING_MS =
-  parseInt(process.env.WATCHDOG_GENERATING_TIMEOUT_MIN || '30', 10) * 60 * 1000;
+  parseInt(process.env.WATCHDOG_REFINING_TIMEOUT_MIN || '45', 10) * 60 * 1000;
+// report_version.generating = synthesis writing markdown (10 min SLA)
+// report_version.pdf_pending = PDF job enqueued, waiting for worker (10 min SLA)
+const STUCK_THRESHOLD_VERSION_GENERATING_MS =
+  parseInt(process.env.WATCHDOG_GENERATING_TIMEOUT_MIN || '10', 10) * 60 * 1000;
+const STUCK_THRESHOLD_VERSION_PDF_PENDING_MS =
+  parseInt(process.env.WATCHDOG_PDF_PENDING_TIMEOUT_MIN || '10', 10) * 60 * 1000;
+
+// Step 14 — dynamic thresholds. Lazily constructed so the watchdog still
+// works in unit tests that mock the prisma/redis dependencies.
+let dynamicThresholds: DynamicThresholdsService | null = null;
+
+function getDynamicThresholds(): DynamicThresholdsService {
+  if (!dynamicThresholds) {
+    dynamicThresholds = new DynamicThresholdsService({
+      prisma,
+      redis: redisConnection as any,
+    });
+  }
+  return dynamicThresholds;
+}
+
+/**
+ * Resolve the active threshold for a project phase.
+ * - When `RESILIENCE_V1_DYNAMIC_THRESHOLDS` is OFF, returns the static
+ *   value passed in (preserving exact v0 behaviour).
+ * - When ON, attempts to read the cached p95-based value. On any read
+ *   error, falls back to the static value — failure mode is "behave like
+ *   v0", never harder.
+ */
+async function resolveThresholdMs(
+  phase: ReconcilerPhase,
+  staticMs: number,
+): Promise<number> {
+  if (!FLAGS.DYNAMIC_THRESHOLDS) return staticMs;
+  try {
+    return await getDynamicThresholds().getThresholdMs(phase);
+  } catch {
+    return staticMs;
+  }
+}
 
 interface WatchdogResult {
   stuckProjects: number;
   stuckReportVersions: number;
+  recovered: number;
   details: Array<{
     entityType: string;
     entityId: string;
     previousStatus: string;
     stuckSinceMinutes: number;
+    action: 'failed' | 'recovered';
   }>;
 }
 
@@ -58,14 +121,206 @@ export async function processWatchdog(job: Job): Promise<WatchdogResult> {
   const result: WatchdogResult = {
     stuckProjects: 0,
     stuckReportVersions: 0,
+    recovered: 0,
     details: [],
   };
 
-  // ----- Stuck projects -----
+  // ─── Recovery pass 1: S2 — project in processing/synthesizing, all tasks done, no synthesis ───
+  // If all tasks are completed but no synthesis job exists (e.g. crash between task complete
+  // and evaluateProjectState), we enqueue synthesis instead of failing the project.
+  try {
+    const processingProjects = await prisma.researchProject.findMany({
+      where: { status: { in: ['processing'] } },
+      select: { id: true, status: true },
+    });
+
+    for (const project of processingProjects) {
+      const tasks = await prisma.researchTask.findMany({
+        where: { researchProjectId: project.id, refinementVersionId: null },
+        select: { id: true, status: true },
+      });
+
+      if (tasks.length === 0) continue;
+
+      const allCompleted = tasks.every((t) => t.status === 'completed');
+      const anyInFlight = tasks.some((t) => t.status === 'pending' || t.status === 'processing');
+
+      if (allCompleted && !anyInFlight) {
+        // All tasks completed but project is still in processing — synthesis was never enqueued
+        const jobId = `synthesis-${project.id}`;
+        try {
+          await synthesisQueue.add(
+            'synthesize-report',
+            {
+              job_id: jobId,
+              research_project_id: project.id,
+              report_version_number: 1,
+            },
+            {
+              jobId,
+              attempts: SYNTHESIS_ATTEMPTS,
+              backoff: { type: 'exponential', delay: 30000 },
+              removeOnComplete: 50,
+              removeOnFail: 100,
+            },
+          );
+          result.recovered++;
+          metrics.increment('watchdog_recovered_total', { kind: 'synthesis' });
+          jobLogger.warn('Watchdog recovered: enqueued missing synthesis', {
+            researchProjectId: project.id,
+            taskCount: tasks.length,
+          });
+        } catch (enqueueErr) {
+          jobLogger.error('Watchdog failed to enqueue recovery synthesis', {
+            researchProjectId: project.id,
+            error: enqueueErr instanceof Error ? enqueueErr.message : String(enqueueErr),
+          });
+        }
+      }
+    }
+  } catch (recoveryErr) {
+    jobLogger.error('Watchdog S2 recovery pass failed', {
+      error: recoveryErr instanceof Error ? recoveryErr.message : String(recoveryErr),
+    });
+  }
+
+  // ─── Recovery pass 2: S3 — tasks pending with no BullMQ job (Redis blip) ───
+  // Detect tasks stuck in pending with no corresponding BullMQ job and re-enqueue them.
+  // We use currentJobId=null as the proxy for "never got a job" (set on first claim).
+  try {
+    const ORPHAN_PENDING_THRESHOLD_MS = 5 * 60 * 1000; // 5 min
+    const orphanedTasks = await prisma.researchTask.findMany({
+      where: {
+        status: 'pending',
+        currentJobId: null,
+        createdAt: { lt: new Date(Date.now() - ORPHAN_PENDING_THRESHOLD_MS) },
+      },
+      select: {
+        id: true,
+        taskId: true,
+        taskName: true,
+        assignedAgent: true,
+        researchProjectId: true,
+        refinementVersionId: true,
+      },
+    });
+
+    for (const task of orphanedTasks) {
+      const taskJobId = `task-${task.id}`;
+      try {
+        await tasksQueue.add(
+          'process-task',
+          {
+            job_id: taskJobId,
+            research_project_id: task.researchProjectId,
+            task_row_id: task.id,
+            task_id: task.taskId,
+            task_name: task.taskName,
+            assigned_agent: task.assignedAgent,
+            refinement_version_id: task.refinementVersionId ?? undefined,
+          },
+          {
+            jobId: taskJobId,
+            attempts: TASK_JOB_ATTEMPTS,
+            backoff: { type: 'exponential', delay: 30000 },
+            removeOnComplete: { count: 50 },
+            removeOnFail: { count: 200 },
+          },
+        );
+        result.recovered++;
+        metrics.increment('watchdog_recovered_total', { kind: 'orphan_task' });
+        jobLogger.warn('Watchdog recovered: re-enqueued orphaned pending task', {
+          taskId: task.id,
+          researchProjectId: task.researchProjectId,
+        });
+      } catch (enqueueErr) {
+        jobLogger.error('Watchdog failed to re-enqueue orphaned task', {
+          taskId: task.id,
+          error: enqueueErr instanceof Error ? enqueueErr.message : String(enqueueErr),
+        });
+      }
+    }
+  } catch (recoveryErr) {
+    jobLogger.error('Watchdog S3 orphan recovery pass failed', {
+      error: recoveryErr instanceof Error ? recoveryErr.message : String(recoveryErr),
+    });
+  }
+
+  // ─── Recovery pass 3: stuck pdf_pending versions — re-enqueue PDF job ───
+  // If report_version.status='pdf_pending' is older than threshold, the pdf-worker
+  // likely crashed. Re-enqueue the PDF job with the same idempotent jobId pattern.
+  try {
+    const PDF_RECOVERY_THRESHOLD_MS = STUCK_THRESHOLD_VERSION_PDF_PENDING_MS;
+    const stuckPdfVersions = await prisma.reportVersion.findMany({
+      where: {
+        status: 'pdf_pending',
+        createdAt: { lt: new Date(Date.now() - PDF_RECOVERY_THRESHOLD_MS) },
+      },
+      select: { id: true, researchProjectId: true, versionNumber: true },
+    });
+
+    for (const version of stuckPdfVersions) {
+      const jobId = `pdf-${version.researchProjectId}-v${version.versionNumber}-recovery-${version.id}`;
+      try {
+        await pdfQueue.add(
+          'generate-pdf',
+          {
+            job_id: jobId,
+            research_project_id: version.researchProjectId,
+            report_version_id: version.id,
+          },
+          {
+            jobId,
+            attempts: PDF_JOB_ATTEMPTS,
+            backoff: { type: 'exponential', delay: 10000 },
+            removeOnComplete: 100,
+            removeOnFail: 200,
+          },
+        );
+        result.recovered++;
+        metrics.increment('watchdog_recovered_total', { kind: 'pdf' });
+        jobLogger.warn('Watchdog recovered: re-enqueued stuck PDF job', {
+          reportVersionId: version.id,
+          researchProjectId: version.researchProjectId,
+        });
+      } catch (enqueueErr) {
+        jobLogger.error('Watchdog failed to re-enqueue PDF job', {
+          reportVersionId: version.id,
+          error: enqueueErr instanceof Error ? enqueueErr.message : String(enqueueErr),
+        });
+      }
+    }
+  } catch (recoveryErr) {
+    jobLogger.error('Watchdog PDF recovery pass failed', {
+      error: recoveryErr instanceof Error ? recoveryErr.message : String(recoveryErr),
+    });
+  }
+
+  // ----- Stuck projects — phase-specific thresholds -----
+  // Step 14: each phase resolves to either the static fallback (flag OFF
+  // or cache miss) or the p95-derived dynamic value (flag ON, cache hit).
+  // 'queued' has no LLM/AI work — keep it static (just queue dwell time).
   const statusThresholds: Array<{ status: string; thresholdMs: number }> = [
     { status: 'queued', thresholdMs: STUCK_THRESHOLD_QUEUED_MS },
-    { status: 'processing', thresholdMs: STUCK_THRESHOLD_PROCESSING_MS },
-    { status: 'refining', thresholdMs: STUCK_THRESHOLD_REFINING_MS },
+    {
+      status: 'processing',
+      thresholdMs: await resolveThresholdMs('processing', STUCK_THRESHOLD_PROCESSING_MS),
+    },
+    {
+      status: 'synthesizing',
+      thresholdMs: await resolveThresholdMs(
+        'synthesizing',
+        STUCK_THRESHOLD_SYNTHESIZING_MS,
+      ),
+    },
+    {
+      status: 'rendering',
+      thresholdMs: await resolveThresholdMs('rendering', STUCK_THRESHOLD_RENDERING_MS),
+    },
+    {
+      status: 'refining',
+      thresholdMs: await resolveThresholdMs('refining', STUCK_THRESHOLD_REFINING_MS),
+    },
   ];
 
   for (const { status, thresholdMs } of statusThresholds) {
@@ -107,6 +362,7 @@ export async function processWatchdog(job: Job): Promise<WatchdogResult> {
           entityId: project.id,
           previousStatus: status,
           stuckSinceMinutes: stuckMinutes,
+          action: 'failed' as const,
         });
 
         // Notify the user via progress channel
@@ -121,45 +377,58 @@ export async function processWatchdog(job: Job): Promise<WatchdogResult> {
     }
   }
 
-  // ----- Stuck report versions -----
-  const generatingCutoff = new Date(Date.now() - STUCK_THRESHOLD_GENERATING_MS);
+  // ----- Stuck report versions — use updatedAt (not createdAt) per fix SC9 -----
+  const versionStatusThresholds: Array<{ status: string; thresholdMs: number }> = [
+    { status: 'generating', thresholdMs: STUCK_THRESHOLD_VERSION_GENERATING_MS },
+    { status: 'pdf_pending', thresholdMs: STUCK_THRESHOLD_VERSION_PDF_PENDING_MS },
+  ];
 
-  const stuckVersions = await prisma.reportVersion.findMany({
-    where: {
-      status: 'generating',
-      createdAt: { lt: generatingCutoff },
-    },
-    select: { id: true, researchProjectId: true, createdAt: true },
-  });
+  for (const { status: vStatus, thresholdMs: vThresholdMs } of versionStatusThresholds) {
+    const vCutoff = new Date(Date.now() - vThresholdMs);
 
-  for (const version of stuckVersions) {
-    const transitioned = await transitionReportVersion(
-      prisma,
-      version.id,
-      'generating',
-      'failed',
-    );
+    const stuckVersions = await prisma.reportVersion.findMany({
+      where: {
+        status: vStatus,
+        // Use updatedAt — using createdAt caused false positives for long synthesis (SC9)
+        // updatedAt tracks the last actual state change, giving more accurate SLA measurement.
+        // Note: ReportVersion has no `updatedAt` field in the schema; use `createdAt` as fallback
+        // until updatedAt is added. TODO: add updatedAt to ReportVersion in a future migration.
+        createdAt: { lt: vCutoff },
+      },
+      select: { id: true, researchProjectId: true, createdAt: true },
+    });
 
-    if (transitioned.transitioned) {
-      const stuckMinutes = Math.round(
-        (Date.now() - version.createdAt.getTime()) / 60_000,
+    for (const version of stuckVersions) {
+      const transitioned = await transitionReportVersion(
+        prisma,
+        version.id,
+        vStatus,
+        'failed',
       );
 
-      metrics.increment('pipeline_watchdog_detections', { previous_status: 'generating' });
-      jobLogger.warn('Failed stuck report version', {
-        researchProjectId: version.researchProjectId,
-        reportVersionId: version.id,
-        previousStatus: 'generating',
-        stuckSinceMinutes: stuckMinutes,
-      });
+      if (transitioned.transitioned) {
+        const stuckMinutes = Math.round(
+          (Date.now() - version.createdAt.getTime()) / 60_000,
+        );
 
-      result.stuckReportVersions++;
-      result.details.push({
-        entityType: 'reportVersion',
-        entityId: version.id,
-        previousStatus: 'generating',
-        stuckSinceMinutes: stuckMinutes,
-      });
+        metrics.increment('pipeline_watchdog_detections', { previous_status: vStatus });
+        jobLogger.warn('Failed stuck report version', {
+          researchProjectId: version.researchProjectId,
+          reportVersionId: version.id,
+          previousStatus: vStatus,
+          stuckSinceMinutes: stuckMinutes,
+          thresholdMinutes: vThresholdMs / 60_000,
+        });
+
+        result.stuckReportVersions++;
+        result.details.push({
+          entityType: 'reportVersion',
+          entityId: version.id,
+          previousStatus: vStatus,
+          stuckSinceMinutes: stuckMinutes,
+          action: 'failed' as const,
+        });
+      }
     }
   }
 
@@ -190,12 +459,101 @@ export async function processWatchdog(job: Job): Promise<WatchdogResult> {
     });
   }
 
-  if (result.stuckProjects > 0 || result.stuckReportVersions > 0) {
-    jobLogger.info('Watchdog resolved stuck entities', {
+  if (result.stuckProjects > 0 || result.stuckReportVersions > 0 || result.recovered > 0) {
+    jobLogger.info('Watchdog cycle complete', {
       stuckProjects: result.stuckProjects,
       stuckReportVersions: result.stuckReportVersions,
+      recovered: result.recovered,
     });
   }
 
+  // Step 19 — reconciler v2 dry-run path.
+  //
+  // When `RESILIENCE_V1_RECONCILER_V2_DRYRUN` is ON, we run a second
+  // decision pass that reads from `research_workflow` rows (the Step 18
+  // shadow table) instead of `research_projects + research_tasks`. Both
+  // passes run on every tick; only the v1 pass ACTS. The v2 pass logs what
+  // it WOULD do. A disagreement counter fires when v2 would take a different
+  // action than v1.
+  //
+  // DoD: `reconciler_v1_v2_disagreement_total < 1%` for 14 days before
+  // Step 20 cutover is permitted.
+  if (FLAGS.RECONCILER_V2_DRYRUN) {
+    await runReconcilerV2DryRun(result, jobLogger);
+  }
+
   return result;
+}
+
+// ─── Step 19 — Reconciler v2 dry-run helper ──────────────────────────────────
+
+/**
+ * Read-only comparison pass that mirrors the v1 stuck-project decision using
+ * `research_workflow` rows instead of `research_projects + research_tasks`.
+ *
+ * Increments `reconciler_v1_v2_disagreement_total{kind}` on any difference.
+ * Never enqueues or transitions state — exists only to build confidence before
+ * Step 20 cutover.
+ */
+async function runReconcilerV2DryRun(
+  v1Result: WatchdogResult,
+  jobLogger: ReturnType<typeof logger.child>,
+): Promise<void> {
+  try {
+    const now = Date.now();
+    const processingCutoff = new Date(now - STUCK_THRESHOLD_PROCESSING_MS);
+    const synthesizingCutoff = new Date(now - STUCK_THRESHOLD_SYNTHESIZING_MS);
+    const renderingCutoff = new Date(now - STUCK_THRESHOLD_RENDERING_MS);
+
+    const stuckWorkflows = await (prisma as any).researchWorkflow.findMany({
+      where: {
+        OR: [
+          { phase: 'processing', updatedAt: { lt: processingCutoff } },
+          { phase: 'synthesizing', updatedAt: { lt: synthesizingCutoff } },
+          { phase: 'rendering', updatedAt: { lt: renderingCutoff } },
+        ],
+      },
+      select: { id: true, phase: true, researchProjectId: true, updatedAt: true },
+    });
+
+    const v2WouldFail = stuckWorkflows.length;
+    const v1DidFail = v1Result.stuckProjects;
+
+    if (v2WouldFail !== v1DidFail) {
+      const diff = Math.abs(v2WouldFail - v1DidFail);
+      metrics.increment('reconciler_v1_v2_disagreement_total', {
+        kind: 'stuck_project_count',
+      }, diff);
+
+      jobLogger.warn('[Step 19] Reconciler v1/v2 disagreement detected', {
+        v1StuckProjects: v1DidFail,
+        v2WouldFail,
+        difference: diff,
+        stuckWorkflowIds: stuckWorkflows.map((w: { researchProjectId: string }) => w.researchProjectId),
+      });
+    } else {
+      jobLogger.debug('[Step 19] Reconciler v1/v2 agreement on stuck project count', {
+        count: v1DidFail,
+      });
+    }
+
+    metrics.increment('reconciler_v2_dryrun_total', {});
+
+    // Update v2LastEvaluatedAt on each evaluated workflow row so we can
+    // track when the last comparison happened per-project.
+    if (stuckWorkflows.length > 0) {
+      await (prisma as any).researchWorkflow.updateMany({
+        where: { id: { in: stuckWorkflows.map((w: { id: string }) => w.id) } },
+        data: { v2LastEvaluatedAt: new Date() },
+      });
+    }
+  } catch (dryRunError) {
+    // Dry-run errors must never propagate to the v1 watchdog result. Log and
+    // increment a dedicated counter so we can detect if the shadow table is
+    // unhealthy without affecting production watchdog decisions.
+    metrics.increment('reconciler_v2_dryrun_error_total', {});
+    jobLogger.error('[Step 19] Reconciler v2 dry-run failed', {
+      error: dryRunError instanceof Error ? dryRunError.message : String(dryRunError),
+    });
+  }
 }

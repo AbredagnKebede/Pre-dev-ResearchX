@@ -70,7 +70,7 @@ export async function processSubmission(job: Job) {
       // Check if tasks already exist (idempotent: re-enqueue pending tasks only)
       const existingTasks = await prisma.researchTask.findMany({
         where: { researchProjectId: research_project_id },
-        select: { id: true, taskId: true, assignedAgent: true, status: true },
+        select: { id: true, taskId: true, taskName: true, assignedAgent: true, status: true },
       });
 
       if (existingTasks.length > 0) {
@@ -82,6 +82,7 @@ export async function processSubmission(job: Job) {
             task_id: t.id,
             task_row_id: t.id,
             taskId: t.taskId,
+            task_name: t.taskName,
             assigned_agent: t.assignedAgent,
           })),
         };
@@ -119,22 +120,35 @@ export async function processSubmission(job: Job) {
       title: project.title,
       description: project.description,
       industry: project.industry || undefined,
+      implementationIntent: project.implementationIntent || undefined,
     });
 
-    // Create all tasks in a single transaction for atomicity
-    const createdTasks = await prisma.$transaction(
-      tasks.map((task) =>
-        prisma.researchTask.create({
-          data: {
-            researchProjectId: research_project_id,
-            taskId: task.task_id,
-            taskName: task.task_name,
-            assignedAgent: task.assigned_agent,
-            status: 'pending',
-          },
-        }),
-      ),
-    );
+    // Idempotent task creation: INSERT ... ON CONFLICT DO NOTHING.
+    // The partial unique index ux_tasks_initial_unique on
+    // (research_project_id, task_id) WHERE refinement_version_id IS NULL prevents
+    // duplicate initial tasks if PM AI is re-run on submission retry.
+    await prisma.researchTask.createMany({
+      data: tasks.map((task) => ({
+        researchProjectId: research_project_id,
+        taskId: task.task_id,
+        taskName: task.task_name,
+        assignedAgent: task.assigned_agent,
+        status: 'pending' as const,
+        // Step 11: persist coverage tags so per-section retry (Step 12)
+        // and synthesis can target specific report sections.
+        coverageTags: task.coverage_tags ?? [],
+      })),
+      skipDuplicates: true,
+    });
+
+    const createdTasks = await prisma.researchTask.findMany({
+      where: {
+        researchProjectId: research_project_id,
+        refinementVersionId: null,
+        status: 'pending',
+      },
+      select: { id: true, taskId: true, taskName: true, assignedAgent: true },
+    });
 
     metrics.increment('pipeline_task_created_total', {}, createdTasks.length);
     metrics.observe('queue_job_duration_seconds', (Date.now() - startedAt) / 1000, {
@@ -151,6 +165,7 @@ export async function processSubmission(job: Job) {
         task_id: t.id,
         task_row_id: t.id,
         taskId: t.taskId,
+        task_name: t.taskName,
         assigned_agent: t.assignedAgent,
       })),
     };

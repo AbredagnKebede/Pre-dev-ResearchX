@@ -4,6 +4,7 @@ const prismaMocks = {
   researchTask: { findMany: jest.fn() },
   reportVersion: {
     findUnique: jest.fn(),
+    findFirst: jest.fn(),
     update: jest.fn(),
     upsert: jest.fn(),
     updateMany: jest.fn().mockResolvedValue({ count: 1 }),

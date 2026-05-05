@@ -84,21 +84,33 @@ export async function processRefinement(job: Job) {
       return { research_project_id, status: 'skipped' };
     }
 
-    // Create all refinement task records in a single transaction
-    const createdTasks = await prisma.$transaction(
-      affected_tasks.map((task: any) =>
-        prisma.researchTask.create({
-          data: {
-            researchProjectId: research_project_id,
-            refinementVersionId: report_version_id,
-            taskId: task.task_id,
-            taskName: task.task_name,
-            assignedAgent: task.assigned_agent,
-            status: 'pending',
-          },
-        }),
-      ),
-    );
+    // Idempotent task creation: INSERT ... ON CONFLICT DO NOTHING.
+    // The DB-level partial unique index ux_tasks_refinement_unique on
+    // (research_project_id, refinement_version_id, task_id) prevents duplicates.
+    // skipDuplicates silently ignores rows that already exist so re-deliveries
+    // of this job are a no-op for already-created tasks.
+    await prisma.researchTask.createMany({
+      data: affected_tasks.map((task: any) => ({
+        researchProjectId: research_project_id,
+        refinementVersionId: report_version_id,
+        taskId: task.task_id,
+        taskName: task.task_name,
+        assignedAgent: task.assigned_agent,
+        status: 'pending' as const,
+      })),
+      skipDuplicates: true,
+    });
+
+    // Fetch the canonical task rows (whether just-created or already-existing)
+    // so we can enqueue only the pending ones (avoids re-enqueuing completed/processing)
+    const createdTasks = await prisma.researchTask.findMany({
+      where: {
+        researchProjectId: research_project_id,
+        refinementVersionId: report_version_id,
+        status: 'pending',
+      },
+      select: { id: true, taskId: true, taskName: true, assignedAgent: true },
+    });
 
     jobLogger.info('Created refinement tasks', {
       reportVersionId: report_version_id,

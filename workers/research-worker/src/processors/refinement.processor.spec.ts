@@ -3,8 +3,10 @@
 const prismaMocks = {
   researchProject: { findUnique: jest.fn() },
   reportVersion: { findUnique: jest.fn() },
-  researchTask: { create: jest.fn() },
-  $transaction: jest.fn(),
+  researchTask: {
+    createMany: jest.fn().mockResolvedValue({ count: 2 }),
+    findMany: jest.fn(),
+  },
 };
 
 jest.mock('@prisma/client', () => ({
@@ -111,7 +113,8 @@ describe('processRefinement', () => {
       status: 'ready',
     });
     stateMachineMocks.transitionProject.mockResolvedValue({ transitioned: true });
-    prismaMocks.$transaction.mockResolvedValue(CREATED_TASK_ROWS);
+    prismaMocks.researchTask.createMany.mockResolvedValue({ count: CREATED_TASK_ROWS.length });
+    prismaMocks.researchTask.findMany.mockResolvedValue(CREATED_TASK_ROWS);
   });
 
   afterEach(() => {
@@ -148,7 +151,7 @@ describe('processRefinement', () => {
   // ─── Happy Path ──────────────────────────────────────────────────────
 
   describe('Happy path', () => {
-    it('transitions completed → refining, creates tasks, enqueues jobs', async () => {
+    it('transitions completed → refining, creates tasks idempotently, enqueues jobs', async () => {
       const result = await processRefinement(makeJob());
 
       // Guarded transition
@@ -159,8 +162,10 @@ describe('processRefinement', () => {
         'refining',
       );
 
-      // Task creation in transaction
-      expect(prismaMocks.$transaction).toHaveBeenCalledTimes(1);
+      // Uses createMany with skipDuplicates (idempotent)
+      expect(prismaMocks.researchTask.createMany).toHaveBeenCalledWith(
+        expect.objectContaining({ skipDuplicates: true }),
+      );
 
       // Task jobs enqueued
       expect(tasksQueueMock.add).toHaveBeenCalledTimes(2);
@@ -199,9 +204,35 @@ describe('processRefinement', () => {
         'completed',
         'refining',
       );
-      expect(prismaMocks.$transaction).toHaveBeenCalledTimes(1);
+      expect(prismaMocks.researchTask.createMany).toHaveBeenCalledTimes(1);
       expect(tasksQueueMock.add).toHaveBeenCalledTimes(2);
       expect(result.status).toBe('tasks_enqueued');
+    });
+
+    it('is idempotent: re-delivery creates 0 new rows but still enqueues pending tasks', async () => {
+      // Simulate re-delivery: createMany inserts 0 (all already exist as pending)
+      prismaMocks.researchTask.createMany.mockResolvedValueOnce({ count: 0 });
+      prismaMocks.researchTask.findMany.mockResolvedValueOnce(CREATED_TASK_ROWS);
+
+      const result = await processRefinement(makeJob());
+
+      expect(prismaMocks.researchTask.createMany).toHaveBeenCalledWith(
+        expect.objectContaining({ skipDuplicates: true }),
+      );
+      // Still enqueues the pending tasks discovered via findMany
+      expect(tasksQueueMock.add).toHaveBeenCalledTimes(2);
+      expect(result.status).toBe('tasks_enqueued');
+    });
+
+    it('does not enqueue already-processing or completed tasks on re-delivery', async () => {
+      // Only 1 pending task remains — the other already started
+      prismaMocks.researchTask.createMany.mockResolvedValueOnce({ count: 0 });
+      prismaMocks.researchTask.findMany.mockResolvedValueOnce([CREATED_TASK_ROWS[0]!]);
+
+      const result = await processRefinement(makeJob());
+
+      expect(tasksQueueMock.add).toHaveBeenCalledTimes(1);
+      expect(result.tasks_created).toBe(1);
     });
   });
 
@@ -214,7 +245,7 @@ describe('processRefinement', () => {
       const result = await processRefinement(makeJob());
 
       expect(result.status).toBe('skipped');
-      expect(prismaMocks.$transaction).not.toHaveBeenCalled();
+      expect(prismaMocks.researchTask.createMany).not.toHaveBeenCalled();
       expect(tasksQueueMock.add).not.toHaveBeenCalled();
     });
 
@@ -228,7 +259,7 @@ describe('processRefinement', () => {
 
       expect(result.status).toBe('skipped');
       expect(stateMachineMocks.transitionProject).not.toHaveBeenCalled();
-      expect(prismaMocks.$transaction).not.toHaveBeenCalled();
+      expect(prismaMocks.researchTask.createMany).not.toHaveBeenCalled();
       expect(tasksQueueMock.add).not.toHaveBeenCalled();
     });
   });
@@ -248,8 +279,8 @@ describe('processRefinement', () => {
       await expect(processRefinement(makeJob())).rejects.toThrow(/not found/);
     });
 
-    it('transitions both report version and project to failed on error', async () => {
-      prismaMocks.$transaction.mockRejectedValue(new Error('DB constraint'));
+    it('transitions both report version and project to failed on createMany error', async () => {
+      prismaMocks.researchTask.createMany.mockRejectedValue(new Error('DB constraint'));
 
       await expect(processRefinement(makeJob())).rejects.toThrow('DB constraint');
 
@@ -268,7 +299,7 @@ describe('processRefinement', () => {
     });
 
     it('does not throw secondary error if failure transitions reject', async () => {
-      prismaMocks.$transaction.mockRejectedValue(new Error('Original'));
+      prismaMocks.researchTask.createMany.mockRejectedValue(new Error('Original'));
       stateMachineMocks.transitionReportVersion.mockRejectedValueOnce(new Error('Secondary'));
 
       // Primary error should propagate

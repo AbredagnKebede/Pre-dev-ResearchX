@@ -62,6 +62,8 @@ jest.mock('@backend/modules/ai/clients/expert-agent-client', () => ({
 const stateMachineMocks = {
   transitionTask: jest.fn().mockResolvedValue({ transitioned: true }),
   transitionProject: jest.fn().mockResolvedValue({ transitioned: true }),
+  claimOrReclaimTask: jest.fn().mockResolvedValue({ claimed: true, attemptsMade: 1 }),
+  MAX_TASK_ATTEMPTS: 5,
 };
 jest.mock('@workers/shared/state-machine', () => stateMachineMocks);
 
@@ -127,7 +129,7 @@ describe('processTask', () => {
     jest.spyOn(console, 'log').mockImplementation(() => {});
     jest.spyOn(console, 'error').mockImplementation(() => {});
 
-    prismaMocks.researchTask.findUnique.mockResolvedValue({ status: 'pending' });
+    stateMachineMocks.claimOrReclaimTask.mockResolvedValue({ claimed: true, attemptsMade: 1 });
     stateMachineMocks.transitionTask.mockResolvedValue({ transitioned: true });
     stateMachineMocks.transitionProject.mockResolvedValue({ transitioned: true });
     callExpertAgentMock.mockResolvedValue(SUCCESSFUL_AGENT_RESULT);
@@ -190,20 +192,18 @@ describe('processTask', () => {
   // ─── Happy Path ──────────────────────────────────────────────────────
 
   describe('Happy path', () => {
-    it('transitions pending → processing → completed on agent success', async () => {
+    it('claims the task via CAS and transitions processing → completed on agent success', async () => {
       prismaMocks.researchTask.findMany.mockResolvedValue([
         { id: TASK_ROW_ID, status: 'completed' },
       ]);
 
       await processTask(makeJob());
 
-      // pending → processing
-      expect(stateMachineMocks.transitionTask).toHaveBeenCalledWith(
+      // CAS claim must be called with the task row id
+      expect(stateMachineMocks.claimOrReclaimTask).toHaveBeenCalledWith(
         expect.anything(),
         TASK_ROW_ID,
-        'pending',
-        'processing',
-        expect.objectContaining({ startedAt: expect.any(Date) }),
+        expect.any(String),
       );
 
       // processing → completed
@@ -228,11 +228,14 @@ describe('processTask', () => {
     });
   });
 
-  // ─── Idempotency Guards ──────────────────────────────────────────────
+  // ─── CAS Claim / Stalled-Job Recovery Guards ─────────────────────────
 
-  describe('Idempotency guards', () => {
-    it('skips already completed tasks', async () => {
-      prismaMocks.researchTask.findUnique.mockResolvedValue({ status: 'completed' });
+  describe('CAS claim / stalled-job recovery', () => {
+    it('skips already completed tasks (claimOrReclaim returns already_completed)', async () => {
+      stateMachineMocks.claimOrReclaimTask.mockResolvedValueOnce({
+        claimed: false,
+        reason: 'already_completed',
+      });
 
       const result = await processTask(makeJob());
 
@@ -242,7 +245,10 @@ describe('processTask', () => {
     });
 
     it('skips when task not found (stale job)', async () => {
-      prismaMocks.researchTask.findUnique.mockResolvedValue(null);
+      stateMachineMocks.claimOrReclaimTask.mockResolvedValueOnce({
+        claimed: false,
+        reason: 'not_found',
+      });
 
       const result = await processTask(makeJob());
 
@@ -251,37 +257,51 @@ describe('processTask', () => {
       expect(callExpertAgentMock).not.toHaveBeenCalled();
     });
 
-    it('resets failed → pending on BullMQ retry before processing', async () => {
-      prismaMocks.researchTask.findUnique.mockResolvedValue({ status: 'failed' });
-
-      await processTask(makeJob());
-
-      expect(stateMachineMocks.transitionTask).toHaveBeenCalledWith(
-        expect.anything(),
-        TASK_ROW_ID,
-        'failed',
-        'pending',
-      );
-    });
-
-    it('skips when failed→pending reset does not transition', async () => {
-      prismaMocks.researchTask.findUnique.mockResolvedValue({ status: 'failed' });
-      stateMachineMocks.transitionTask.mockResolvedValueOnce({ transitioned: false });
+    it('skips when CAS race is lost (another concurrent worker claimed the task)', async () => {
+      stateMachineMocks.claimOrReclaimTask.mockResolvedValueOnce({
+        claimed: false,
+        reason: 'lost_cas',
+      });
 
       const result = await processTask(makeJob());
 
-      expect(result.reason).toBe('reset_failed');
+      expect(result.skipped).toBe(true);
+      expect(result.reason).toBe('lost_cas');
       expect(callExpertAgentMock).not.toHaveBeenCalled();
     });
 
-    it('skips when pending→processing guard fails (double delivery)', async () => {
-      prismaMocks.researchTask.findUnique.mockResolvedValue({ status: 'pending' });
-      stateMachineMocks.transitionTask.mockResolvedValueOnce({ transitioned: false });
+    it('marks task failed and evaluates project when max attempts exceeded', async () => {
+      stateMachineMocks.claimOrReclaimTask.mockResolvedValueOnce({
+        claimed: false,
+        reason: 'max_attempts_exceeded',
+        attemptsMade: 5,
+      });
+      prismaMocks.researchTask.findMany.mockResolvedValue([
+        { id: TASK_ROW_ID, status: 'failed' },
+      ]);
 
       const result = await processTask(makeJob());
 
-      expect(result.reason).toBe('not_pending');
+      expect(result.reason).toBe('max_attempts_exceeded');
       expect(callExpertAgentMock).not.toHaveBeenCalled();
+      // project fan-in should still be evaluated
+      expect(prismaMocks.researchTask.findMany).toHaveBeenCalled();
+    });
+
+    it('proceeds to execute agent when stalled task is successfully reclaimed', async () => {
+      // Simulates a stalled re-delivery that the CAS claim wins
+      stateMachineMocks.claimOrReclaimTask.mockResolvedValueOnce({
+        claimed: true,
+        attemptsMade: 2,
+      });
+      prismaMocks.researchTask.findMany.mockResolvedValue([
+        { id: TASK_ROW_ID, status: 'completed' },
+      ]);
+
+      const result = await processTask(makeJob({}, { attemptsMade: 1 }));
+
+      expect(callExpertAgentMock).toHaveBeenCalled();
+      expect(result.status).toBe('completed');
     });
   });
 

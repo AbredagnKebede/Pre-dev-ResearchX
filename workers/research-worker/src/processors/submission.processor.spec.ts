@@ -3,10 +3,9 @@
 const prismaMocks = {
   researchProject: { findUnique: jest.fn() },
   researchTask: {
+    createMany: jest.fn().mockResolvedValue({ count: 2 }),
     findMany: jest.fn().mockResolvedValue([]),
-    create: jest.fn(),
   },
-  $transaction: jest.fn(),
 };
 
 jest.mock('@prisma/client', () => ({
@@ -86,8 +85,18 @@ function makeJob(
 }
 
 const PM_TASKS = [
-  { task_id: 'engineering_analysis', task_name: 'Engineering Analysis', assigned_agent: 'engineering_agent' },
-  { task_id: 'market_intel', task_name: 'Market Intelligence', assigned_agent: 'market_intelligence_agent' },
+  {
+    task_id: 'engineering_analysis',
+    task_name: 'Engineering Analysis',
+    assigned_agent: 'engineering_agent',
+    coverage_tags: ['tech'],
+  },
+  {
+    task_id: 'market_intel',
+    task_name: 'Market Intelligence',
+    assigned_agent: 'market_intelligence_agent',
+    coverage_tags: ['market'],
+  },
 ];
 
 const CREATED_TASK_ROWS = PM_TASKS.map((t, i) => ({
@@ -113,7 +122,8 @@ describe('processSubmission', () => {
       industry: 'Tech',
     });
     callProjectManagerAIMock.mockResolvedValue(PM_TASKS);
-    prismaMocks.$transaction.mockResolvedValue(CREATED_TASK_ROWS);
+    prismaMocks.researchTask.createMany.mockResolvedValue({ count: CREATED_TASK_ROWS.length });
+    prismaMocks.researchTask.findMany.mockResolvedValue(CREATED_TASK_ROWS);
   });
 
   afterEach(() => {
@@ -171,10 +181,52 @@ describe('processSubmission', () => {
       );
     });
 
-    it('creates tasks in a single transaction', async () => {
+    it('uses idempotent createMany with skipDuplicates', async () => {
       await processSubmission(makeJob());
 
-      expect(prismaMocks.$transaction).toHaveBeenCalledTimes(1);
+      expect(prismaMocks.researchTask.createMany).toHaveBeenCalledWith(
+        expect.objectContaining({ skipDuplicates: true }),
+      );
+    });
+
+    it('propagates Step 11 coverage_tags into research_tasks rows', async () => {
+      await processSubmission(makeJob());
+
+      const call = prismaMocks.researchTask.createMany.mock.calls[0][0];
+      expect(call.data).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            taskId: 'engineering_analysis',
+            coverageTags: ['tech'],
+          }),
+          expect.objectContaining({
+            taskId: 'market_intel',
+            coverageTags: ['market'],
+          }),
+        ]),
+      );
+    });
+
+    it('defaults coverageTags to [] when PM AI omits them (legacy/flag-OFF)', async () => {
+      callProjectManagerAIMock.mockResolvedValueOnce([
+        { task_id: 'st1', task_name: 'A', assigned_agent: 'engineering_agent' },
+      ]);
+      await processSubmission(makeJob());
+
+      const call = prismaMocks.researchTask.createMany.mock.calls[0][0];
+      expect(call.data[0]).toEqual(
+        expect.objectContaining({ taskId: 'st1', coverageTags: [] }),
+      );
+    });
+
+    it('includes human-readable task_name in every returned task (not the synthetic task_id)', async () => {
+      const result = await processSubmission(makeJob());
+
+      expect(result.tasks).toHaveLength(2);
+      expect(result.tasks[0]!.task_name).toBe('Engineering Analysis');
+      expect(result.tasks[1]!.task_name).toBe('Market Intelligence');
+      // Must NOT fall back to the synthetic taskId unless task_name is absent
+      expect(result.tasks[0]!.task_name).not.toBe('engineering_analysis');
     });
   });
 
@@ -187,9 +239,11 @@ describe('processSubmission', () => {
         id: PROJECT_ID,
         status: 'processing',
       });
+      // findMany is called twice in idempotency path: once for existingTasks check,
+      // once to get pending tasks after the transition guard
       prismaMocks.researchTask.findMany.mockResolvedValue([
-        { id: 'existing-1', taskId: 'eng', assignedAgent: 'eng_agent', status: 'pending' },
-        { id: 'existing-2', taskId: 'mkt', assignedAgent: 'mkt_agent', status: 'completed' },
+        { id: 'existing-1', taskId: 'eng', taskName: 'Engineering Analysis', assignedAgent: 'eng_agent', status: 'pending' },
+        { id: 'existing-2', taskId: 'mkt', taskName: 'Market Intelligence', assignedAgent: 'mkt_agent', status: 'completed' },
       ]);
 
       const result = await processSubmission(makeJob());
@@ -197,6 +251,8 @@ describe('processSubmission', () => {
       // Only pending tasks should be returned for re-enqueue
       expect(result.tasks).toHaveLength(1);
       expect(result.tasks[0]!.task_id).toBe('existing-1');
+      // task_name must be forwarded so agents receive a meaningful name
+      expect(result.tasks[0]!.task_name).toBe('Engineering Analysis');
       expect(callProjectManagerAIMock).not.toHaveBeenCalled();
     });
 
@@ -221,7 +277,12 @@ describe('processSubmission', () => {
         industry: 'Tech',
         status: 'processing',
       });
-      prismaMocks.researchTask.findMany.mockResolvedValue([]);
+      // findMany is called twice in the retry path:
+      //   1. existingTasks check (returns [] — no tasks yet, triggering the retry path)
+      //   2. createdTasks after createMany (returns the newly created rows)
+      prismaMocks.researchTask.findMany
+        .mockResolvedValueOnce([]) // existingTasks check — empty triggers retry
+        .mockResolvedValueOnce(CREATED_TASK_ROWS); // createdTasks after PM AI + createMany
 
       const result = await processSubmission(makeJob({}, { attemptsMade: 1 }));
 
@@ -238,8 +299,8 @@ describe('processSubmission', () => {
   // ─── Error Paths ─────────────────────────────────────────────────────
 
   describe('Error paths', () => {
-    it('throws and transitions to failed when project not found', async () => {
-      prismaMocks.researchProject.findUnique.mockResolvedValue(null);
+    it('throws and transitions to failed when PM AI call fails on final attempt', async () => {
+      callProjectManagerAIMock.mockRejectedValue(new Error('project not found'));
 
       await expect(
         processSubmission(makeJob({}, { attemptsMade: 1, opts: { attempts: 2 } })),

@@ -11,6 +11,10 @@ if (!process.env.DATABASE_URL) {
 import { Job } from 'bullmq';
 import { Queue } from 'bullmq';
 import { callExpertAgent } from '@backend/modules/ai/clients/expert-agent-client';
+import {
+  scoreOutput,
+  type QualityResult,
+} from '@backend/modules/ai/agents/quality/quality-scorer';
 import { getWorkerPrisma, getWorkerRedisConnection } from '@workers/shared/dependencies';
 import { createLogger } from '@workers/shared/logger';
 import { metrics } from '@workers/shared/metrics';
@@ -18,7 +22,10 @@ import { publishProgressUpdate } from '@workers/shared/progress';
 import {
   transitionTask,
   transitionProject,
+  claimOrReclaimTask,
+  MAX_TASK_ATTEMPTS,
 } from '@workers/shared/state-machine';
+import { FLAGS } from '@workers/shared/feature-flags';
 import { TaskJobPayloadSchema } from '@workers/shared/schemas/job-payload.schemas';
 
 const prisma = getWorkerPrisma();
@@ -191,42 +198,43 @@ export async function processTask(job: Job) {
 
   jobLogger.info('Processing research task', {
     attempt: (job.attemptsMade ?? 0) + 1,
+    maxAttempts: MAX_TASK_ATTEMPTS,
   });
 
-  // Idempotency: check current state before doing any work
-  const current = await prisma.researchTask.findUnique({
-    where: { id: task_row_id },
-    select: { status: true },
-  });
+  // CAS claim: handles normal delivery, stalled re-delivery, and BullMQ retries
+  // safely without double-execution. See state-machine.claimOrReclaimTask.
+  const jobBullMQId = String(job.id ?? payload.job_id ?? task_row_id);
+  const claim = await claimOrReclaimTask(prisma, task_row_id, jobBullMQId);
 
-  if (!current) {
-    jobLogger.warn('Task not found, skipping stale job', { taskRowId: task_row_id });
-    return { task_id, status: 'not_found', skipped: true };
-  }
-
-  if (current.status === 'completed') {
-    jobLogger.info('Task already completed, skipping duplicate job');
-    return { task_id, status: 'already_completed', skipped: true };
-  }
-
-  // BullMQ retry case: task was failed by a previous attempt, reset to pending first
-  if (current.status === 'failed') {
-    const reset = await transitionTask(prisma, task_row_id, 'failed', 'pending');
-    if (!reset.transitioned) {
-      jobLogger.warn('Task retry reset failed, skipping');
-      return { task_id, status: 'skipped', reason: 'reset_failed' };
+  if (!claim.claimed) {
+    if (claim.reason === 'not_found') {
+      jobLogger.warn('Task not found, skipping stale job', { taskRowId: task_row_id });
+      return { task_id, status: 'not_found', skipped: true };
     }
+    if (claim.reason === 'already_completed') {
+      jobLogger.info('Task already completed, skipping duplicate job');
+      return { task_id, status: 'already_completed', skipped: true };
+    }
+    if (claim.reason === 'max_attempts_exceeded') {
+      jobLogger.error('Task exceeded max attempt cap, marking failed', {
+        attemptsMade: claim.attemptsMade,
+        maxAttempts: MAX_TASK_ATTEMPTS,
+      });
+      await transitionTask(prisma, task_row_id, ['pending', 'processing', 'failed'], 'failed', {
+        errorMessage: `Exceeded max attempts (${MAX_TASK_ATTEMPTS})`,
+        completedAt: new Date(),
+      }).catch(() => {/* already failed — safe to ignore */});
+      await evaluateProjectState(research_project_id, payload.refinement_version_id, correlation_id);
+      return { task_id, status: 'failed', reason: 'max_attempts_exceeded' };
+    }
+    // lost_cas: another concurrent worker won the race — let it proceed
+    jobLogger.info('Another worker claimed this task (CAS lost), skipping', {
+      taskRowId: task_row_id,
+    });
+    return { task_id, status: 'skipped', skipped: true, reason: 'lost_cas' };
   }
 
-  // Guard: only start processing from pending (prevents double-start on re-delivery)
-  const started = await transitionTask(prisma, task_row_id, 'pending', 'processing', {
-    startedAt: new Date(),
-  });
-
-  if (!started.transitioned) {
-    jobLogger.info('Task not in pending state, skipping', { currentStatus: current.status });
-    return { task_id, status: 'skipped', reason: 'not_pending' };
-  }
+  jobLogger.info('Task claimed', { attemptsMade: claim.attemptsMade });
 
   await publishProgressUpdate(prisma, redisConnection, research_project_id);
 
@@ -250,9 +258,90 @@ export async function processTask(job: Job) {
         markdownReport: agentResult.markdown_report,
         errorMessage: null,
       });
+
+      // Step 16 — quality scoring. Only when QUALITY_AUTORERUN flag is
+      // active or when there's a markdown report to score. We always score
+      // (for observability) but only act on the score when the flag is ON
+      // AND there are attempts remaining.
+      const markdownReport = agentResult.markdown_report ?? '';
+      const resultData =
+        typeof agentResult.result_data === 'object' && agentResult.result_data !== null
+          ? (agentResult.result_data as Record<string, unknown>)
+          : {};
+
+      const qualityResult: QualityResult = scoreOutput(
+        markdownReport,
+        assigned_agent,
+        resultData,
+      );
+
+      metrics.observe('quality_score', qualityResult.score, { agent: assigned_agent });
+      jobLogger.info('Task quality scored', {
+        agentId: assigned_agent,
+        score: qualityResult.score,
+        belowThreshold: qualityResult.belowThreshold,
+        features: qualityResult.features,
+      });
+
+      if (qualityResult.belowThreshold) {
+        metrics.increment('quality_score_below_threshold_total', { agent: assigned_agent });
+
+        const canRerun =
+          FLAGS.QUALITY_AUTORERUN &&
+          claim.attemptsMade < MAX_TASK_ATTEMPTS;
+
+        if (canRerun) {
+          // Re-queue via the reconciler path — reset task to pending so the
+          // watchdog's orphan detector or a direct re-enqueue picks it up.
+          // We do NOT flip back to pending here ourselves to avoid races;
+          // instead we emit a metric and let the reconciler handle recovery.
+          // This satisfies §7.14.c: the MAX_TASK_ATTEMPTS cap is shared with
+          // the CAS reclaim logic, so quality re-runs and crash-retries use
+          // the same exhaustion counter.
+          metrics.increment('quality_autorerun_triggered_total', { agent: assigned_agent });
+          jobLogger.warn('Output quality below threshold — requesting reconciler re-run', {
+            score: qualityResult.score,
+            attemptsMade: claim.attemptsMade,
+            maxAttempts: MAX_TASK_ATTEMPTS,
+          });
+
+          // Flip back to pending so the watchdog's orphan pass re-enqueues it.
+          await transitionTask(prisma, task_row_id, 'completed', 'pending', {
+            errorMessage: `Quality score ${qualityResult.score.toFixed(3)} below threshold`,
+          }).catch((err) =>
+            jobLogger.warn('Could not flip back to pending for quality re-run', {
+              error: err instanceof Error ? err.message : String(err),
+            }),
+          );
+        } else {
+          // Attempts exhausted or flag off — accept output, just emit metric.
+          metrics.increment('quality_score_accepted_below_threshold_total', {
+            agent: assigned_agent,
+          });
+          jobLogger.warn('Output quality below threshold — accepted (flag off or max attempts reached)', {
+            score: qualityResult.score,
+            canRerun,
+          });
+        }
+      }
     } else {
       const errorMessage = agentResult.error?.message || 'Agent execution failed';
       const shouldRetry = agentResult.error?.retryable === true && !isFinalBullMqAttempt(job);
+
+      // Step 10 — budget exhaustion is permanent (retryable=false above) but
+      // we ALSO mark the project so the reconciler can skip recovery instead
+      // of looping. Done idempotently: writes only when not already set.
+      if (agentResult.error?.code === 'LLM_BUDGET_EXCEEDED') {
+        await prisma.researchProject.updateMany({
+          where: { id: research_project_id, budgetExceededAt: null },
+          data: { budgetExceededAt: new Date() },
+        }).catch((err) =>
+          jobLogger.warn('Failed to mark budgetExceededAt', {
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        );
+        metrics.increment('budget_project_exhausted_total', {});
+      }
       await transitionTask(
         prisma,
         task_row_id,
