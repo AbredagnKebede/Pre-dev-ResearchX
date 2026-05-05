@@ -22,6 +22,12 @@ import {
   validateSemantics,
 } from '../../validation/llm-output-pipeline';
 import { AGENT_OUTPUT_SCHEMAS } from '../../validation/schemas/agent-output.schemas';
+import {
+  LLMOutputValidationError,
+  LLMSchemaValidationError,
+} from '../../llm/errors/llm.errors';
+import { BACKEND_FLAGS } from '../../../../common/feature-flags';
+import { agentValidationMetrics } from '../../validation/agent-validation-metrics';
 
 /**
  * Abstract Base Expert Agent
@@ -124,7 +130,11 @@ export abstract class BaseExpertAgent implements ExpertAgent {
           );
         }
 
-        const llmResponse = await this.callLLM(messages);
+        // Step 10 — propagate research_project_id so the LLM adapter can
+        // debit the per-project budget for THIS call.
+        const llmResponse = await this.callLLM(messages, {
+          researchProjectId: context.research_project_id,
+        });
 
         if (!llmResponse.content || llmResponse.content.trim().length === 0) {
           lastParseError = new Error('Empty response from LLM');
@@ -141,20 +151,76 @@ export abstract class BaseExpertAgent implements ExpertAgent {
             repairJson(cleaned),
           );
 
-          // Zod schema validation (if a schema is registered for this agent)
+          // ─────────────────────────────────────────────────────────────────
+          // Step 9 — flag-gated 3-stage Zod migration.
+          //
+          // Stage 9a (always-on once schemas tighten): the schema in
+          //   `agent-output.schemas.ts` already coerces numeric strings and
+          //   tightens primitives. Nothing to do here — the parse below picks
+          //   up the new behaviour.
+          //
+          // Stage 9b (RESILIENCE_V1_ZOD_STAGE_2): run BOTH Zod (.superRefine
+          //   semantics from the schemas) and the per-agent validateResponse.
+          //   Emit a `zod_vs_validateResponse_disagreement_total` metric so
+          //   we can prove disagreement = 0 for 7 days before flipping 9c.
+          //
+          // Stage 9c (RESILIENCE_V1_ZOD_STAGE_3): Zod is the sole authority.
+          //   A failure throws `LLMSchemaValidationError` (subclass of
+          //   `LLMOutputValidationError`, retryable=true) so the BullMQ retry
+          //   loop gets a fresh sample. validateResponse is skipped.
+          //
+          // The two-flag layering is mandatory per §11.4: flipping 9c without
+          // 9b's burn-in raises agent failure rate on weak LLMs.
+          // ─────────────────────────────────────────────────────────────────
           if (zodSchema && !options?.skipValidation) {
             const zodResult = zodSchema.safeParse(parsedResult);
-            if (!zodResult.success) {
-              const issues = zodResult.error.issues
-                .map((i) => `${i.path.join('.')}: ${i.message}`)
-                .join('; ');
-              this.logger.warn(`Zod schema issues (non-blocking): ${issues}`);
+
+            if (BACKEND_FLAGS.ZOD_STAGE_3) {
+              if (!zodResult.success) {
+                const issues = zodResult.error.issues
+                  .map((i) => `${i.path.join('.')}: ${i.message}`)
+                  .join('; ');
+                agentValidationMetrics.recordZodFailure(this.id, 'stage_3');
+                throw new LLMSchemaValidationError(
+                  `Strict Zod validation failed for ${this.id}: ${issues}`,
+                  issues,
+                  this.id,
+                );
+              }
+            } else {
+              if (!zodResult.success) {
+                const issues = zodResult.error.issues
+                  .map((i) => `${i.path.join('.')}: ${i.message}`)
+                  .join('; ');
+                agentValidationMetrics.recordZodFailure(this.id, 'warn');
+                this.logger.warn(`Zod schema issues (non-blocking): ${issues}`);
+              }
             }
           }
 
-          // Existing per-agent validation (structural checks in subclasses)
-          if (!options?.skipValidation) {
+          // Existing per-agent validation (structural checks in subclasses).
+          // Stage 9c flips Zod into "sole authority" so we skip the legacy
+          // per-agent validateResponse to avoid double-failing on the same
+          // condition (and to keep the migration trivially revertible).
+          if (!options?.skipValidation && !BACKEND_FLAGS.ZOD_STAGE_3) {
             const validation = this.validateResponse(parsedResult);
+
+            // Stage 9b: emit a disagreement metric when Zod and the legacy
+            // validator disagree on the same input. Operationally we want
+            // this counter at 0 for 7 consecutive days before flipping 9c.
+            if (BACKEND_FLAGS.ZOD_STAGE_2 && zodSchema) {
+              const zodResult = zodSchema.safeParse(parsedResult);
+              if (zodResult.success !== validation.valid) {
+                agentValidationMetrics.recordDisagreement(this.id, {
+                  zodValid: zodResult.success,
+                  legacyValid: validation.valid,
+                });
+                this.logger.warn(
+                  `Zod vs validateResponse disagreement for ${this.id} (zodValid=${zodResult.success}, legacyValid=${validation.valid})`,
+                );
+              }
+            }
+
             if (!validation.valid && validation.errors?.length) {
               throw new Error(
                 `Response validation failed: ${validation.errors.join('; ')}`,
@@ -206,9 +272,11 @@ export abstract class BaseExpertAgent implements ExpertAgent {
         }
       }
 
-      // All parse correction attempts exhausted
-      throw new Error(
+      // All parse correction attempts exhausted — throw a retryable error so
+      // BullMQ will retry the task on a fresh attempt (different model sampling / provider).
+      throw new LLMOutputValidationError(
         `JSON parse/validation failed after ${maxAttempts} attempts: ${lastParseError?.message}`,
+        maxAttempts,
       );
     } catch (error) {
       const executionTime = Date.now() - startTime;
@@ -264,20 +332,26 @@ export abstract class BaseExpertAgent implements ExpertAgent {
   /**
    * Call LLM with error handling
    * Wraps LLM Adapter Service calls with logging and error handling
+   *
+   * Step 10 — `researchProjectId` (when supplied via the wrapping
+   * `executeWithProjectContext` path) is propagated as `research_project_id`
+   * on `ChatParams` so the adapter can debit `ProjectBudgetService`.
    */
   protected async callLLM(
     messages: ChatMessage[],
-    options?: Partial<ChatParams>,
+    options?: Partial<ChatParams> & { researchProjectId?: string },
   ): Promise<ChatResponse> {
     this.logger.debug(`Calling LLM with ${messages.length} messages`);
 
     try {
+      const { researchProjectId, ...rest } = options ?? {};
       const params: ChatParams = {
         messages,
-        temperature: options?.temperature ?? this.config.temperature,
-        max_tokens: options?.max_tokens ?? this.config.maxTokens,
-        response_format: options?.response_format ?? { type: 'json_object' },
-        ...options,
+        temperature: rest.temperature ?? this.config.temperature,
+        max_tokens: rest.max_tokens ?? this.config.maxTokens,
+        response_format: rest.response_format ?? { type: 'json_object' },
+        ...rest,
+        ...(researchProjectId ? { research_project_id: researchProjectId } : {}),
       };
 
       const response = await this.llmAdapter.chat(params);

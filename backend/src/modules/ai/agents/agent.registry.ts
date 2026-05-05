@@ -60,6 +60,7 @@ export class AgentRegistry {
       capabilities: agent.capabilities,
       knowledgeSources: agent.knowledgeSources,
       outputSchema: agent.outputSchema,
+      coverageTags: agent.coverageTags,
     };
   }
 
