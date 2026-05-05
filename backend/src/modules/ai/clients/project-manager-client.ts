@@ -2,15 +2,12 @@
 import { config } from 'dotenv';
 import { resolve } from 'path';
 if (!process.env.DATABASE_URL) {
-  // Try to load from root .env file
   config({ path: resolve(__dirname, '../../../../.env') });
 }
 
 import { ConfigService } from '@nestjs/config';
 import { ProjectManagerAIService } from '../services/project-manager-ai.service';
 import { LLMAdapterService } from '../llm/services/llm-adapter.service';
-//import { OpenAIProvider } from '../llm/providers/openai.provider';
-//import { AnthropicProvider } from '../llm/providers/anthropic.provider';
 import { GeminiProvider } from '../llm/providers/gemini.provider';
 import { GroqProvider } from '../llm/providers/groq.provider';
 import { OpenRouterProvider } from '../llm/providers/openrouter.provider';
@@ -22,27 +19,27 @@ import { RedisService } from '../../../common/redis/redis.service';
 import { AgentRegistry } from '../agents/agent.registry';
 import { AgentInitializerService } from '../agents/agent-initializer.service';
 
-let projectManagerService: ProjectManagerAIService | null = null;
+// See expert-agent-client.ts for the rationale behind the injection seam.
+let injectedProjectManagerService: ProjectManagerAIService | null = null;
+let lazyProjectManagerService: ProjectManagerAIService | null = null;
 
-/**
- * Initialize Project Manager AI Service with all dependencies
- * This factory function is used by workers that don't have DI container
- */
+export function setProjectManagerAIService(
+  service: ProjectManagerAIService | null,
+): void {
+  injectedProjectManagerService = service;
+}
+
 async function getProjectManagerService(): Promise<ProjectManagerAIService> {
-  if (projectManagerService) {
-    return projectManagerService;
-  }
+  if (injectedProjectManagerService) return injectedProjectManagerService;
+  if (lazyProjectManagerService) return lazyProjectManagerService;
 
   const configService = new ConfigService();
   const prismaService = new PrismaService();
   const redisService = new RedisService();
-  
-  // Initialize Redis service (onModuleInit equivalent for standalone usage)
+
   await redisService.onModuleInit();
 
   const tokenUsageService = new TokenUsageService(prismaService);
-  //const openaiProvider = new OpenAIProvider(configService);
-  //const anthropicProvider = new AnthropicProvider(configService);
   const geminiProvider = new GeminiProvider(configService);
   const groqProvider = new GroqProvider(configService);
   const openrouterProvider = new OpenRouterProvider(configService);
@@ -50,8 +47,6 @@ async function getProjectManagerService(): Promise<ProjectManagerAIService> {
   const modelSelector = new ModelSelectorService();
 
   const llmAdapterService = new LLMAdapterService(
-    //openaiProvider,
-    //anthropicProvider,
     geminiProvider,
     groqProvider,
     openrouterProvider,
@@ -67,25 +62,28 @@ async function getProjectManagerService(): Promise<ProjectManagerAIService> {
   );
   agentInitializer.onModuleInit();
 
-  projectManagerService = new ProjectManagerAIService(llmAdapterService, agentRegistry);
-
-  return projectManagerService;
+  lazyProjectManagerService = new ProjectManagerAIService(
+    llmAdapterService,
+    agentRegistry,
+  );
+  return lazyProjectManagerService;
 }
 
-/**
- * Client for workers to call Project Manager AI Service
- * This allows workers to use backend services without code duplication
- */
 export async function callProjectManagerAI(idea: {
   title: string;
   description: string;
   industry?: string;
-}): Promise<Array<{
-  task_id: string;
-  task_name: string;
-  assigned_agent: string;
-}>> {
+  implementationIntent?: string;
+}): Promise<
+  Array<{
+    task_id: string;
+    task_name: string;
+    assigned_agent: string;
+    // Step 11: closed-enum coverage tags (always present, may be empty for
+    // legacy paths until the COVERAGE flag flips on).
+    coverage_tags: string[];
+  }>
+> {
   const service = await getProjectManagerService();
   return await service.decomposeIntoTasks(idea);
 }
-

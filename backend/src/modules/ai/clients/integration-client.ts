@@ -2,15 +2,12 @@
 import { config } from 'dotenv';
 import { resolve } from 'path';
 if (!process.env.DATABASE_URL) {
-  // Try to load from root .env file
   config({ path: resolve(__dirname, '../../../../.env') });
 }
 
 import { ConfigService } from '@nestjs/config';
 import { IntegrationAIService } from '../services/integration-ai.service';
 import { LLMAdapterService } from '../llm/services/llm-adapter.service';
-//import { OpenAIProvider } from '../llm/providers/openai.provider';
-//import { AnthropicProvider } from '../llm/providers/anthropic.provider';
 import { GeminiProvider } from '../llm/providers/gemini.provider';
 import { GroqProvider } from '../llm/providers/groq.provider';
 import { OpenRouterProvider } from '../llm/providers/openrouter.provider';
@@ -24,27 +21,25 @@ import { SynthesisOrchestrator } from '../services/orchestrators/synthesis.orche
 import { BenchmarkScoreService } from '../services/services/benchmark-score.service';
 import { ReportFormatter } from '../services/formatters/report.formatter';
 
-let integrationService: IntegrationAIService | null = null;
+// See expert-agent-client.ts for the rationale behind the injection seam.
+let injectedIntegrationService: IntegrationAIService | null = null;
+let lazyIntegrationService: IntegrationAIService | null = null;
 
-/**
- * Initialize Integration AI Service with all dependencies
- * This factory function is used by workers that don't have DI container
- */
+export function setIntegrationAIService(service: IntegrationAIService | null): void {
+  injectedIntegrationService = service;
+}
+
 async function getIntegrationService(): Promise<IntegrationAIService> {
-  if (integrationService) {
-    return integrationService;
-  }
+  if (injectedIntegrationService) return injectedIntegrationService;
+  if (lazyIntegrationService) return lazyIntegrationService;
 
   const configService = new ConfigService();
   const prismaService = new PrismaService();
   const redisService = new RedisService();
-  
-  // Initialize Redis service (onModuleInit equivalent for standalone usage)
+
   await redisService.onModuleInit();
 
   const tokenUsageService = new TokenUsageService(prismaService);
-  //const openaiProvider = new OpenAIProvider(configService);
-  //const anthropicProvider = new AnthropicProvider(configService);
   const geminiProvider = new GeminiProvider(configService);
   const groqProvider = new GroqProvider(configService);
   const openrouterProvider = new OpenRouterProvider(configService);
@@ -52,8 +47,6 @@ async function getIntegrationService(): Promise<IntegrationAIService> {
   const modelSelector = new ModelSelectorService();
 
   const llmAdapterService = new LLMAdapterService(
-    //openaiProvider,
-    //anthropicProvider,
     geminiProvider,
     groqProvider,
     openrouterProvider,
@@ -62,35 +55,29 @@ async function getIntegrationService(): Promise<IntegrationAIService> {
     modelSelector,
   );
 
-  // Initialize all dependencies for IntegrationAIService
   const dataRepository = new ResearchDataRepository(prismaService);
   const synthesisOrchestrator = new SynthesisOrchestrator(llmAdapterService);
-  const benchmarkScoreService = new BenchmarkScoreService(prismaService, llmAdapterService);
+  const benchmarkScoreService = new BenchmarkScoreService(
+    prismaService,
+    llmAdapterService,
+  );
   const reportFormatter = new ReportFormatter();
 
-  integrationService = new IntegrationAIService(
+  lazyIntegrationService = new IntegrationAIService(
     dataRepository,
     synthesisOrchestrator,
     benchmarkScoreService,
     reportFormatter,
   );
 
-  return integrationService;
+  return lazyIntegrationService;
 }
 
-/**
- * Client for workers to call Integration AI Service
- * This allows workers to use backend services without code duplication
- */
 export async function callIntegrationAI(researchProjectId: string): Promise<string> {
   const service = await getIntegrationService();
   return await service.synthesizeReport(researchProjectId);
 }
 
-/**
- * Client for workers to call Integration AI Service with partial updates
- * Used in refinement flow to combine updated tasks with cached tasks
- */
 export async function callIntegrationAIPartial(
   researchProjectId: string,
   updatedTasks: Array<{
@@ -111,6 +98,9 @@ export async function callIntegrationAIPartial(
   }>,
 ): Promise<string> {
   const service = await getIntegrationService();
-  return await service.synthesizeReportPartial(researchProjectId, updatedTasks, cachedTasks);
+  return await service.synthesizeReportPartial(
+    researchProjectId,
+    updatedTasks,
+    cachedTasks,
+  );
 }
-

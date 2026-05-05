@@ -2,15 +2,12 @@
 import { config } from 'dotenv';
 import { resolve } from 'path';
 if (!process.env.DATABASE_URL) {
-  // Try to load from root .env file
   config({ path: resolve(__dirname, '../../../../.env') });
 }
 
 import { ConfigService } from '@nestjs/config';
 import { ExpertAgentService } from '../services/expert-agent.service';
 import { LLMAdapterService } from '../llm/services/llm-adapter.service';
-//import { OpenAIProvider } from '../llm/providers/openai.provider';
-//import { AnthropicProvider } from '../llm/providers/anthropic.provider';
 import { GeminiProvider } from '../llm/providers/gemini.provider';
 import { GroqProvider } from '../llm/providers/groq.provider';
 import { OpenRouterProvider } from '../llm/providers/openrouter.provider';
@@ -22,27 +19,36 @@ import { RedisService } from '../../../common/redis/redis.service';
 import { AgentRegistry } from '../agents/agent.registry';
 import { AgentInitializerService } from '../agents/agent-initializer.service';
 
-let expertAgentService: ExpertAgentService | null = null;
+// -----------------------------------------------------------------------------
+// When `RESILIENCE_V1_SHARED_SERVICES` is ON the worker bootstrap constructs
+// a single ai-services-container and registers its ExpertAgentService here
+// via `setExpertAgentService(...)`. Subsequent calls to `callExpertAgent(...)`
+// route to the shared instance, guaranteeing one LLMAdapterService + one
+// circuit breaker per worker process across all three legacy clients.
+//
+// When the flag is OFF, the bootstrap never calls the setter and we fall
+// through to the legacy lazy factory below — preserving v0 behaviour byte-
+// for-byte during the staging burn-in.
+// -----------------------------------------------------------------------------
 
-/**
- * Initialize Expert Agent Service with all dependencies
- * This factory function is used by workers that don't have DI container
- */
+let injectedExpertAgentService: ExpertAgentService | null = null;
+let lazyExpertAgentService: ExpertAgentService | null = null;
+
+export function setExpertAgentService(service: ExpertAgentService | null): void {
+  injectedExpertAgentService = service;
+}
+
 async function getExpertAgentService(): Promise<ExpertAgentService> {
-  if (expertAgentService) {
-    return expertAgentService;
-  }
+  if (injectedExpertAgentService) return injectedExpertAgentService;
+  if (lazyExpertAgentService) return lazyExpertAgentService;
 
   const configService = new ConfigService();
   const prismaService = new PrismaService();
   const redisService = new RedisService();
-  
-  // Initialize Redis service (onModuleInit equivalent for standalone usage)
+
   await redisService.onModuleInit();
 
   const tokenUsageService = new TokenUsageService(prismaService);
-  //const openaiProvider = new OpenAIProvider(configService);
-  //const anthropicProvider = new AnthropicProvider(configService);
   const geminiProvider = new GeminiProvider(configService);
   const groqProvider = new GroqProvider(configService);
   const openrouterProvider = new OpenRouterProvider(configService);
@@ -50,8 +56,6 @@ async function getExpertAgentService(): Promise<ExpertAgentService> {
   const modelSelector = new ModelSelectorService();
 
   const llmAdapterService = new LLMAdapterService(
-    //openaiProvider,
-    //anthropicProvider,
     geminiProvider,
     groqProvider,
     openrouterProvider,
@@ -67,14 +71,16 @@ async function getExpertAgentService(): Promise<ExpertAgentService> {
   );
   agentInitializer.onModuleInit();
 
-  expertAgentService = new ExpertAgentService(agentRegistry, prismaService);
-
-  return expertAgentService;
+  lazyExpertAgentService = new ExpertAgentService(agentRegistry, prismaService);
+  return lazyExpertAgentService;
 }
 
 /**
- * Client for workers to call Expert Agent Service
- * This allows workers to use backend services without code duplication
+ * Worker entry point for executing an expert agent task.
+ *
+ * Routes to the shared ai-services-container instance when the worker has
+ * registered one via `setExpertAgentService`; otherwise lazily constructs
+ * the v0 per-client instance.
  */
 export async function callExpertAgent(task: {
   task_id: string;
@@ -94,4 +100,3 @@ export async function callExpertAgent(task: {
   const service = await getExpertAgentService();
   return await service.executeTask(task);
 }
-
