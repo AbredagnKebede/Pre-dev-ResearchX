@@ -73,6 +73,25 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * Alias of `delete` — kept because the rest of the codebase consistently
+   * uses `del` and matching the IORedis primitive avoids per-method translation.
+   */
+  async del(key: string): Promise<void> {
+    await this.client.del(key);
+  }
+
+  /**
+   * Returns remaining TTL in seconds (Redis semantics):
+   *   -2 = key does not exist
+   *   -1 = key exists but has no TTL
+   *   >=0 = remaining seconds
+   * Step 12 surfaces this on 429 responses as `retry_after_seconds`.
+   */
+  async ttl(key: string): Promise<number> {
+    return this.client.ttl(key);
+  }
+
+  /**
    * Check rate limit
    * Returns true if limit is exceeded, false otherwise
    */

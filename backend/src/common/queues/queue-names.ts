@@ -15,6 +15,7 @@ export const QUEUE_NAMES = {
   MONITORING_SCRAPE: 'monitoring-scrape',
   DIGESTS_WEEKLY: 'digests-weekly',
   PIPELINE_WATCHDOG: 'pipeline-watchdog',
+  DEAD_LETTER: 'dead-letter',
 } as const;
 
 export type QueueName = typeof QUEUE_NAMES[keyof typeof QUEUE_NAMES];
