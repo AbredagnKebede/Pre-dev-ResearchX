@@ -1,0 +1,4 @@
+# Prisma Migrate lock file.
+# Pins the database provider so a misconfigured DATABASE_URL cannot accidentally
+# apply Postgres migrations against MySQL/SQLite (or vice versa).
+provider = "postgresql"

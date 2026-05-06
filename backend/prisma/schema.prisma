@@ -165,6 +165,11 @@ model ResearchProject {
   createdAt            DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
   updatedAt            DateTime  @updatedAt @map("updated_at") @db.Timestamp(6)
   completedAt          DateTime? @map("completed_at") @db.Timestamp(6)
+  llmCallsCount        Int       @default(0) @map("llm_calls_count")
+  llmTokensUsed        BigInt    @default(0) @map("llm_tokens_used")
+  llmCallsLimit        Int?      @map("llm_calls_limit")
+  llmTokensLimit       BigInt?   @map("llm_tokens_limit")
+  budgetExceededAt     DateTime? @map("budget_exceeded_at") @db.Timestamp(6)
 
   // Relations
   owner             User               @relation("ProjectOwner", fields: [ownerId], references: [id], onDelete: Cascade)
@@ -182,10 +187,12 @@ model ResearchProject {
   monitoringAlerts  MonitoringAlert[]
   chatMessages      ChatMessage[]
   mrpChunks         MrpChunk[]
+  workflow          ResearchWorkflow?
 
   @@index([ownerId], name: "idx_research_owner")
   @@index([status], name: "idx_research_status")
   @@index([createdAt], name: "idx_research_created")
+  @@index([budgetExceededAt], name: "idx_research_projects_budget_exceeded")
   @@map("research_projects")
 }
 
@@ -204,6 +211,11 @@ model ResearchTask {
   markdownReport        String?   @map("markdown_report") @db.Text
   errorMessage          String?   @map("error_message") @db.Text
   createdAt             DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
+  // Stalled-job recovery: CAS locking + attempt tracking
+  version               Int       @default(0)
+  attemptsMade          Int       @default(0) @map("attempts_made")
+  currentJobId          String?   @map("current_job_id") @db.VarChar(255)
+  coverageTags          String[]  @default([]) @map("coverage_tags")
 
   // Relations
   researchProject   ResearchProject @relation(fields: [researchProjectId], references: [id], onDelete: Cascade)
@@ -212,6 +224,10 @@ model ResearchTask {
   @@index([researchProjectId], name: "idx_tasks_project")
   @@index([status], name: "idx_tasks_status")
   @@index([refinementVersionId], name: "idx_tasks_refinement_version")
+  // GIN index so `coverage_tags && ARRAY['market']::TEXT[]` containment queries
+  // (used by coverage-policy diagnostics + Step 12 retry endpoint) stay sub-ms
+  // even on large task sets. Created in `20260503000002_resilience_tier1`.
+  @@index([coverageTags], type: Gin, name: "idx_research_tasks_coverage_tags")
   @@map("research_tasks")
 }
 
@@ -271,6 +287,7 @@ model ReportVersion {
   notes                 String?  @db.Text
   markdownContent       String?  @map("markdown_content") @db.Text
   markdownChecksumSha256 String? @map("markdown_checksum_sha256") @db.VarChar(64)
+  synthesisInputChecksum String? @map("synthesis_input_checksum") @db.VarChar(64)
   mrpPdfAttachmentId    String?  @map("mrp_pdf_attachment_id") @db.Uuid
   pageCount             Int?
   fileSizeBytes         BigInt?  @map("file_size_bytes")
@@ -286,6 +303,7 @@ model ReportVersion {
 
   @@unique([researchProjectId, versionNumber])
   @@index([researchProjectId], name: "idx_report_versions_project")
+  @@index([researchProjectId, synthesisInputChecksum], name: "idx_report_versions_synthesis_checksum")
   @@map("report_versions")
 }
 
@@ -529,4 +547,45 @@ model LLMTokenUsage {
   @@index([provider], name: "idx_llm_token_usage_provider")
   @@index([createdAt], name: "idx_llm_token_usage_created")
   @@map("llm_token_usage")
+}
+
+// ============================================
+// Sprint 4 — Saga / Reconciler Architecture
+// ============================================
+
+/// Step 18 — research_workflow shadow row.
+///
+/// Each ResearchProject gets exactly one ResearchWorkflow row written at
+/// submission time. In Sprint 4 shadow mode the reconciler v1 path still
+/// drives state from `research_projects`; the workflow row is read-only,
+/// populated in parallel so Step 19's dry-run can compare decisions.
+///
+/// After Step 20 cutover, workers will key on `phase` here instead of
+/// `research_projects.status`. Step 21 decommissions the watchdog that
+/// reads project status directly.
+model ResearchWorkflow {
+  id                   String    @id @default(uuid()) @db.Uuid
+  /// 1-to-1 with ResearchProject; unique so duplicate inserts are safe-to-ignore.
+  researchProjectId    String    @unique @map("research_project_id") @db.Uuid
+  /// Mirrors research_projects.status at the time of last write.
+  phase                String    @db.VarChar(50)
+  /// Correlation ID propagated from the submission job (for cross-service tracing).
+  correlationId        String?   @map("correlation_id") @db.Uuid
+  /// Total number of research tasks in this workflow.
+  totalTasks           Int       @default(0) @map("total_tasks")
+  /// Number of tasks that have reached a terminal state (completed or failed).
+  terminalTasks        Int       @default(0) @map("terminal_tasks")
+  /// Freeform cause attached when the workflow fails (mirrors failed_sub_cause on project).
+  failedSubCause       String?   @map("failed_sub_cause") @db.VarChar(100)
+  /// Step 19 — v2 reconciler dry-run last-evaluation timestamp.
+  v2LastEvaluatedAt    DateTime? @map("v2_last_evaluated_at") @db.Timestamp(6)
+  createdAt            DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
+  updatedAt            DateTime  @updatedAt @map("updated_at") @db.Timestamp(6)
+
+  // Relations
+  researchProject ResearchProject @relation(fields: [researchProjectId], references: [id], onDelete: Cascade)
+
+  @@index([phase], name: "idx_research_workflow_phase")
+  @@index([createdAt], name: "idx_research_workflow_created")
+  @@map("research_workflows")
 }
