@@ -27,7 +27,10 @@
     "db:migrate": "npm run db:migrate --workspace=backend",
     "db:seed": "npm run db:seed --workspace=backend",
     "dev:setup": "npm install && docker-compose up -d && npm run db:migrate",
-    "test:embeddings": "npx ts-node --project scripts/tsconfig.json scripts/test-embeddings.ts"
+    "test:embeddings": "npx ts-node --project scripts/tsconfig.json scripts/test-embeddings.ts",
+    "prisma:generate": "prisma generate --schema=backend/prisma/schema.prisma",
+    "prisma:migrate:diff": "prisma migrate diff --from-url $DATABASE_URL --to-schema-datamodel ./backend/prisma/schema.prisma --exit-code",
+    "postinstall": "prisma generate --schema=backend/prisma/schema.prisma || echo 'prisma generate skipped (CLI unavailable; run npm run prisma:generate manually)'"
   },
   "devDependencies": {
     "@types/node": "^20.11.0",
