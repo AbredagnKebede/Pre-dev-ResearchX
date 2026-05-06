@@ -2,6 +2,14 @@ import { ExpertAgentService } from './expert-agent.service';
 import { AgentRegistry } from '../agents/agent.registry';
 import { PrismaService } from '../../../common/prisma/prisma.service';
 import { ExpertAgent, TaskContext, AgentResult } from '../agents/agent.interface';
+import {
+  LLMAllProvidersFailedError,
+  LLMOutputValidationError,
+  LLMRateLimitError,
+  LLMTimeoutError,
+  LLMPermanentError,
+  LLMProviderValidationError,
+} from '../llm/errors/llm.errors';
 
 describe('ExpertAgentService', () => {
   let service: ExpertAgentService;
@@ -205,80 +213,111 @@ describe('ExpertAgentService', () => {
       expect(result.error).toBeDefined();
     });
 
-    it.each([
-      ['rate limit exceeded', 'LLM_RATE_LIMIT'],
-      ['too many requests sent', 'LLM_RATE_LIMIT'],
-    ])('classifies "%s" as %s', async (errorMsg, expectedCode) => {
-      (mockAgent.execute as jest.Mock).mockRejectedValue(new Error(errorMsg));
+    // ── Classification: class-based, not string-matching ──────────────────
 
-      const result = await service.executeTask(baseTask);
-
-      expect(result.error!.code).toBe(expectedCode);
-    });
-
-    it.each([
-      ['request timed out', 'LLM_TIMEOUT'],
-      ['connection timeout after 30s', 'LLM_TIMEOUT'],
-    ])('classifies "%s" as %s', async (errorMsg, expectedCode) => {
-      (mockAgent.execute as jest.Mock).mockRejectedValue(new Error(errorMsg));
-
-      const result = await service.executeTask(baseTask);
-
-      expect(result.error!.code).toBe(expectedCode);
-    });
-
-    it('classifies "all llm providers failed" correctly', async () => {
+    it('classifies LLMRateLimitError as LLM_RATE_LIMIT', async () => {
       (mockAgent.execute as jest.Mock).mockRejectedValue(
-        new Error('all llm providers failed'),
+        new LLMRateLimitError('google'),
       );
-
       const result = await service.executeTask(baseTask);
+      expect(result.error!.code).toBe('LLM_RATE_LIMIT');
+    });
 
+    it('classifies LLMTimeoutError as LLM_TIMEOUT', async () => {
+      (mockAgent.execute as jest.Mock).mockRejectedValue(
+        new LLMTimeoutError('google', 30000),
+      );
+      const result = await service.executeTask(baseTask);
+      expect(result.error!.code).toBe('LLM_TIMEOUT');
+    });
+
+    it('classifies LLMAllProvidersFailedError as LLM_ALL_PROVIDERS_FAILED', async () => {
+      (mockAgent.execute as jest.Mock).mockRejectedValue(
+        new LLMAllProvidersFailedError([{ provider: 'google', error: new Error('timeout') }]),
+      );
+      const result = await service.executeTask(baseTask);
       expect(result.error!.code).toBe('LLM_ALL_PROVIDERS_FAILED');
     });
 
-    it('classifies validation errors correctly', async () => {
+    it('classifies LLMOutputValidationError as LLM_OUTPUT_VALIDATION_FAILED', async () => {
       (mockAgent.execute as jest.Mock).mockRejectedValue(
-        new Error('validation failed: missing required field'),
+        new LLMOutputValidationError('JSON parse failed after 3 attempts', 3),
       );
-
       const result = await service.executeTask(baseTask);
-
-      expect(result.error!.code).toBe('LLM_RESPONSE_VALIDATION_FAILED');
+      expect(result.error!.code).toBe('LLM_OUTPUT_VALIDATION_FAILED');
     });
 
-    it('defaults unknown errors to AGENT_EXECUTION_FAILED', async () => {
+    it('classifies LLMPermanentError as LLM_PERMANENT_ERROR', async () => {
+      (mockAgent.execute as jest.Mock).mockRejectedValue(
+        new LLMPermanentError('Invalid API key', 'google'),
+      );
+      const result = await service.executeTask(baseTask);
+      expect(result.error!.code).toBe('LLM_PERMANENT_ERROR');
+    });
+
+    it('defaults unknown plain Error to AGENT_EXECUTION_FAILED', async () => {
       (mockAgent.execute as jest.Mock).mockRejectedValue(
         new Error('something completely unexpected'),
       );
-
       const result = await service.executeTask(baseTask);
-
       expect(result.error!.code).toBe('AGENT_EXECUTION_FAILED');
     });
 
-    it.each([
-      'rate limit exceeded',
-      'too many requests',
-      'timed out',
-      'timeout',
-    ])('marks "%s" as retryable: true', async (errorMsg) => {
-      (mockAgent.execute as jest.Mock).mockRejectedValue(new Error(errorMsg));
+    // ── Retryability: driven by instanceof, not string matching ───────────
 
+    it('marks LLMRateLimitError as retryable: true', async () => {
+      (mockAgent.execute as jest.Mock).mockRejectedValue(
+        new LLMRateLimitError('google'),
+      );
       const result = await service.executeTask(baseTask);
-
       expect(result.error!.retryable).toBe(true);
     });
 
-    it.each([
-      'validation failed',
-      'all llm providers failed',
-      'null reference error',
-    ])('marks "%s" as retryable: false', async (errorMsg) => {
-      (mockAgent.execute as jest.Mock).mockRejectedValue(new Error(errorMsg));
-
+    it('marks LLMTimeoutError as retryable: true', async () => {
+      (mockAgent.execute as jest.Mock).mockRejectedValue(
+        new LLMTimeoutError('google', 30000),
+      );
       const result = await service.executeTask(baseTask);
+      expect(result.error!.retryable).toBe(true);
+    });
 
+    it('marks LLMAllProvidersFailedError as retryable: true (transient — provider may recover)', async () => {
+      (mockAgent.execute as jest.Mock).mockRejectedValue(
+        new LLMAllProvidersFailedError([{ provider: 'google', error: new Error('503') }]),
+      );
+      const result = await service.executeTask(baseTask);
+      expect(result.error!.retryable).toBe(true);
+    });
+
+    it('marks LLMOutputValidationError as retryable: true (model can self-correct on retry)', async () => {
+      (mockAgent.execute as jest.Mock).mockRejectedValue(
+        new LLMOutputValidationError('JSON parse/validation failed after 3 attempts', 3),
+      );
+      const result = await service.executeTask(baseTask);
+      expect(result.error!.retryable).toBe(true);
+    });
+
+    it('marks LLMPermanentError as retryable: false', async () => {
+      (mockAgent.execute as jest.Mock).mockRejectedValue(
+        new LLMPermanentError('Invalid API key', 'google'),
+      );
+      const result = await service.executeTask(baseTask);
+      expect(result.error!.retryable).toBe(false);
+    });
+
+    it('marks LLMProviderValidationError (HTTP 400) as retryable: false', async () => {
+      (mockAgent.execute as jest.Mock).mockRejectedValue(
+        new LLMProviderValidationError('google', 'bad request', 400),
+      );
+      const result = await service.executeTask(baseTask);
+      expect(result.error!.retryable).toBe(false);
+    });
+
+    it('marks unknown plain Error as retryable: false (safe default)', async () => {
+      (mockAgent.execute as jest.Mock).mockRejectedValue(
+        new Error('null reference error'),
+      );
+      const result = await service.executeTask(baseTask);
       expect(result.error!.retryable).toBe(false);
     });
   });

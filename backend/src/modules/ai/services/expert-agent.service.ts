@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../../common/prisma/prisma.service';
 import { AgentRegistry } from '../agents/agent.registry';
 import { TaskContext, AgentResult } from '../agents/agent.interface';
+import { LLMBaseError, isRetryableError as isLLMErrorRetryable } from '../llm/errors/llm.errors';
 
 /**
  * Expert Agent Service — pure execution layer.
@@ -123,41 +124,34 @@ export class ExpertAgentService {
         success: false,
         ...this.getFallbackResponse(task.task_name),
         error: {
-          code: this.classifyErrorCode(errorMessage),
+          code: this.classifyErrorCode(error),
           message: errorMessage,
-          retryable: this.isRetryableError(errorMessage),
+          // instanceof check on the structured hierarchy — no string matching
+          retryable: error instanceof Error ? isLLMErrorRetryable(error) : false,
         },
       };
     }
   }
 
-  private isRetryableError(message: string): boolean {
-    const m = message.toLowerCase();
-    return (
-      m.includes('timed out') ||
-      m.includes('timeout') ||
-      m.includes('rate limit') ||
-      m.includes('too many requests') ||
-      m.includes('temporarily') ||
-      m.includes('unavailable') ||
-      m.includes('network')
-    );
-  }
-
-  private classifyErrorCode(message: string): string {
-    const m = message.toLowerCase();
-    if (m.includes('rate limit') || m.includes('too many requests')) {
-      return 'LLM_RATE_LIMIT';
-    }
-    if (m.includes('timed out') || m.includes('timeout')) {
-      return 'LLM_TIMEOUT';
-    }
-    if (m.includes('all llm providers failed')) {
-      return 'LLM_ALL_PROVIDERS_FAILED';
-    }
-    if (m.includes('validation failed')) {
-      return 'LLM_RESPONSE_VALIDATION_FAILED';
-    }
+  /**
+   * Classify an error into a stable code for observability and DLQ routing.
+   * Uses instanceof — adding a new LLMBaseError subclass automatically gets a code.
+   */
+  private classifyErrorCode(error: unknown): string {
+    if (!(error instanceof Error)) return 'AGENT_EXECUTION_FAILED';
+    // Import is local so we can use the class names directly
+    const name = error.constructor?.name ?? '';
+    if (name === 'LLMRateLimitError') return 'LLM_RATE_LIMIT';
+    if (name === 'LLMTimeoutError') return 'LLM_TIMEOUT';
+    if (name === 'LLMAllProvidersFailedError') return 'LLM_ALL_PROVIDERS_FAILED';
+    if (name === 'LLMSchemaValidationError') return 'LLM_SCHEMA_VALIDATION_FAILED';
+    if (name === 'LLMOutputValidationError') return 'LLM_OUTPUT_VALIDATION_FAILED';
+    if (name === 'LLMProviderValidationError' || name === 'LLMValidationError') return 'LLM_PROVIDER_VALIDATION_FAILED';
+    // Step 10 — surface budget exceedance as its own code so reconcilers /
+    // dashboards can filter it from generic permanent errors.
+    if (name === 'LLMBudgetExceededError') return 'LLM_BUDGET_EXCEEDED';
+    if (name === 'LLMPermanentError') return 'LLM_PERMANENT_ERROR';
+    if (error instanceof LLMBaseError) return 'LLM_ERROR';
     return 'AGENT_EXECUTION_FAILED';
   }
 
