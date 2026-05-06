@@ -7,20 +7,29 @@ import { PrismaClient, Prisma } from '@prisma/client';
 const PROJECT_TRANSITIONS: Record<string, string[]> = {
   submitted: ['queued', 'processing', 'failed'],
   queued: ['processing', 'failed'],
-  processing: ['completed', 'failed'],
+  // processing → synthesizing: synthesis enqueued after all tasks complete
+  // processing → completed: legacy path kept for PDF worker backward compat
+  processing: ['synthesizing', 'completed', 'failed'],
+  // synthesizing → rendering: synthesis processor completed markdown
+  synthesizing: ['rendering', 'failed'],
+  // rendering → completed: PDF worker finished uploading to S3
+  rendering: ['completed', 'failed'],
   completed: ['refining'],
-  refining: ['completed', 'failed'],
+  refining: ['synthesizing', 'completed', 'failed'],
   failed: ['processing', 'queued'],
 };
 
 const TASK_TRANSITIONS: Record<string, string[]> = {
-  pending: ['processing'],
+  pending: ['processing', 'failed'],   // failed added for max-attempts cap path
   processing: ['completed', 'failed', 'pending'],
-  failed: ['pending'],
+  failed: ['pending', 'failed'],       // failed→failed allowed for idempotent cap writes
 };
 
 const REPORT_VERSION_TRANSITIONS: Record<string, string[]> = {
-  generating: ['ready', 'failed'],
+  // generating: synthesis is writing markdown content
+  generating: ['pdf_pending', 'ready', 'failed'],
+  // pdf_pending: markdown done, PDF job enqueued, waiting for pdf-worker
+  pdf_pending: ['ready', 'failed'],
   failed: ['generating'],
 };
 
@@ -151,6 +160,105 @@ export async function transitionTask(
   });
 
   return { transitioned: result.count > 0 };
+}
+
+// ---------------------------------------------------------------------------
+// Stalled-job CAS claim/reclaim — Fix 7.1
+// ---------------------------------------------------------------------------
+
+/** How long a task must be stuck in 'processing' before it is considered stale */
+const STALE_TASK_LOCK_MS = parseInt(
+  process.env.STALE_TASK_LOCK_MS || String(15 * 60 * 1000), // 15 min default
+  10,
+);
+
+/** Hard cap on total task execution attempts across all BullMQ deliveries */
+export const MAX_TASK_ATTEMPTS = parseInt(
+  process.env.MAX_TASK_ATTEMPTS || '5',
+  10,
+);
+
+// Discriminated union: when `claimed === true`, `attemptsMade` is guaranteed
+// to be set (see `claimOrReclaimTask` happy path). Callers can therefore use
+// `claim.attemptsMade` directly after the `claimed` narrowing without an
+// optional-chaining dance, and tsc enforces the contract at compile time.
+export type ClaimResult =
+  | { claimed: true; attemptsMade: number }
+  | {
+      claimed: false;
+      reason: 'max_attempts_exceeded' | 'lost_cas' | 'already_completed' | 'not_found';
+      attemptsMade?: number;
+    };
+
+/**
+ * Atomically claim a task for processing using compare-and-swap on `version`.
+ *
+ * Handles two scenarios safely:
+ *   1. Normal first-delivery: task is `pending` → transition to `processing`.
+ *   2. Stalled re-delivery: task is `processing` with a stale `startedAt` or
+ *      a different `currentJobId` → reclaim by incrementing `version`.
+ *
+ * Two concurrent re-deliveries racing: only one wins because both carry the
+ * same `observedVersion`; the second UPDATE touches 0 rows.
+ *
+ * Returns `claimed: false` with a reason when:
+ *   - task not found or already completed/failed
+ *   - another worker won the CAS race (`lost_cas`)
+ *   - the hard attempt cap is already reached (`max_attempts_exceeded`)
+ */
+export async function claimOrReclaimTask(
+  prisma: PrismaClient,
+  taskId: string,
+  jobId: string,
+): Promise<ClaimResult> {
+  const task = await prisma.researchTask.findUnique({
+    where: { id: taskId },
+    select: { status: true, version: true, startedAt: true, currentJobId: true, attemptsMade: true },
+  });
+
+  if (!task) return { claimed: false, reason: 'not_found' };
+  if (task.status === 'completed') return { claimed: false, reason: 'already_completed' };
+
+  // Enforce hard cap — prevents poison-task infinite loops
+  if (task.attemptsMade >= MAX_TASK_ATTEMPTS) {
+    return { claimed: false, reason: 'max_attempts_exceeded', attemptsMade: task.attemptsMade };
+  }
+
+  const staleThreshold = new Date(Date.now() - STALE_TASK_LOCK_MS);
+  const isReclaimable =
+    task.status === 'processing' &&
+    (task.currentJobId !== jobId) &&
+    (task.startedAt == null || task.startedAt < staleThreshold);
+
+  const isPending = task.status === 'pending' || task.status === 'failed';
+
+  if (!isPending && !isReclaimable) {
+    // Task is processing but NOT stale yet — another worker still holds the lock
+    return { claimed: false, reason: 'lost_cas' };
+  }
+
+  // CAS update: WHERE version = observedVersion ensures only one winner
+  const updated = await prisma.researchTask.updateMany({
+    where: {
+      id: taskId,
+      version: task.version, // optimistic lock
+    },
+    data: {
+      status: 'processing',
+      startedAt: new Date(),
+      currentJobId: jobId,
+      version: { increment: 1 },
+      attemptsMade: { increment: 1 },
+      errorMessage: null,
+    },
+  });
+
+  if (updated.count === 0) {
+    // Another concurrent re-delivery won the race
+    return { claimed: false, reason: 'lost_cas' };
+  }
+
+  return { claimed: true, attemptsMade: task.attemptsMade + 1 };
 }
 
 // ---------------------------------------------------------------------------

@@ -27,7 +27,10 @@ function createMockPrisma(updateManyResult = { count: 1 }) {
 
 describe('Transition map completeness', () => {
   test('project transitions cover all canonical statuses', () => {
-    const expected = ['submitted', 'queued', 'processing', 'completed', 'refining', 'failed'];
+    const expected = [
+      'submitted', 'queued', 'processing', 'synthesizing', 'rendering',
+      'completed', 'refining', 'failed',
+    ];
     expect(Object.keys(TRANSITIONS.project).sort()).toEqual(expected.sort());
   });
 
@@ -39,7 +42,7 @@ describe('Transition map completeness', () => {
 
   test('reportVersion transitions cover all non-terminal statuses', () => {
     // 'ready' is terminal — no outgoing transitions
-    const expected = ['generating', 'failed'];
+    const expected = ['generating', 'pdf_pending', 'failed'];
     expect(Object.keys(TRANSITIONS.reportVersion).sort()).toEqual(expected.sort());
   });
 });
@@ -51,9 +54,15 @@ describe('isLegalProjectTransition', () => {
     ['submitted', 'failed'],
     ['queued', 'processing'],
     ['queued', 'failed'],
+    ['processing', 'synthesizing'],
     ['processing', 'completed'],
     ['processing', 'failed'],
+    ['synthesizing', 'rendering'],
+    ['synthesizing', 'failed'],
+    ['rendering', 'completed'],
+    ['rendering', 'failed'],
     ['completed', 'refining'],
+    ['refining', 'synthesizing'],
     ['refining', 'completed'],
     ['refining', 'failed'],
     ['failed', 'processing'],
@@ -71,6 +80,8 @@ describe('isLegalProjectTransition', () => {
     ['completed', 'failed'],
     ['submitted', 'completed'],
     ['submitted', 'refining'],
+    ['rendering', 'synthesizing'],  // can't go backwards
+    ['synthesizing', 'processing'], // can't go backwards
   ];
 
   test.each(illegal)('%s → %s is illegal', (from, to) => {
@@ -113,8 +124,20 @@ describe('isLegalReportVersionTransition', () => {
     expect(isLegalReportVersionTransition('generating', 'ready')).toBe(true);
   });
 
+  test('generating → pdf_pending is legal (synthesis done, PDF queued)', () => {
+    expect(isLegalReportVersionTransition('generating', 'pdf_pending')).toBe(true);
+  });
+
   test('generating → failed is legal', () => {
     expect(isLegalReportVersionTransition('generating', 'failed')).toBe(true);
+  });
+
+  test('pdf_pending → ready is legal (PDF generated)', () => {
+    expect(isLegalReportVersionTransition('pdf_pending', 'ready')).toBe(true);
+  });
+
+  test('pdf_pending → failed is legal (PDF worker crashed)', () => {
+    expect(isLegalReportVersionTransition('pdf_pending', 'failed')).toBe(true);
   });
 
   test('ready → failed is illegal', () => {
