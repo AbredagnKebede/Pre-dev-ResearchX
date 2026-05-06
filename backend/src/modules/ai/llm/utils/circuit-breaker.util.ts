@@ -1,6 +1,8 @@
 import { Logger } from '@nestjs/common';
-
-type CircuitState = 'closed' | 'open' | 'half_open';
+import {
+  CircuitState,
+  ICircuitBreaker,
+} from './circuit-breaker.interface';
 
 interface ProviderCircuit {
   state: CircuitState;
@@ -18,20 +20,21 @@ const DEFAULT_FAILURE_THRESHOLD = 3;
 const DEFAULT_RECOVERY_TIMEOUT_MS = 60_000;
 
 /**
- * Per-provider circuit breaker for LLM failover.
+ * Per-process circuit breaker — used by the backend DI container and as the
+ * default fallback when `RESILIENCE_V1_SHARED_SERVICES` is OFF.
  *
- * States:
- *   closed    → normal operation, requests pass through
- *   open      → provider unhealthy, skip all requests during cooldown
- *   half_open → cooldown expired, allow ONE probe request to test recovery
+ * State semantics are identical to RedisBackedCircuitBreaker, but the state
+ * lives in this Node process only. With multiple processes (workers, API
+ * pods) breaker drift is unavoidable; that is the C3/C4 Component Review
+ * finding which `RedisBackedCircuitBreaker` closes.
  *
  * Transition rules:
  *   closed    → open       when consecutiveFailures >= threshold
  *   open      → half_open  when cooldown period expires
  *   half_open → closed     on probe success
- *   half_open → open       on probe failure (reset cooldown)
+ *   half_open → open       on probe failure (cooldown reset)
  */
-export class ProviderCircuitBreaker {
+export class ProviderCircuitBreaker implements ICircuitBreaker {
   private readonly logger = new Logger(ProviderCircuitBreaker.name);
   private readonly circuits = new Map<string, ProviderCircuit>();
   private readonly failureThreshold: number;
@@ -43,10 +46,11 @@ export class ProviderCircuitBreaker {
   }
 
   /**
-   * Check if a provider is available for requests.
-   * Returns false only when the circuit is open and cooldown hasn't expired.
+   * Returns true unless the circuit is open and cooldown has not elapsed.
+   * Side effect: transitions open → half_open in-place once cooldown expires
+   * so the next caller becomes the probe.
    */
-  isAvailable(provider: string): boolean {
+  async isAvailable(provider: string): Promise<boolean> {
     const circuit = this.circuits.get(provider);
     if (!circuit || circuit.state === 'closed') return true;
 
@@ -63,11 +67,14 @@ export class ProviderCircuitBreaker {
       return false;
     }
 
-    // half_open: allow the probe request through
+    // half_open: in-process there is no cross-caller lock, so all concurrent
+    // callers are allowed through; the first failure flips back to open. This
+    // is acceptable for the in-process variant because contention here is
+    // single-digit; cross-process probe coordination is the Redis variant's job.
     return true;
   }
 
-  recordSuccess(provider: string): void {
+  async recordSuccess(provider: string): Promise<void> {
     const circuit = this.circuits.get(provider);
     if (!circuit) return;
 
@@ -81,7 +88,7 @@ export class ProviderCircuitBreaker {
     }
   }
 
-  recordFailure(provider: string): void {
+  async recordFailure(provider: string): Promise<void> {
     let circuit = this.circuits.get(provider);
     if (!circuit) {
       circuit = {
@@ -97,7 +104,6 @@ export class ProviderCircuitBreaker {
     circuit.lastFailureTime = Date.now();
 
     if (circuit.state === 'half_open') {
-      // Probe failed — reopen with full cooldown
       circuit.state = 'open';
       circuit.lastStateChange = Date.now();
       this.logger.warn(
@@ -115,7 +121,7 @@ export class ProviderCircuitBreaker {
     }
   }
 
-  getState(provider: string): CircuitState {
+  async getState(provider: string): Promise<CircuitState> {
     return this.circuits.get(provider)?.state ?? 'closed';
   }
 
@@ -130,3 +136,5 @@ export class ProviderCircuitBreaker {
     return stats;
   }
 }
+
+export type { CircuitState, ICircuitBreaker };
