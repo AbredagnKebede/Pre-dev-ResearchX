@@ -13,7 +13,6 @@ export function DashboardPage() {
     data,
     isLoading,
     error,
-    refetch,
   } = useQuery<ResearchListResponse>({
     queryKey: ['research-projects'],
     queryFn: async () => {

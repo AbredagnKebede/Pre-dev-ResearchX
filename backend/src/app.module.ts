@@ -15,6 +15,7 @@ import { ChatModule } from './modules/chat/chat.module';
 import { MonitoringModule } from './modules/monitoring/monitoring.module';
 import { SchedulersModule } from './common/schedulers/schedulers.module';
 import { BillingModule } from './modules/billing/billing.module';
+import { AdminModule } from './modules/admin/admin.module';
 
 @Module({
   imports: [
@@ -41,6 +42,7 @@ import { BillingModule } from './modules/billing/billing.module';
     MonitoringModule,
     SchedulersModule,
     BillingModule,
+    AdminModule,
   ],
   controllers: [AppController],
   providers: [],
