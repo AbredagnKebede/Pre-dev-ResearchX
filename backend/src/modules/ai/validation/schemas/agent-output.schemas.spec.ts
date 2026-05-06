@@ -70,16 +70,40 @@ describe('EngineeringOutputSchema', () => {
     expect(result).toHaveProperty('custom_field', 'extra');
   });
 
-  it('applies default empty arrays for tech_stack sub-fields', () => {
+  it('applies default empty arrays for tech_stack sub-fields when at least one is populated', () => {
+    // Stage 9b refine: at least one stack category must be populated. The
+    // defaults still apply to the categories the LLM omitted.
     const sparse = {
-      tech_stack: {},
+      tech_stack: { frontend: ['React'] },
       development_timeline: {},
     };
     const result = EngineeringOutputSchema.parse(sparse);
-    expect(result.tech_stack.frontend).toEqual([]);
+    expect(result.tech_stack.frontend).toEqual(['React']);
     expect(result.tech_stack.backend).toEqual([]);
     expect(result.tech_stack.database).toEqual([]);
     expect(result.tech_stack.infrastructure).toEqual([]);
+  });
+
+  it('rejects empty tech_stack via Stage 9b refine', () => {
+    // v0 silently accepted this; Stage 9b catches it because the resulting
+    // markdown report would have an empty "Recommended Tech Stack" section.
+    expect(() =>
+      EngineeringOutputSchema.parse({
+        tech_stack: {},
+        development_timeline: {},
+      }),
+    ).toThrow(/at least one of frontend\/backend\/database\/infrastructure/);
+  });
+
+  it('coerces team_requirements numeric fields from strings', () => {
+    // Stage 9a coercion: LLMs often return "3" instead of 3.
+    const result = EngineeringOutputSchema.parse({
+      tech_stack: { frontend: ['React'] },
+      development_timeline: {},
+      team_requirements: { developers: '3', designers: '1' },
+    });
+    expect(result.team_requirements?.developers).toBe(3);
+    expect(result.team_requirements?.designers).toBe(1);
   });
 });
 
@@ -90,7 +114,7 @@ describe('EngineeringOutputSchema', () => {
 describe('FinanceOutputSchema', () => {
   const minValid = {
     startup_costs: '$50,000',
-    revenue_projections: {},
+    revenue_projections: { year_1: '$100k' },
   };
 
   it('accepts minimal valid input with string startup_costs', () => {
@@ -123,7 +147,7 @@ describe('FinanceOutputSchema', () => {
 
   it('rejects missing startup_costs', () => {
     expect(() =>
-      FinanceOutputSchema.parse({ revenue_projections: {} }),
+      FinanceOutputSchema.parse({ revenue_projections: { year_1: '$1' } }),
     ).toThrow();
   });
 
@@ -131,6 +155,23 @@ describe('FinanceOutputSchema', () => {
     expect(() =>
       FinanceOutputSchema.parse({ startup_costs: '$0' }),
     ).toThrow();
+  });
+
+  it('rejects empty revenue_projections via Stage 9b refine', () => {
+    // v0 produced reports with empty "Revenue Projections" sections; Stage 9b
+    // rejects so the BullMQ retry loop can sample a valid output.
+    expect(() =>
+      FinanceOutputSchema.parse({ startup_costs: '$0', revenue_projections: {} }),
+    ).toThrow(/at least one of year_1\/year_2\/year_3/);
+  });
+
+  it('coerces break_even_months from string to number when possible', () => {
+    const result = FinanceOutputSchema.parse({
+      startup_costs: { break_even_months: '12' },
+      revenue_projections: { year_1: '$1' },
+    });
+    const sc = result.startup_costs as { break_even_months: number | string };
+    expect(sc.break_even_months).toBe(12);
   });
 
   it('passes through extra fields', () => {
@@ -186,8 +227,17 @@ describe('MarketingOutputSchema', () => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe('MarketIntelligenceOutputSchema', () => {
-  it('accepts empty object and defaults competitors to []', () => {
-    const result = MarketIntelligenceOutputSchema.parse({});
+  it('rejects empty object via Stage 9b refine (no competitors AND no market_size)', () => {
+    // Stage 9b: a market intelligence report with neither competitors nor a
+    // market_size figure is unusable downstream — refine catches it so the
+    // task is retried instead of silently passed.
+    expect(() => MarketIntelligenceOutputSchema.parse({})).toThrow(
+      /either competitors or market_size/,
+    );
+  });
+
+  it('accepts when only market_size is set (refine satisfied)', () => {
+    const result = MarketIntelligenceOutputSchema.parse({ market_size: '$1B' });
     expect(result.competitors).toEqual([]);
   });
 
@@ -217,7 +267,9 @@ describe('MarketIntelligenceOutputSchema', () => {
   });
 
   it('passes through extra fields', () => {
-    const result = MarketIntelligenceOutputSchema.parse({ bonus: 'data' });
+    // Provide market_size to satisfy the Stage 9b refine, then assert
+    // .passthrough() preserves the unrelated `bonus` field.
+    const result = MarketIntelligenceOutputSchema.parse({ market_size: '$1B', bonus: 'data' });
     expect(result).toHaveProperty('bonus', 'data');
   });
 });
@@ -524,6 +576,37 @@ describe('TaskDecompositionSchema', () => {
         ],
       }),
     ).toThrow();
+  });
+
+  it('accepts coverage_tags from the closed enum (Step 11)', () => {
+    const result = TaskDecompositionSchema.parse({
+      tasks: [
+        { ...makeTask('Market scan', 'market_intelligence_agent'), coverage_tags: ['market', 'osint'] },
+        { ...makeTask('Cost model', 'finance_agent'), coverage_tags: ['financial'] },
+      ],
+    });
+    expect(result.tasks[0]?.coverage_tags).toEqual(['market', 'osint']);
+  });
+
+  it('rejects coverage_tags outside the closed enum', () => {
+    expect(() =>
+      TaskDecompositionSchema.parse({
+        tasks: [
+          { ...makeTask('Market scan', 'market_intelligence_agent'), coverage_tags: ['marketing'] },
+          makeTask('Cost model', 'finance_agent'),
+        ],
+      }),
+    ).toThrow();
+  });
+
+  it('coerces estimated_time_minutes from string', () => {
+    const result = TaskDecompositionSchema.parse({
+      tasks: [
+        { ...makeTask('A', 'engineering_agent'), metadata: { estimated_time_minutes: '45' } },
+        makeTask('B', 'backup_agent'),
+      ],
+    });
+    expect(result.tasks[0]?.metadata?.estimated_time_minutes).toBe(45);
   });
 });
 

@@ -1,11 +1,63 @@
 import { z } from 'zod';
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Shared primitives reused across agent schemas
+// Step 9 — Strict Zod Migration (Stages 9a + 9b)
+//
+// Stage 9a (this file): coercion + tightened primitives.
+//   - LLMs commonly return numbers as strings ("3.5") or strings as numbers.
+//     `coercedNumber` normalises both shapes without throwing so the schema
+//     validates real-world output without the agent wrapper having to massage
+//     types first.
+//   - `nonEmptyString` rejects empty/whitespace strings — catches the silent
+//     "I don't know" outputs that v0 accepted as valid because Zod saw a
+//     `string`.
+//   - `.passthrough()` is intentionally retained for agent outputs because the
+//     v1 contract (06_guardrails_validation.md §3) is "strict required fields,
+//     forgive extras." Flipping to `.strict()` here would reject every agent
+//     that adds a useful but unschematised field (e.g. `provenance`).
+//
+// Stage 9b (this file): semantic refines via `.superRefine` carrying agent
+// invariants that previously lived in per-agent `validateResponse` methods.
+// They are evaluated at parse time so the base agent runs schema and rule
+// validation in one pass.
 // ─────────────────────────────────────────────────────────────────────────────
 
-const nonEmptyString = z.string().min(1);
+const TRIM_NUMERIC_DECORATIONS = /[$,\s%]/g;
+
+/**
+ * Accept either a number or a string that decorates a number ("$1,200", "45%",
+ * "3.5"). Returns the number if coercible, otherwise the original string so
+ * downstream `z.union` clauses can decide between numeric / string semantics.
+ *
+ * Intentionally non-throwing: Stage 9a's job is to NORMALISE not to REJECT —
+ * the throw happens in Stage 9c via `LLMSchemaValidationError`.
+ */
+function coerceNumeric(value: unknown): unknown {
+  if (typeof value === 'number') return value;
+  if (typeof value === 'string') {
+    const trimmed = value.replace(TRIM_NUMERIC_DECORATIONS, '');
+    if (trimmed === '') return value;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : value;
+  }
+  return value;
+}
+
+/**
+ * Numeric-or-string accepting field with coercion. Covers fields like
+ * `break_even_months` where the LLM may return `12` or `"12 months"` or
+ * `"$50,000"` and we want the canonical type when possible.
+ */
+const coercedNumberOrString = z.preprocess(
+  coerceNumeric,
+  z.union([z.number(), z.string()]),
+);
+
+const coercedNumber = z.preprocess(coerceNumeric, z.number());
+
+const nonEmptyString = z.string().trim().min(1);
 const stringArray = z.array(z.string());
+
 const riskEntry = z.object({
   risk: nonEmptyString,
   severity: z.string().optional(),
@@ -16,194 +68,273 @@ const riskEntry = z.object({
 // Engineering Agent
 // ─────────────────────────────────────────────────────────────────────────────
 
-export const EngineeringOutputSchema = z.object({
-  tech_stack: z.object({
-    frontend: stringArray.default([]),
-    backend: stringArray.default([]),
-    database: stringArray.default([]),
-    infrastructure: stringArray.default([]),
-    devops: stringArray.optional(),
-    third_party_services: stringArray.optional(),
-  }),
-  development_timeline: z.object({
-    mvp: z.string().optional(),
-    full_product: z.string().optional(),
-    phases: z.array(z.object({
-      phase: z.string().optional(),
-      duration: z.string().optional(),
-      deliverables: stringArray.default([]),
-    })).optional(),
-  }),
-  team_requirements: z.object({
-    developers: z.union([z.number(), z.string()]).optional(),
-    designers: z.union([z.number(), z.string()]).optional(),
-    devops: z.union([z.number(), z.string()]).optional(),
-    qa: z.union([z.number(), z.string()]).optional(),
-    skills_required: stringArray.optional(),
-  }).optional(),
-  technical_risks: z.array(riskEntry).optional(),
-  architecture_recommendations: z.object({
-    pattern: z.string().optional(),
-    scalability_approach: z.string().optional(),
-    security_considerations: stringArray.optional(),
-    performance_optimizations: stringArray.optional(),
-  }).optional(),
-}).passthrough();
+export const EngineeringOutputSchema = z
+  .object({
+    tech_stack: z.object({
+      frontend: stringArray.default([]),
+      backend: stringArray.default([]),
+      database: stringArray.default([]),
+      infrastructure: stringArray.default([]),
+      devops: stringArray.optional(),
+      third_party_services: stringArray.optional(),
+    }),
+    development_timeline: z.object({
+      mvp: z.string().optional(),
+      full_product: z.string().optional(),
+      phases: z.array(z.object({
+        phase: z.string().optional(),
+        duration: z.string().optional(),
+        deliverables: stringArray.default([]),
+      })).optional(),
+    }),
+    team_requirements: z.object({
+      developers: coercedNumberOrString.optional(),
+      designers: coercedNumberOrString.optional(),
+      devops: coercedNumberOrString.optional(),
+      qa: coercedNumberOrString.optional(),
+      skills_required: stringArray.optional(),
+    }).optional(),
+    technical_risks: z.array(riskEntry).optional(),
+    architecture_recommendations: z.object({
+      pattern: z.string().optional(),
+      scalability_approach: z.string().optional(),
+      security_considerations: stringArray.optional(),
+      performance_optimizations: stringArray.optional(),
+    }).optional(),
+  })
+  .passthrough()
+  .superRefine((value, ctx) => {
+    // Stage 9b invariant: at least one of the four core stack categories
+    // must be populated. v0's loose schema let agents return `tech_stack: {}`
+    // which produced empty markdown sections in the report.
+    const ts = value.tech_stack;
+    const stackPopulated =
+      ts.frontend.length + ts.backend.length + ts.database.length + ts.infrastructure.length > 0;
+    if (!stackPopulated) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['tech_stack'],
+        message: 'tech_stack must populate at least one of frontend/backend/database/infrastructure',
+      });
+    }
+  });
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Finance Agent
 // ─────────────────────────────────────────────────────────────────────────────
 
-export const FinanceOutputSchema = z.object({
-  startup_costs: z.union([
-    z.string(),
-    z.object({
-      total: z.string().optional(),
-      breakdown: z.record(z.string(), z.unknown()).optional(),
-      break_even_months: z.union([z.number(), z.string()]).optional(),
+export const FinanceOutputSchema = z
+  .object({
+    startup_costs: z.union([
+      nonEmptyString,
+      z.object({
+        total: z.string().optional(),
+        initial_investment: z.string().optional(),
+        monthly_operating: z.string().optional(),
+        breakdown: z.record(z.string(), z.unknown()).optional(),
+        break_even_months: coercedNumberOrString.optional(),
+      }),
+    ]),
+    revenue_projections: z.object({
+      year_1: coercedNumberOrString.optional(),
+      year_2: coercedNumberOrString.optional(),
+      year_3: coercedNumberOrString.optional(),
+      assumptions: stringArray.optional(),
     }),
-  ]),
-  revenue_projections: z.object({
-    year_1: z.union([z.string(), z.number()]).optional(),
-    year_2: z.union([z.string(), z.number()]).optional(),
-    year_3: z.union([z.string(), z.number()]).optional(),
-    assumptions: stringArray.optional(),
-  }),
-  funding_options: z.array(z.object({
-    type: z.string(),
-    amount_range: z.string().optional(),
-    pros: stringArray.default([]),
-    cons: stringArray.default([]),
-    suitability: z.string().optional(),
-  })).optional(),
-  profitability_timeline: z.string().optional(),
-  break_even_analysis: z.object({
-    break_even_point: z.string().optional(),
-    break_even_months: z.union([z.number(), z.string()]).optional(),
-    key_assumptions: stringArray.optional(),
-  }).optional(),
-}).passthrough();
+    funding_options: z.array(z.object({
+      type: nonEmptyString,
+      amount_range: z.string().optional(),
+      pros: stringArray.default([]),
+      cons: stringArray.default([]),
+      suitability: z.string().optional(),
+    })).optional(),
+    profitability_timeline: z.string().optional(),
+    break_even_analysis: z.object({
+      break_even_point: z.string().optional(),
+      break_even_months: coercedNumberOrString.optional(),
+      key_assumptions: stringArray.optional(),
+    }).optional(),
+  })
+  .passthrough()
+  .superRefine((value, ctx) => {
+    // Stage 9b invariant: revenue_projections must surface at least one year.
+    // v0 produced reports with "Revenue Projections" sections that contained
+    // only the heading.
+    const r = value.revenue_projections;
+    if (!r.year_1 && !r.year_2 && !r.year_3) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['revenue_projections'],
+        message: 'revenue_projections must include at least one of year_1/year_2/year_3',
+      });
+    }
+  });
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Marketing Agent
 // ─────────────────────────────────────────────────────────────────────────────
 
-export const MarketingOutputSchema = z.object({
-  go_to_market_strategy: z.union([z.string().min(10), z.record(z.unknown())]),
-  marketing_channels: z.array(z.unknown()).min(1),
-  messaging_framework: z.union([z.string().min(10), z.record(z.unknown())]),
-  growth_tactics: z.array(z.unknown()).optional(),
-  budget_allocation: z.unknown().optional(),
-}).passthrough();
+export const MarketingOutputSchema = z
+  .object({
+    go_to_market_strategy: z.union([z.string().min(10), z.record(z.unknown())]),
+    marketing_channels: z.array(z.unknown()).min(1),
+    messaging_framework: z.union([z.string().min(10), z.record(z.unknown())]),
+    growth_tactics: z.array(z.unknown()).optional(),
+    budget_allocation: z.unknown().optional(),
+  })
+  .passthrough();
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Market Intelligence Agent
 // ─────────────────────────────────────────────────────────────────────────────
 
-export const MarketIntelligenceOutputSchema = z.object({
-  competitors: z.array(z.object({
-    name: z.string(),
-    description: z.string().optional(),
-    market_position: z.string().optional(),
-  })).default([]),
-  market_size: z.union([z.string(), z.object({
-    current: z.string().optional(),
-    projected: z.string().optional(),
-    cagr: z.string().optional(),
-  })]).optional(),
-  growth_rate: z.string().optional(),
-  market_gaps: stringArray.optional(),
-  trends: stringArray.optional(),
-  swot_analysis: z.object({
-    strengths: stringArray.default([]),
-    weaknesses: stringArray.default([]),
-    opportunities: stringArray.default([]),
-    threats: stringArray.default([]),
-  }).optional(),
-}).passthrough();
+export const MarketIntelligenceOutputSchema = z
+  .object({
+    competitors: z.array(z.object({
+      name: nonEmptyString,
+      description: z.string().optional(),
+      market_position: z.string().optional(),
+    })).default([]),
+    market_size: z.union([z.string(), z.object({
+      current: z.string().optional(),
+      projected: z.string().optional(),
+      cagr: z.string().optional(),
+    })]).optional(),
+    growth_rate: z.string().optional(),
+    market_gaps: stringArray.optional(),
+    trends: stringArray.optional(),
+    swot_analysis: z.object({
+      strengths: stringArray.default([]),
+      weaknesses: stringArray.default([]),
+      opportunities: stringArray.default([]),
+      threats: stringArray.default([]),
+    }).optional(),
+  })
+  .passthrough()
+  .superRefine((value, ctx) => {
+    // Stage 9b invariant: at least one competitor OR market_size must be
+    // present. A market intelligence report with neither is unusable.
+    if (value.competitors.length === 0 && !value.market_size) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['competitors'],
+        message: 'market intelligence must surface either competitors or market_size',
+      });
+    }
+  });
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Backup Agent (catch-all)
 // ─────────────────────────────────────────────────────────────────────────────
 
-export const BackupOutputSchema = z.object({
-  analysis_summary: z.string().min(1),
-  key_findings: stringArray.default([]),
-  recommendations: stringArray.default([]),
-  insights: stringArray.optional(),
-  additional_data: z.unknown().optional(),
-}).passthrough();
+export const BackupOutputSchema = z
+  .object({
+    analysis_summary: nonEmptyString,
+    key_findings: stringArray.default([]),
+    recommendations: stringArray.default([]),
+    insights: stringArray.optional(),
+    additional_data: z.unknown().optional(),
+  })
+  .passthrough();
 
 // ─────────────────────────────────────────────────────────────────────────────
 // OSINT Agent
 // ─────────────────────────────────────────────────────────────────────────────
 
-export const OsintOutputSchema = z.object({
-  ip_analysis: z.union([z.string().min(1), z.record(z.unknown())]),
-  funding_opportunities: z.array(z.unknown()).optional(),
-  hiring_signals: z.unknown().optional(),
-  sentiment_analysis: z.unknown().optional(),
-  competitive_intelligence: z.unknown().optional(),
-}).passthrough();
+export const OsintOutputSchema = z
+  .object({
+    ip_analysis: z.union([nonEmptyString, z.record(z.unknown())]),
+    funding_opportunities: z.array(z.unknown()).optional(),
+    hiring_signals: z.unknown().optional(),
+    sentiment_analysis: z.unknown().optional(),
+    competitive_intelligence: z.unknown().optional(),
+  })
+  .passthrough();
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Risk Analysis Agent
 // ─────────────────────────────────────────────────────────────────────────────
 
 const riskMatrixEntry = z.object({
-  risk: z.string(),
+  risk: nonEmptyString,
   likelihood: z.string().optional(),
   impact: z.string().optional(),
 });
 
-export const RiskAnalysisOutputSchema = z.object({
-  identified_risks: z.array(riskEntry).min(1),
-  risk_probability: z.union([z.string(), z.record(z.unknown())]),
-  mitigation_strategies: z.array(z.unknown()).optional(),
-  contingency_plans: z.array(z.unknown()).optional(),
-  risk_matrix: z.object({
-    description: z.string().optional(),
-    high_priority: z.array(riskMatrixEntry).optional(),
-    medium_priority: z.array(riskMatrixEntry).optional(),
-    low_priority: z.array(riskMatrixEntry).optional(),
-  }).optional(),
-}).passthrough();
+export const RiskAnalysisOutputSchema = z
+  .object({
+    identified_risks: z.array(riskEntry).min(1),
+    risk_probability: z.union([z.string(), z.record(z.unknown())]),
+    mitigation_strategies: z.array(z.unknown()).optional(),
+    contingency_plans: z.array(z.unknown()).optional(),
+    risk_matrix: z.object({
+      description: z.string().optional(),
+      high_priority: z.array(riskMatrixEntry).optional(),
+      medium_priority: z.array(riskMatrixEntry).optional(),
+      low_priority: z.array(riskMatrixEntry).optional(),
+    }).optional(),
+  })
+  .passthrough();
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Consumer Psychology Agent
 // ─────────────────────────────────────────────────────────────────────────────
 
-export const ConsumerPsychologyOutputSchema = z.object({
-  target_audience: z.union([z.string().min(1), z.record(z.unknown())]),
-  pain_points: z.array(z.unknown()).min(1),
-  psychographics: z.union([z.string().min(1), z.record(z.unknown())]),
-  behavior_patterns: z.array(z.unknown()).optional(),
-  user_personas: z.array(z.unknown()).optional(),
-}).passthrough();
+export const ConsumerPsychologyOutputSchema = z
+  .object({
+    target_audience: z.union([nonEmptyString, z.record(z.unknown())]),
+    pain_points: z.array(z.unknown()).min(1),
+    psychographics: z.union([nonEmptyString, z.record(z.unknown())]),
+    behavior_patterns: z.array(z.unknown()).optional(),
+    user_personas: z.array(z.unknown()).optional(),
+  })
+  .passthrough();
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Legal Policy Agent
 // ─────────────────────────────────────────────────────────────────────────────
 
-export const LegalPolicyOutputSchema = z.object({
-  regulatory_requirements: z.array(z.unknown()).min(1),
-  compliance_checklist: z.array(z.unknown()).min(1),
-  legal_risks: z.array(z.unknown()).optional(),
-  permits_licenses: z.array(z.unknown()).optional(),
-  data_privacy_requirements: z.array(z.unknown()).optional(),
-}).passthrough();
+export const LegalPolicyOutputSchema = z
+  .object({
+    regulatory_requirements: z.array(z.unknown()).min(1),
+    compliance_checklist: z.array(z.unknown()).min(1),
+    legal_risks: z.array(z.unknown()).optional(),
+    permits_licenses: z.array(z.unknown()).optional(),
+    data_privacy_requirements: z.array(z.unknown()).optional(),
+  })
+  .passthrough();
 
 // ─────────────────────────────────────────────────────────────────────────────
 // PM AI Task Decomposition
+//
+// Step 11 (Coverage Tags) requires `coverage_tags` per task as a closed enum.
+// The field is optional in the schema so flag-OFF behaviour stays compatible
+// with v0 outputs; the project-manager-ai.service enforces presence when
+// `RESILIENCE_V1_COVERAGE` is ON.
 // ─────────────────────────────────────────────────────────────────────────────
+
+export const COVERAGE_TAGS = [
+  'market',
+  'tech',
+  'regulatory',
+  'gtm',
+  'financial',
+  'consumer',
+  'risk',
+  'osint',
+] as const;
+export type CoverageTag = (typeof COVERAGE_TAGS)[number];
+
+export const CoverageTagSchema = z.enum(COVERAGE_TAGS);
 
 export const TaskDecompositionSchema = z.object({
   tasks: z.array(z.object({
     task_id: z.string().optional(),
     task_name: nonEmptyString,
     assigned_agent: nonEmptyString,
+    coverage_tags: z.array(CoverageTagSchema).optional(),
     metadata: z.object({
-      estimated_time_minutes: z.number().optional(),
+      estimated_time_minutes: coercedNumber.optional(),
       complexity: z.enum(['simple', 'moderate', 'complex']).optional(),
       priority: z.enum(['high', 'medium', 'low']).optional(),
       dependencies: stringArray.optional(),
@@ -214,7 +345,7 @@ export const TaskDecompositionSchema = z.object({
     task_id: z.string(),
     depends_on: stringArray,
   })).optional(),
-  estimated_total_time_minutes: z.number().optional(),
+  estimated_total_time_minutes: coercedNumber.optional(),
   execution_order: stringArray.optional(),
 });
 
@@ -237,19 +368,21 @@ export const HolisticAnalysisSchema = z.object({
 });
 
 const benchmarkReasoningEntry = z.object({
-  score: z.number().min(0).max(10),
+  score: coercedNumber.pipe(z.number().min(0).max(10)),
   factors: stringArray.default([]),
   evidence: stringArray.default([]),
   concerns: stringArray.default([]),
 });
 
+const benchmarkScore = coercedNumber.pipe(z.number().min(0).max(10));
+
 export const BenchmarkScoresSchema = z.object({
   scores: z.object({
-    market_viability: z.number().min(0).max(10),
-    implementation_difficulty: z.number().min(0).max(10),
-    competitive_advantage: z.number().min(0).max(10),
-    financial_feasibility: z.number().min(0).max(10),
-    overall_success_probability: z.number().min(0).max(10),
+    market_viability: benchmarkScore,
+    implementation_difficulty: benchmarkScore,
+    competitive_advantage: benchmarkScore,
+    financial_feasibility: benchmarkScore,
+    overall_success_probability: benchmarkScore,
   }),
   reasoning: z.object({
     market_viability: benchmarkReasoningEntry,

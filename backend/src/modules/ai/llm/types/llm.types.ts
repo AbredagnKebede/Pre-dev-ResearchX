@@ -14,6 +14,17 @@ export interface ChatParams {
   max_tokens?: number;
   response_format?: { type: 'json_object' } | { type: 'text' };
   timeout?: number; // Optional timeout in milliseconds (overrides provider default)
+  /**
+   * `ProjectBudgetService` per call. When omitted (e.g. PM AI / health
+   * checks running outside a project context), the adapter skips budget
+   * enforcement and the call is "free" from the budget's perspective.
+   */
+  research_project_id?: string;
+  /**
+   * payload. Emitted on every LLM span log entry so traces can be correlated
+   * across the API, workers, and LLM providers without a full OTel collector.
+   */
+  traceparent?: string;
 }
 
 export interface TokenUsage {
