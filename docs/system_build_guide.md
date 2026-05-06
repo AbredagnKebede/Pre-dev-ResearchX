@@ -1,9 +1,9 @@
 # ResearchX: Comprehensive System Build Guide
 
-**Version:** 1.1  
+**Version:** 1.2  
 **Document Type:** Unified System Architecture & Implementation Spec  
 **Purpose:** Primary reference for AI-assisted (Cursor/vibe) development of the ResearchX platform  
-**Last Updated:** 2025  
+**Last Updated:** 2026-04  
 **Status:** Build Guide (implementation-ready)
 
 ---
@@ -33,8 +33,8 @@ This section is the **canonical source of truth** for implementation. If anythin
 | Realtime | Socket.io (rooms per `research_project_id`) |
 | Object storage | AWS S3 (reports + attachments) |
 | Vector DB | Pinecone |
-| LLM providers | OpenAI (primary) + Anthropic (fallback) + Google Gemini (fallback-2, cost saver) behind a provider-agnostic adapter |
-| Embeddings | OpenAI `text-embedding-3-small` (1536 dims) |
+| LLM providers | Google Gemini (primary) + Groq (fallback) + OpenRouter (fallback-2) behind a provider-agnostic adapter with circuit breaker |
+| Embeddings | Google Gemini `text-embedding-004` (768 dims) |
 | PDF | Puppeteer (HTML → PDF) |
 | Payments | Stripe |
 | Email | SendGrid (fallback: SES) |
@@ -70,13 +70,16 @@ This section is the **canonical source of truth** for implementation. If anythin
 ```mermaid
 stateDiagram-v2
   submitted --> queued
+  submitted --> failed
   queued --> processing
+  queued --> failed
   processing --> completed
   processing --> failed
   completed --> refining
   refining --> completed
-  refining --> processing
   refining --> failed
+  failed --> processing : retry
+  failed --> queued : re-enqueue
 ```
 
 ## Table of Contents
@@ -220,8 +223,8 @@ ResearchX employs a **hierarchical multi-agent AI orchestration system**:
 ┌─────────────────────────────────────────────────────────────────┐
 │                    EXTERNAL AI SERVICES                         │
 │  ┌────────────┐  ┌────────────┐  ┌────────────┐  ┌────────────┐ │
-│  │   OpenAI   │  │  Anthropic │  │ Perplexity │  │  Google    │ │
-│  │   GPT-4    │  │   Claude   │  │    AI      │  │  Gemini    │ │
+│  │  Google    │  │    Groq    │  │ OpenRouter │  │ Perplexity │ │
+│  │  Gemini    │  │  (Llama)   │  │  (multi)   │  │    AI      │ │
 │  └────────────┘  └────────────┘  └────────────┘  └────────────┘ │
 └─────────────────────────────────────────────────────────────────┘
                               ↓
@@ -914,7 +917,7 @@ interface IdeaSubmission {
 
 **RAG Implementation Details:**
 - **Chunking Strategy:** Section-based chunks (each section = 1 chunk), 50 token overlap, max 1000 tokens
-- **Embedding Model (Canonical):** OpenAI `text-embedding-3-small` (1536 dimensions)
+- **Embedding Model (Canonical):** Google Gemini `text-embedding-004` (768 dimensions)
 - **Retrieval:** Top-k: 3-5 most relevant sections, cross-encoder reranking
 - **Generation:** GPT-4 or Claude, temperature: 0.3 (for factual accuracy)
 
@@ -1199,10 +1202,11 @@ User asks question
 
 | Component | Technology | Justification |
 |-----------|------------|---------------|
-| Primary LLM | **OpenAI GPT-4 Turbo** | Best reasoning, JSON mode, function calling |
-| Secondary LLM | **Anthropic Claude 3 Opus** | Fallback, longer context, good analysis |
+| Primary LLM | **Google Gemini Flash** | Cost-effective, large context window (1M tokens), JSON mode |
+| Secondary LLM | **Groq (Llama)** | Fast inference fallback, good for structured outputs |
+| Tertiary LLM | **OpenRouter** | Multi-model routing fallback for availability |
 | Web Search | **Perplexity API** | AI-powered search with citations |
-| Embeddings | **OpenAI text-embedding-3-small** | Cost-effective, 1536 dimensions |
+| Embeddings | **Google Gemini text-embedding-004** | Cost-effective, 768 dimensions |
 | Vector DB | **Pinecone** | Managed, scalable, excellent SDK |
 | Prompt Management | **LangChain** | Agent orchestration, prompt templates, chains |
 | Token Tracking | **Helicone** | LLM observability, cost tracking |
@@ -1224,8 +1228,8 @@ interface LLMProvider {
   }): Promise<{ embeddings: number[][]; usage: { total_tokens: number } }>;
 }
 
-// Implementations: OpenAIProvider, AnthropicProvider, GeminiProvider
-// Fallback logic (Canonical): OpenAI → Anthropic → Gemini (for cost/availability)
+// Implementations: GeminiProvider, GroqProvider, OpenRouterProvider
+// Fallback logic (Canonical): Gemini → Groq → OpenRouter (with circuit breaker per provider)
 // Retry rules: only failover on timeout/5xx/provider outage; do not failover on deterministic 4xx validation errors.
 ```
 
@@ -2288,7 +2292,7 @@ retention:cleanup         # Daily retention enforcement (delete expired projects
 **Index Structure:**
 ```
 Index Name: researchx-mrp-embeddings
-Dimensions: 1536 (OpenAI text-embedding-3-small)
+Dimensions: 768 (Google Gemini text-embedding-004)
 Metric: cosine
 
 Metadata:
@@ -2330,6 +2334,31 @@ researchx-prod-documents/
     ├── notion_export.json
     └── asana_export.json
 ```
+
+**Development Emulation (LocalStack):**
+- Use LocalStack S3 in development to keep the same AWS SDK code path used in production.
+- Keep endpoint-driven configuration so switching to real AWS is environment-only.
+
+**LocalStack Dev Environment Variables:**
+```bash
+AWS_REGION=us-east-1
+AWS_ACCESS_KEY_ID=test
+AWS_SECRET_ACCESS_KEY=test
+S3_BUCKET_NAME=researchx-dev-documents
+AWS_ENDPOINT_URL=http://localhost:4566
+S3_FORCE_PATH_STYLE=true
+LOCALSTACK_AUTH_TOKEN=ls-... # required for current LocalStack image releases
+```
+
+**Switching to Production AWS:**
+- Unset `AWS_ENDPOINT_URL`
+- Set real AWS credentials and `S3_BUCKET_NAME`
+- Set `S3_FORCE_PATH_STYLE=false` (or unset)
+
+**Bootstrap & Runtime Notes:**
+- LocalStack startup is handled in `docker-compose.yml` with `SERVICES=s3` and `PERSISTENCE=1`.
+- Bucket bootstrap is handled via init hook script: `scripts/localstack/init/ready.d/10-create-s3-bucket.sh`.
+- Keep a minimal staging smoke test against real AWS before release for parity-sensitive edge cases.
 
 #### 8.1.5 Analytics & Logs (MVP)
 
@@ -2716,7 +2745,7 @@ export default function () {
 - Health checks every 30 seconds
 
 **External Services:**
-- LLM provider fallback (OpenAI → Anthropic → Gemini)
+- LLM provider fallback (Gemini → Groq → OpenRouter, with circuit breaker)
 - Email fallback (SendGrid → AWS SES)
 - Multiple API keys per provider
 

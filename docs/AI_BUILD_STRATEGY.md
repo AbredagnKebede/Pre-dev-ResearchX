@@ -1698,20 +1698,391 @@ Please generate the complete NestJS implementation following these requirements 
 #### 3.6: Billing & Subscriptions (Week 8)
 
 **Add:**
-- Stripe integration
+- Billing provider abstraction (FakeProvider for dev, StripeProvider for production)
+- Subscription management endpoints
 - Tier enforcement middleware
 - Usage limits (researches/month, chat messages/project)
 - Webhook handling with idempotency
-- Retention policy enforcement
+- Retention policy scheduling
 
-**Use:** Templates + `system_build_guide.md` Section 3.2.3, 7.1.7, 8.3.2
+**Use:** Templates + `system_build_guide.md` Section 3.2.3, 7.1.7, 8.3.2, 9.1.3
 
 **Key Implementation Details:**
-- Webhook signature verification using `stripe-signature` header
+- Provider abstraction: `BillingProvider` interface with Fake (dev) and Stripe (prod) implementations, selected via `BILLING_PROVIDER` env var
+- Webhook signature verification using `stripe-signature` header (Stripe mode) or dev-only simulation endpoint (Fake mode)
 - Idempotency: check `stripe_events.stripe_event_id` before processing
-- Tier enforcement: check subscription tier, enforce limits, return 403 with upgrade prompt
-- On subscription change: revoke all refresh tokens to force re-auth
+- Tier enforcement: check subscription tier (cached in Redis 1hr), enforce limits, return 403 with upgrade prompt
+- On subscription change: revoke all refresh tokens to force re-auth with updated tier claim
 - Retention periods: Free (7d), Basic (6mo), Premium (2y), Enterprise (custom)
+- Usage tracking derived from existing tables (`research_projects`, `chat_messages`)
+
+**AI Prompt for Billing & Subscriptions:**
+```
+I'm implementing the Billing & Subscriptions module for ResearchX, including a billing provider abstraction layer, subscription management, tier enforcement, webhook handling, and retention policy scheduling.
+
+Reference:
+- docs/system_build_guide.md Section 3.2.3 (Subscription Management), Section 7.1.7 (Billing Endpoints), Section 8.3.2 (Data Retention Policy), Section 9.1.3 (Session Management - tier change handling)
+- docs/Implementation_Architecture.md Step 17 (Billing & Subscriptions, lines 1072-1150)
+- backend/prisma/schema.prisma (Subscription and StripeEvent models already exist)
+- backend/src/modules/auth/auth.service.ts (JwtPayload includes `tier` claim, refresh token family revocation exists)
+- backend/src/common/queues/retention.queue.ts (RetentionQueue already exists)
+- backend/src/common/queues/queue-names.ts (RETENTION_CLEANUP queue name exists)
+- backend/src/common/redis/redis.service.ts (RedisService exists for caching)
+
+Goal:
+Implement a complete billing module using a clean provider abstraction layer (Dependency Inversion) so that a FakeProvider handles all subscription operations during development (no Stripe API key needed), and a StripeProvider can be activated later by changing a single environment variable (`BILLING_PROVIDER=fake` to `BILLING_PROVIDER=stripe`). Both providers must satisfy the same interface. Business logic (tier enforcement, usage limits, webhook processing) must be provider-agnostic.
+
+Assumptions:
+- Backend: NestJS + TypeScript, Prisma for DB, BullMQ for queues, Redis for caching
+- Database tables already exist: `subscriptions` (with tier, status, stripe_customer_id, stripe_subscription_id, current_period_start, current_period_end, cancel_at_period_end), `stripe_events` (with stripe_event_id unique, type, payload JSONB, processed_at, processing_error)
+- JWT auth system exists with `tier` in JwtPayload (see auth.service.ts)
+- Auth service has method `revokeAllRefreshTokens(userId: string)` to revoke all refresh tokens for a user (sets revokedAt on all non-revoked tokens)
+- RetentionQueue already exists at backend/src/common/queues/retention.queue.ts
+- RedisService exists for caching operations (get, set, delete with TTL)
+- RBAC guards exist (JwtAuthGuard, RolesGuard)
+
+=== PART 1: Billing Provider Abstraction Layer ===
+
+1. Create interface: backend/src/modules/billing/interfaces/billing-provider.interface.ts
+   - BillingProvider interface with methods:
+     a. createSubscription(userId: string, tier: string, options?: { trialDays?: number }): Promise<SubscriptionResult>
+     b. updateSubscription(subscriptionId: string, newTier: string): Promise<SubscriptionResult>
+     c. cancelSubscription(subscriptionId: string, cancelAtPeriodEnd?: boolean): Promise<CancelResult>
+     d. getSubscription(subscriptionId: string): Promise<SubscriptionDetails>
+     e. getInvoices(customerId: string, limit?: number): Promise<Invoice[]>
+     f. constructWebhookEvent(rawBody: Buffer, signature: string): Promise<WebhookEvent>
+   - Define result types:
+     - SubscriptionResult: { providerId: string, customerId: string, tier: string, status: string, currentPeriodStart: Date, currentPeriodEnd: Date }
+     - CancelResult: { success: boolean, cancelAtPeriodEnd: boolean, cancelAt?: Date }
+     - SubscriptionDetails: { providerId: string, customerId: string, tier: string, status: string, currentPeriodStart: Date, currentPeriodEnd: Date, cancelAtPeriodEnd: boolean }
+     - Invoice: { id: string, amount: number, currency: string, status: string, createdAt: Date, pdfUrl?: string }
+     - WebhookEvent: { id: string, type: string, data: Record<string, any> }
+   - Use injection token: export const BILLING_PROVIDER = Symbol('BILLING_PROVIDER')
+
+2. Create: backend/src/modules/billing/providers/fake-billing.provider.ts
+   - Implements BillingProvider interface
+   - Purpose: Full subscription lifecycle simulation for development without external API calls
+   - Implementation:
+     a. createSubscription: Generate fake IDs (fake_sub_{uuid}, fake_cust_{uuid}), set period start=now, period end=now+30d, return success
+     b. updateSubscription: Accept any tier change, return updated result with new tier
+     c. cancelSubscription: Return success with cancelAtPeriodEnd flag
+     d. getSubscription: Return SubscriptionDetails from the provided subscriptionId (look up in-memory or accept that BillingService handles DB lookup; FakeProvider just returns a plausible SubscriptionDetails object with the given ID)
+     e. getInvoices: Return mock invoice array (2-3 sample invoices with realistic data)
+     f. constructWebhookEvent: Parse rawBody as JSON directly (no signature verification in dev mode), return WebhookEvent
+   - Configurable behavior via environment:
+     - FAKE_BILLING_FAIL_RATE=0 (0-100, percentage of operations that simulate failure, default 0)
+   - Log all operations with [FakeBillingProvider] prefix for dev visibility
+
+3. Create: backend/src/modules/billing/providers/stripe-billing.provider.ts
+   - Implements BillingProvider interface
+   - Structure only (no real Stripe API key needed for now)
+   - Implementation:
+     a. Constructor: Initialize Stripe SDK with STRIPE_SECRET_KEY env var (throw clear error if not set when provider is active)
+     b. createSubscription: Use Stripe SDK to create customer + subscription (price ID mapped from tier via config)
+     c. updateSubscription: Use Stripe SDK to update subscription item with new price
+     d. cancelSubscription: Use Stripe SDK to update subscription with cancel_at_period_end
+     e. getSubscription: Use Stripe SDK to retrieve subscription
+     f. getInvoices: Use Stripe SDK to list invoices for customer
+     g. constructWebhookEvent: Use stripe.webhooks.constructEvent(rawBody, signature, STRIPE_WEBHOOK_SECRET)
+   - Map tiers to Stripe price IDs via config:
+     - STRIPE_PRICE_BASIC, STRIPE_PRICE_PREMIUM, STRIPE_PRICE_ENTERPRISE env vars
+   - All methods have complete structure with clear intent; ready to activate with real API keys
+
+4. Create: backend/src/modules/billing/billing.module.ts
+   - Dynamic provider selection based on BILLING_PROVIDER env var:
+     a. If 'stripe': provide BILLING_PROVIDER token with StripeBillingProvider
+     b. If 'fake' or undefined: provide BILLING_PROVIDER token with FakeBillingProvider
+   - Use NestJS custom provider with useFactory pattern
+   - Import: PrismaModule, AuthModule (for token revocation), RedisModule, NotificationQueue (for invoice.payment_failed emails)
+   - Providers: BillingService, WebhookService, BillingSchedulerService, RetentionQueue, NotificationQueue, TierEnforcementGuard, UsageLimitGuard
+   - Export: BillingService, TierEnforcementGuard, UsageLimitGuard
+   - Register BillingModule in backend/src/app.module.ts imports array
+
+=== PART 2: Billing Service (Provider-Agnostic Business Logic) ===
+
+5. Create: backend/src/modules/billing/services/billing.service.ts
+   - Inject: @Inject(BILLING_PROVIDER) private readonly billingProvider: BillingProvider
+   - Also inject: PrismaService, RedisService, AuthService (for token revocation), RetentionQueue, Logger
+   - Methods:
+
+     a. async subscribe(userId: string, tier: string): Promise<SubscriptionResponse>
+        - Validate tier is one of: basic, premium, enterprise (free users don't subscribe)
+        - Check user doesn't already have an active subscription for this tier
+        - Call billingProvider.createSubscription(userId, tier)
+        - Upsert subscriptions table:
+          - user_id, tier, status='active'
+          - stripe_customer_id = result.customerId
+          - stripe_subscription_id = result.providerId
+          - current_period_start, current_period_end from result
+        - Revoke all user refresh tokens (force re-auth with new tier in JWT)
+        - Invalidate Redis tier cache: redisService.delete(`user:${userId}:tier`)
+        - Return subscription details
+
+     b. async updateSubscription(userId: string, newTier: string): Promise<SubscriptionResponse>
+        - Find active subscription for user
+        - Validate tier change is valid (not same tier, not downgrade to free via this endpoint)
+        - Call billingProvider.updateSubscription(subscription.stripeSubscriptionId, newTier)
+        - Update subscriptions table with new tier, period dates
+        - Revoke all user refresh tokens
+        - Invalidate Redis tier cache
+        - Return updated subscription
+
+     c. async cancelSubscription(userId: string): Promise<CancelResponse>
+        - Find active subscription for user
+        - Call billingProvider.cancelSubscription(subscription.stripeSubscriptionId, true)
+        - Update subscriptions table: cancel_at_period_end=true
+        - Do NOT immediately downgrade (enforce at period end via webhook)
+        - Return cancellation confirmation with period end date
+
+     d. async getSubscription(userId: string): Promise<SubscriptionResponse>
+        - Query subscriptions table for user
+        - If no subscription found, return free tier defaults
+        - Return subscription details
+
+     e. async getInvoices(userId: string, limit?: number): Promise<Invoice[]>
+        - Find subscription for user
+        - Call billingProvider.getInvoices(subscription.stripeCustomerId, limit || 10)
+        - Return invoice list
+
+     f. async getUserTier(userId: string): Promise<{ tier: string, limits: TierLimits }>
+        - Check Redis cache first: key `user:${userId}:tier`, TTL 1 hour
+        - On cache miss: query subscriptions table, determine effective tier
+        - If no active subscription: tier = 'free'
+        - Cache result in Redis (1 hour TTL)
+        - Return tier + limits from TIER_LIMITS constant
+
+=== PART 3: Webhook Handler ===
+
+6. Create: backend/src/modules/billing/services/webhook.service.ts
+   - Inject: @Inject(BILLING_PROVIDER) billingProvider, PrismaService, BillingService, NotificationQueue, Logger
+   - Method: async handleWebhook(rawBody: Buffer, signature: string): Promise<void>
+     - Step 1: Construct event using billingProvider.constructWebhookEvent(rawBody, signature)
+     - Step 2: Idempotency check - query stripe_events table by event.id
+       - If found and processedAt is not null: skip (already processed), return
+       - If found and processedAt is null: retry processing
+     - Step 3: Store event in stripe_events table:
+       - stripe_event_id = event.id
+       - type = event.type
+       - payload = event.data (JSONB)
+       - received_at = now()
+     - Step 4: Process by event type:
+       a. 'checkout.session.completed': Extract customer ID, subscription ID, tier from metadata, create/update subscription record
+       b. 'customer.subscription.updated': Extract new tier/status, update subscription record, revoke refresh tokens, invalidate tier cache
+       c. 'customer.subscription.deleted': Set subscription status='cancelled', tier='free', revoke refresh tokens, invalidate tier cache
+       d. 'invoice.payment_failed': Set subscription status='past_due', send notification email via NotificationQueue
+     - Step 5: Update stripe_events row: set processed_at = now()
+     - Step 6: On processing error: set processing_error = error.message, do NOT throw (return 200 to prevent Stripe retries for permanent failures, but DO throw for transient errors)
+
+7. Dev-only webhook simulation endpoint (FakeProvider mode only):
+   - POST /api/v1/billing/webhooks/simulate (guarded by NODE_ENV !== 'production')
+   - Request body: { type: string, data: Record<string, any> }
+   - Generates a fake webhook event with unique ID
+   - Passes through the same handleWebhook logic
+   - Enables full testing of webhook processing, idempotency, and tier changes without Stripe
+
+=== PART 4: Billing Controller ===
+
+8. Create: backend/src/modules/billing/billing.controller.ts
+   - All endpoints require JWT authentication (JwtAuthGuard)
+   - Endpoints:
+
+     a. POST /api/v1/billing/subscribe
+        - Auth: Required (JWT)
+        - Request body: { tier: 'basic' | 'premium' | 'enterprise' }
+        - Call billingService.subscribe(userId, tier)
+        - Response: { subscription_id, tier, status, current_period_end }
+
+     b. PUT /api/v1/billing/update
+        - Auth: Required (JWT)
+        - Request body: { tier: 'basic' | 'premium' | 'enterprise' }
+        - Call billingService.updateSubscription(userId, tier)
+        - Response: { subscription_id, tier, status, current_period_end }
+
+     c. POST /api/v1/billing/cancel
+        - Auth: Required (JWT)
+        - Call billingService.cancelSubscription(userId)
+        - Response: { success: true, cancel_at_period_end: true, effective_date: ISO timestamp }
+
+     d. GET /api/v1/billing/subscription
+        - Auth: Required (JWT)
+        - Call billingService.getSubscription(userId)
+        - Response: { tier, status, current_period_start, current_period_end, cancel_at_period_end, limits: TierLimits }
+
+     e. GET /api/v1/billing/invoices
+        - Auth: Required (JWT)
+        - Query params: ?limit=10
+        - Call billingService.getInvoices(userId, limit)
+        - Response: { data: Invoice[], total: number }
+
+     f. POST /api/v1/billing/webhooks/stripe
+        - Auth: NONE (Stripe calls this directly)
+        - CRITICAL: Use raw body parser (do NOT parse JSON before signature verification)
+        - Pass rawBody (Buffer) + stripe-signature header to webhookService.handleWebhook()
+        - Return 200 on success, 400 on invalid signature
+        - Apply NestJS @RawBody() decorator or configure raw body middleware for this route only
+
+     g. POST /api/v1/billing/webhooks/simulate (dev-only, see Part 3 item 7)
+
+=== PART 5: Tier Enforcement Guard & Middleware ===
+
+9. Create: backend/src/modules/billing/guards/tier-enforcement.guard.ts
+   - Implements NestJS CanActivate
+   - Custom decorator: @RequireTier(...tiers: string[]) - sets required tiers in metadata
+   - Custom decorator: @RequireFeature(feature: string) - for feature-level gating
+   - Guard logic:
+     a. Extract user ID from JWT payload (request.user.sub)
+     b. Call billingService.getUserTier(userId) (uses Redis cache)
+     c. If @RequireTier is set: check user tier is in allowed list
+     d. If @RequireFeature is set: check feature is available for user's tier
+     e. On failure: throw ForbiddenException with body:
+        {
+          "statusCode": 403,
+          "message": "This feature requires a higher subscription tier",
+          "error": "Tier Limit Exceeded",
+          "current_tier": "free",
+          "required_tier": "basic",
+          "upgrade_url": "/billing/subscribe"
+        }
+
+10. Create: backend/src/modules/billing/guards/usage-limit.guard.ts
+    - Implements NestJS CanActivate
+    - Custom decorators:
+      - @CheckResearchLimit() - enforces monthly research submission limit
+      - @CheckChatLimit() - enforces per-project chat message limit
+    - Guard logic for research limit:
+      a. Get user tier via billingService.getUserTier(userId)
+      b. Count research_projects created by user in current calendar month (query Prisma: where owner_id and created_at >= start of month)
+      c. Compare against tier limit: Free=1, Basic=5, Premium=unlimited, Enterprise=custom
+      d. On exceeded: throw ForbiddenException with usage details and upgrade prompt
+    - Guard logic for chat limit:
+      a. Get user tier
+      b. Extract research_project_id from route params
+      c. Count chat_messages for this user + project (query Prisma)
+      d. Compare against tier limit: Free=50, Basic=500, Premium=5000, Enterprise=unlimited
+      e. On exceeded: throw ForbiddenException with usage details and upgrade prompt
+
+11. Define tier limits constant: backend/src/modules/billing/constants/tier-limits.ts
+    - Export TIER_LIMITS:
+      {
+        free:       { researches_per_month: 1,  chat_messages_per_project: 50,    retention_days: 7,    collaboration: false, monitoring: false },
+        basic:      { researches_per_month: 5,  chat_messages_per_project: 500,   retention_days: 180,  collaboration: false, monitoring: false },
+        premium:    { researches_per_month: -1, chat_messages_per_project: 5000,  retention_days: 730,  collaboration: true,  monitoring: true  },
+        enterprise: { researches_per_month: -1, chat_messages_per_project: -1,    retention_days: -1,   collaboration: true,  monitoring: true  }
+      }
+    - (-1 means unlimited)
+
+=== PART 6: Retention Policy Scheduling ===
+
+12. Integrate retention scheduling into billing module:
+    - On subscription creation/change: store retention_days from TIER_LIMITS in subscription context
+    - Schedule daily retention cleanup job using RetentionQueue (already exists):
+      - Create a BillingScheduler service (implements OnModuleInit)
+      - On module init: schedule a repeatable BullMQ job on retention-cleanup queue
+        - Cron: '0 3 * * *' (daily at 3 AM)
+        - Job data: { mode: 'batch', tiers: ['free', 'basic', 'premium'] }
+      - This job will be processed by the retention cleanup worker (Step 19 / Section 3.8 - separate implementation)
+      - The billing module only SCHEDULES the job, does not process it
+
+=== FILES TO CREATE ===
+
+Interfaces:
+- backend/src/modules/billing/interfaces/billing-provider.interface.ts
+
+Providers:
+- backend/src/modules/billing/providers/fake-billing.provider.ts
+- backend/src/modules/billing/providers/stripe-billing.provider.ts
+
+Services:
+- backend/src/modules/billing/services/billing.service.ts
+- backend/src/modules/billing/services/webhook.service.ts
+- backend/src/modules/billing/services/billing-scheduler.service.ts
+
+Controllers:
+- backend/src/modules/billing/billing.controller.ts
+
+Guards:
+- backend/src/modules/billing/guards/tier-enforcement.guard.ts
+- backend/src/modules/billing/guards/usage-limit.guard.ts
+
+Decorators:
+- backend/src/modules/billing/decorators/require-tier.decorator.ts
+- backend/src/modules/billing/decorators/require-feature.decorator.ts
+- backend/src/modules/billing/decorators/check-research-limit.decorator.ts
+- backend/src/modules/billing/decorators/check-chat-limit.decorator.ts
+
+Constants:
+- backend/src/modules/billing/constants/tier-limits.ts
+
+DTOs:
+- backend/src/modules/billing/dto/subscribe.dto.ts (tier: enum)
+- backend/src/modules/billing/dto/update-subscription.dto.ts (tier: enum)
+- backend/src/modules/billing/dto/simulate-webhook.dto.ts (type: string, data: object)
+
+Module:
+- backend/src/modules/billing/billing.module.ts
+
+=== ENVIRONMENT VARIABLES ===
+
+Required:
+- BILLING_PROVIDER=fake (or 'stripe' for production)
+
+Required for Stripe mode only:
+- STRIPE_SECRET_KEY=sk_...
+- STRIPE_WEBHOOK_SECRET=whsec_...
+- STRIPE_PRICE_BASIC=price_...
+- STRIPE_PRICE_PREMIUM=price_...
+- STRIPE_PRICE_ENTERPRISE=price_...
+
+Optional (Fake mode):
+- FAKE_BILLING_FAIL_RATE=0
+
+=== RAW BODY HANDLING FOR WEBHOOKS ===
+
+Critical: Stripe webhook signature verification requires the raw, unparsed request body.
+- Configure NestJS to preserve raw body for the webhook route only
+- Options:
+  a. Use a NestJS middleware that saves rawBody on the request object for routes matching /billing/webhooks/*
+  b. Or configure the global NestJS body parser to save raw bodies (less preferred, adds overhead to all routes)
+- The webhook controller endpoint must access the raw Buffer, NOT the parsed JSON
+
+=== INTEGRATION WITH EXISTING AUTH SYSTEM ===
+
+- On subscription create/update/cancel (when tier changes):
+  1. Revoke all refresh tokens for the user: call authService.revokeAllRefreshTokens(userId) (sets revokedAt=now() on all non-revoked tokens for that user)
+  2. Invalidate Redis tier cache: redisService.delete(`user:${userId}:tier`)
+  3. On next login/refresh, the JWT will include the updated tier claim
+- The JwtPayload interface (in auth.service.ts) already includes `tier: string`
+- The auth service already reads tier from subscriptions table when generating JWTs
+
+=== ERROR HANDLING ===
+
+- 400: Invalid tier value, invalid webhook signature, malformed request body
+- 401: Missing/invalid JWT (handled by JwtAuthGuard)
+- 403: Tier limit exceeded (with upgrade prompt in response body)
+- 404: Subscription not found (for update/cancel when user has no subscription)
+- 409: Already subscribed to this tier, duplicate webhook event (handled silently)
+- 500: Provider errors (log and return generic error), database errors
+
+=== SECURITY RULES ===
+
+- Webhook endpoint: NO JWT auth (Stripe calls directly), but MUST verify stripe-signature header (Stripe mode) or accept any request (Fake mode, non-production only)
+- Simulate endpoint: MUST be disabled in production (check NODE_ENV)
+- All other endpoints: Require JWT authentication
+- Tier cache TTL: 1 hour (balance between freshness and performance)
+- On tier change: immediate token revocation ensures no stale tier claims persist
+
+=== TESTING CONSIDERATIONS ===
+
+- Unit tests for BillingService (mock BillingProvider)
+- Unit tests for FakeBillingProvider (verify subscription lifecycle)
+- Unit tests for WebhookService (idempotency, event processing)
+- Integration tests for all billing endpoints
+- Tier enforcement guard tests (mock tier lookup, verify 403 responses)
+- Usage limit guard tests (mock counts, verify limit enforcement)
+- Webhook idempotency test (send same event twice, verify processed once)
+
+Please generate the complete NestJS implementation following these requirements and existing project patterns.
+```
 
 ---
 
@@ -2335,6 +2706,7 @@ Critical Implementation Notes:
 - Refinement Flow (delta updates, vector cleanup)
 - Export Functionality (multi-format generation)
 - PDF Generation Worker (complex Puppeteer setup)
+- Billing & Subscriptions (provider abstraction, tier enforcement, webhook handling)
 - Retention Cleanup Worker (multi-mode deletion logic)
 
 **Use templates for everything else:**
@@ -2344,7 +2716,6 @@ Critical Implementation Notes:
 - Frontend pages
 - Files/Uploads service
 - Collaboration services
-- Billing services
 - Monitoring services
 
 ---
