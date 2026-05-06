@@ -25,12 +25,22 @@ import { RateLimiterService } from './rate-limiter.service';
 import { TokenEstimator } from '../utils/token-estimator.util';
 import { ModelSelectorService } from './model-selector.service';
 import { ProviderCircuitBreaker } from '../utils/circuit-breaker.util';
+import type { ICircuitBreaker } from '../utils/circuit-breaker.interface';
+import type { ProjectBudgetService } from '../../budget/project-budget.service';
+import { v4 as uuidv4 } from 'uuid';
 
 @Injectable()
 export class LLMAdapterService {
   private readonly logger = new Logger(LLMAdapterService.name);
   private providers: Map<LLMProviderName, LLMProvider>;
-  private readonly circuitBreaker = new ProviderCircuitBreaker();
+  private circuitBreaker: ICircuitBreaker;
+  /**
+   * Optional Step 10 budget service. Set via `setBudgetService()` from the
+   * worker's ai-services-container when `RESILIENCE_V1_BUDGET=true`. When
+   * undefined (default / API process), all calls bypass budget enforcement
+   * and complete with v0 semantics — preserving the rollback contract.
+   */
+  private budgetService: ProjectBudgetService | undefined;
   private readonly maxRetries = 3;
   private readonly baseDelayMs = 1000;
   private readonly maxDelayMs = 10000;
@@ -51,6 +61,35 @@ export class LLMAdapterService {
     this.providers.set('google', geminiProvider);
     this.providers.set('groq', groqProvider);
     this.providers.set('openrouter', openrouterProvider);
+    // Default to in-process breaker. Workers swap this for the Redis-backed
+    // implementation via `setCircuitBreaker()` from the ai-services-container
+    // when `RESILIENCE_V1_SHARED_SERVICES` is ON. Setter-injection (rather
+    // than constructor-injection with `@Optional()`) keeps this file decorator-
+    // metadata-free so the worker tsconfig — which intentionally does not
+    // enable `experimentalDecorators` — can still compile it via path alias.
+    this.circuitBreaker = new ProviderCircuitBreaker();
+  }
+
+  /**
+   * Replace the circuit breaker after construction. Used by the worker
+   * ai-services-container to swap in a `RedisBackedCircuitBreaker` so all
+   * worker processes share a single breaker view in Redis.
+   *
+   * MUST be called before any `chat()`/`embed()` invocation; otherwise the
+   * first calls run against the in-process default and circuit-breaker
+   * decisions diverge across processes until the swap lands.
+   */
+  setCircuitBreaker(circuitBreaker: ICircuitBreaker): void {
+    this.circuitBreaker = circuitBreaker;
+  }
+
+  /**
+   * Wire in the per-project budget service (Step 10). Optional — leaving it
+   * unset keeps v0 unbounded behaviour, which is the explicit rollback
+   * contract for `RESILIENCE_V1_BUDGET=false`.
+   */
+  setBudgetService(budgetService: ProjectBudgetService | undefined): void {
+    this.budgetService = budgetService;
   }
 
   async chat(params: ChatParams): Promise<ChatResponse> {
@@ -61,11 +100,88 @@ export class LLMAdapterService {
     const estimatedTokens = TokenEstimator.estimateTokens(params.messages);
     this.logger.debug(`Estimated tokens: ${estimatedTokens} for request`);
 
+    // ─── Step 10 — reserve before call, finalize after ───
+    // Reservation is two-phase to bound the maximum error from concurrent
+    // workers to `estimatedTokens` per slot. The actual usage replaces the
+    // estimate on success via finalize; on failure we refund the entire
+    // reservation. Sweeper refunds anything orphaned by a worker crash.
+    //
+    // Skipped when:
+    //   - no budget service injected (flag OFF / API process), OR
+    //   - the call has no project context (PM AI decomposition for an idea
+    //     not yet attached to a project; benchmark scoring runs at the
+    //     project level and DOES carry research_project_id).
+    const projectId = params.research_project_id;
+    const callsReservationId = `call-${uuidv4()}`;
+    const tokensReservationId = `tok-${uuidv4()}`;
+    let callsReservationLive = false;
+    let tokensReservationLive = false;
+
+    if (this.budgetService && projectId) {
+      const callsRes = await this.budgetService.reserve(
+        projectId,
+        'llm_calls',
+        1,
+        callsReservationId,
+      );
+      if (!callsRes.ok) {
+        // Throw permanent → BullMQ does not retry. Reconciler skips by
+        // checking budget_exceeded_at on the project (set by error handler
+        // in the worker, see task.processor's error path).
+        throw this.budgetService.toRejectionError(projectId, callsRes);
+      }
+      callsReservationLive = true;
+
+      const tokensRes = await this.budgetService.reserve(
+        projectId,
+        'tokens',
+        estimatedTokens,
+        tokensReservationId,
+      );
+      if (!tokensRes.ok) {
+        // Refund the call reservation we just took before throwing — the
+        // call never happened so we must not charge for it.
+        await this.budgetService
+          .finalize(projectId, 'llm_calls', callsReservationId, 0, true)
+          .catch(() => undefined);
+        throw this.budgetService.toRejectionError(projectId, tokensRes);
+      }
+      tokensReservationLive = true;
+    }
+
     const errors: Array<{ provider: string; error: Error }> = [];
 
+    const refundReservations = async (): Promise<void> => {
+      if (!this.budgetService || !projectId) return;
+      const refunds: Array<Promise<unknown>> = [];
+      if (callsReservationLive) {
+        refunds.push(
+          this.budgetService
+            .finalize(projectId, 'llm_calls', callsReservationId, 0, true)
+            .catch((err) =>
+              this.logger.warn(`Failed to refund llm_calls reservation: ${err}`),
+            ),
+        );
+        callsReservationLive = false;
+      }
+      if (tokensReservationLive) {
+        refunds.push(
+          this.budgetService
+            .finalize(projectId, 'tokens', tokensReservationId, 0, true)
+            .catch((err) =>
+              this.logger.warn(`Failed to refund tokens reservation: ${err}`),
+            ),
+        );
+        tokensReservationLive = false;
+      }
+      await Promise.all(refunds);
+    };
+
     for (const providerName of providersToTry) {
-      // Circuit breaker: skip providers in cooldown
-      if (!this.circuitBreaker.isAvailable(providerName)) {
+      // Circuit breaker: skip providers in cooldown. With the Redis-backed
+      // breaker this is now an awaited call; the in-memory variant resolves
+      // synchronously so latency is unchanged when the flag is OFF.
+      if (!(await this.circuitBreaker.isAvailable(providerName))) {
         this.logger.debug(
           `Skipping provider ${providerName} (circuit open)`,
         );
@@ -111,6 +227,9 @@ export class LLMAdapterService {
         // Acquire rate limit permission before making request
         await this.rateLimiter.acquire(providerName);
 
+        // Step 15 — record start time for LLM span.
+        const llmCallStart = Date.now();
+
         const response = await this.tryChatWithModelRetry(
           provider,
           providerName,
@@ -118,7 +237,22 @@ export class LLMAdapterService {
           selectedModel,
         );
 
-        this.circuitBreaker.recordSuccess(providerName);
+        // Step 15 — emit LLM span attributes via structured log so the
+        // pipeline trace is observable without a full OTel collector.
+        // Fields match the §7.13.b test matrix requirements.
+        this.logger.log(
+          JSON.stringify({
+            span: 'llm.chat',
+            provider: providerName,
+            model: response.model,
+            tokens: response.usage.total_tokens,
+            durationMs: Date.now() - llmCallStart,
+            status: 'ok',
+            traceContext: params.traceparent ?? null,
+          }),
+        );
+
+        await this.circuitBreaker.recordSuccess(providerName);
 
         if (providerName !== primaryProvider) {
           this.logger.warn(`Used fallback provider ${providerName} instead of ${primaryProvider}`);
@@ -133,12 +267,36 @@ export class LLMAdapterService {
           totalTokens: response.usage.total_tokens,
         });
 
+        // Step 10 — commit the call reservation and replace the optimistic
+        // token estimate with the actual usage. Done AFTER tokenUsageService
+        // so the legacy per-tenant tracker stays in sync with the budget.
+        if (this.budgetService && projectId) {
+          if (callsReservationLive) {
+            await this.budgetService
+              .finalize(projectId, 'llm_calls', callsReservationId, 1, false)
+              .catch((err) => this.logger.warn(`Failed to commit llm_calls reservation: ${err}`));
+            callsReservationLive = false;
+          }
+          if (tokensReservationLive) {
+            await this.budgetService
+              .finalize(
+                projectId,
+                'tokens',
+                tokensReservationId,
+                response.usage.total_tokens,
+                false,
+              )
+              .catch((err) => this.logger.warn(`Failed to commit tokens reservation: ${err}`));
+            tokensReservationLive = false;
+          }
+        }
+
         return response;
       } catch (error) {
         const err = error instanceof Error ? error : new Error(String(error));
         errors.push({ provider: providerName, error: err });
 
-        this.circuitBreaker.recordFailure(providerName);
+        await this.circuitBreaker.recordFailure(providerName);
         this.logger.warn(`Provider ${providerName} failed: ${err.message}`);
 
         // If it's a rate limit error, record it for cooldown
@@ -157,6 +315,7 @@ export class LLMAdapterService {
 
         if (!shouldFailover(err)) {
           this.logger.debug(`Error from ${providerName} is not failover-able, throwing immediately`);
+          await refundReservations();
           throw err;
         }
 
@@ -165,6 +324,10 @@ export class LLMAdapterService {
       }
     }
 
+    // All providers failed — refund the budget reservation so a successful
+    // BullMQ retry on a fresh attempt (different sampling/provider) doesn't
+    // double-charge the project.
+    await refundReservations();
     throw new LLMAllProvidersFailedError(errors);
   }
 
