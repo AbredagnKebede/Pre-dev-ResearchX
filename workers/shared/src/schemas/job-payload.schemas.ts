@@ -1,9 +1,17 @@
 import { z } from 'zod';
 
+// Step 15 — W3C traceparent field shared across all job payload schemas.
+// Optional for backward compatibility with pre-v1 jobs that carry no tracing header.
+const traceparentField = z
+  .string()
+  .regex(/^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/)
+  .optional();
+
 export const SubmissionJobPayloadSchema = z.object({
   job_id: z.string().optional(),
   correlation_id: z.string().uuid().optional(),
   research_project_id: z.string().uuid(),
+  traceparent: traceparentField,
 });
 
 export const TaskJobPayloadSchema = z.object({
@@ -15,6 +23,7 @@ export const TaskJobPayloadSchema = z.object({
   task_name: z.string().optional(),
   assigned_agent: z.string().min(1),
   refinement_version_id: z.string().uuid().optional(),
+  traceparent: traceparentField,
 });
 
 export const SynthesisJobPayloadSchema = z.object({
@@ -24,6 +33,7 @@ export const SynthesisJobPayloadSchema = z.object({
   report_version_number: z.number().int().positive().optional(),
   report_version_id: z.string().uuid().optional(),
   is_refinement: z.boolean().optional(),
+  traceparent: traceparentField,
 });
 
 export const RefinementJobPayloadSchema = z.object({
@@ -40,6 +50,7 @@ export const RefinementJobPayloadSchema = z.object({
     assigned_agent: z.string(),
     original_task_id: z.string().optional(),
   })),
+  traceparent: traceparentField,
 });
 
 export const PdfJobPayloadSchema = z.object({
@@ -47,6 +58,7 @@ export const PdfJobPayloadSchema = z.object({
   correlation_id: z.string().uuid().optional(),
   research_project_id: z.string().uuid(),
   report_version_id: z.string().uuid(),
+  traceparent: traceparentField,
 });
 
 export const EmbeddingsJobPayloadSchema = z.object({
