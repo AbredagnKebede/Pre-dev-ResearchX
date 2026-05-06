@@ -1,4 +1,13 @@
-import { Injectable, Logger, NotFoundException, BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  NotFoundException,
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  HttpException,
+  HttpStatus,
+} from '@nestjs/common';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { ResearchQueue } from '../../common/queues/research.queue';
 import { ExportsQueue } from '../../common/queues/exports.queue';
@@ -10,11 +19,24 @@ import { ExportResearchDto } from './dto/export-research.dto';
 import { RetryPdfGenerationDto } from './dto/retry-pdf-generation.dto';
 import { RefinementService } from './services/refinement.service';
 import { VectorCleanupService } from './services/vector-cleanup.service';
+import { RetryRateLimiter } from './services/retry-rate-limiter.service';
+import { BACKEND_FLAGS } from '../../common/feature-flags';
 import { PrismaClientKnownRequestError } from '@prisma/client/runtime/library';
 import { v4 as uuidv4 } from 'uuid';
 
 const PDF_JOB_ATTEMPTS = parseInt(process.env.PDF_JOB_ATTEMPTS || '3', 10);
 const PDF_JOB_BACKOFF_DELAY_MS = parseInt(process.env.PDF_JOB_BACKOFF_DELAY_MS || '10000', 10);
+
+const TASK_JOB_ATTEMPTS = parseInt(process.env.TASK_JOB_ATTEMPTS || '3', 10);
+const TASK_JOB_BACKOFF_DELAY_MS = parseInt(
+  process.env.TASK_JOB_BACKOFF_DELAY_MS || '30000',
+  10,
+);
+
+// Step 12 — hard cap on per-section retries to prevent poison-task loops.
+// Mirrors workers/shared MAX_TASK_ATTEMPTS but kept independent because the
+// API never imports from the workers package.
+const MAX_TASK_ATTEMPTS = parseInt(process.env.MAX_TASK_ATTEMPTS || '5', 10);
 
 @Injectable()
 export class ResearchService {
@@ -28,6 +50,7 @@ export class ResearchService {
     private refinementService: RefinementService,
     private vectorCleanupService: VectorCleanupService,
     private s3Service: S3Service,
+    private retryRateLimiter: RetryRateLimiter,
   ) {}
 
   /**
@@ -64,6 +87,34 @@ export class ResearchService {
         jobId: `submission-${researchProject.id}`,
       },
     );
+
+    // Step 18 — populate the research_workflow shadow row in parallel with
+    // the submission enqueue. Errors here must not fail the submission; we
+    // log and continue so the existing pipeline is never blocked by the new
+    // shadow table. The workflow row is read-only for reconcilers during the
+    // shadow phase (Steps 18-19); callers only act on it after Step 20 cutover.
+    if (BACKEND_FLAGS.WORKFLOW_SHADOW) {
+      this.prisma.researchWorkflow
+        .upsert({
+          where: { researchProjectId: researchProject.id },
+          create: {
+            researchProjectId: researchProject.id,
+            phase: 'submitted',
+            correlationId,
+            totalTasks: 0,
+            terminalTasks: 0,
+          },
+          update: {
+            phase: 'submitted',
+            correlationId,
+          },
+        })
+        .catch((err) =>
+          this.logger.warn(
+            `[Step 18] Failed to create research_workflow shadow row: ${err instanceof Error ? err.message : String(err)}`,
+          ),
+        );
+    }
 
     return {
       id: researchProject.id,
@@ -1067,6 +1118,174 @@ export class ResearchService {
       deletion_id: deletionId,
       status: 'queued' as const,
       message: 'Research project deletion queued successfully.',
+    };
+  }
+
+  /**
+   * Step 12 — Per-Section Retry
+   * =====================================================================
+   * Re-runs a SINGLE failed research task without rebuilding the whole
+   * project decomposition. Distinct from `refineResearch`, which creates a
+   * new report version and routes through synthesis. This endpoint targets
+   * the recovery flow: "task X timed out / hit a transient provider error,
+   * retry it in place."
+   *
+   * Guardrails (in order of evaluation — each fails fast):
+   *   1. Feature flag `RESILIENCE_V1_PER_SECTION_RETRY` must be ON.
+   *   2. Project access (owner OR active team member).
+   *   3. Task exists and belongs to the project (no cross-project leakage).
+   *   4. Task is in `failed` state (the only retryable terminal state for
+   *      tasks; `processing` is owned by a worker, `completed` should use
+   *      refinement, `pending` is already queued).
+   *   5. Project has not exceeded its LLM budget (Step 10) — refusing now
+   *      surfaces the cap to the user instead of silently failing inside
+   *      the worker.
+   *   6. `attemptsMade < MAX_TASK_ATTEMPTS` — poison-task circuit breaker.
+   *   7. Rate-limiter allows the retry (per-task cooldown + per-project
+   *      sliding window). 429 with `retry_after_seconds` header value.
+   *
+   * State transition:
+   *   `failed` → `pending`, `errorMessage = NULL`, `currentJobId = NULL`,
+   *   `version` incremented for CAS. `attemptsMade` is NOT touched here —
+   *   the worker increments it via `claimOrReclaimTask`. This keeps a single
+   *   source of truth for attempts.
+   *
+   * Idempotency: BullMQ `jobId` is `task-{rowId}-retry-{attemptsMade}-{ts}`.
+   * The timestamp ensures a second click after the cooldown gets a new ID
+   * (so BullMQ doesn't dedupe with the previous retry); the per-task
+   * cooldown is the actual deduplication mechanism for back-to-back clicks.
+   */
+  async retrySingleTask(
+    researchProjectId: string,
+    taskRowId: string,
+    userId: string,
+  ) {
+    if (!BACKEND_FLAGS.PER_SECTION_RETRY) {
+      throw new HttpException(
+        'Per-section retry is not enabled.',
+        HttpStatus.NOT_IMPLEMENTED,
+      );
+    }
+
+    await this.checkProjectAccess(researchProjectId, userId);
+
+    const task = await this.prisma.researchTask.findUnique({
+      where: { id: taskRowId },
+      select: {
+        id: true,
+        researchProjectId: true,
+        taskId: true,
+        taskName: true,
+        assignedAgent: true,
+        status: true,
+        attemptsMade: true,
+        version: true,
+        refinementVersionId: true,
+      },
+    });
+
+    if (!task || task.researchProjectId !== researchProjectId) {
+      throw new NotFoundException('Task not found in this research project');
+    }
+
+    if (task.status !== 'failed') {
+      throw new BadRequestException(
+        `Task ${task.taskId} is not eligible for retry (status: ${task.status}). Only failed tasks can be retried.`,
+      );
+    }
+
+    if (task.attemptsMade >= MAX_TASK_ATTEMPTS) {
+      throw new BadRequestException(
+        `Task ${task.taskId} has exhausted its retry budget (${task.attemptsMade}/${MAX_TASK_ATTEMPTS} attempts).`,
+      );
+    }
+
+    const projectBudget = await this.prisma.researchProject.findUnique({
+      where: { id: researchProjectId },
+      select: { budgetExceededAt: true },
+    });
+
+    if (projectBudget?.budgetExceededAt) {
+      throw new BadRequestException(
+        'Project has exceeded its LLM execution budget. Retry is unavailable.',
+      );
+    }
+
+    const limit = await this.retryRateLimiter.tryAcquire(
+      researchProjectId,
+      taskRowId,
+    );
+    if (!limit.allowed) {
+      const retryAfter = limit.retryAfterSeconds ?? 60;
+      throw new HttpException(
+        {
+          statusCode: HttpStatus.TOO_MANY_REQUESTS,
+          error: 'Too Many Requests',
+          message: `Retry rate limit hit (${limit.reason}). Try again in ${retryAfter}s.`,
+          retry_after_seconds: retryAfter,
+        },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+
+    // CAS reset: failed → pending, only if version unchanged. If a worker
+    // has reclaimed the task between our SELECT and UPDATE, this no-ops
+    // safely and we surface a 409.
+    const reset = await this.prisma.researchTask.updateMany({
+      where: {
+        id: task.id,
+        status: 'failed',
+        version: task.version,
+      },
+      data: {
+        status: 'pending',
+        errorMessage: null,
+        currentJobId: null,
+        version: { increment: 1 },
+      },
+    });
+
+    if (reset.count === 0) {
+      throw new ConflictException(
+        'Task state changed concurrently — refresh and try again.',
+      );
+    }
+
+    const jobId = `task-${task.id}-retry-${task.attemptsMade}-${Date.now()}`;
+    await this.researchQueue.tasksQueue.add(
+      'process-task',
+      {
+        job_id: jobId,
+        correlation_id: uuidv4(),
+        research_project_id: researchProjectId,
+        task_row_id: task.id,
+        task_id: task.taskId,
+        task_name: task.taskName,
+        assigned_agent: task.assignedAgent,
+        refinement_version_id: task.refinementVersionId,
+        retry_origin: 'per_section_endpoint',
+      },
+      {
+        jobId,
+        attempts: TASK_JOB_ATTEMPTS,
+        backoff: { type: 'exponential', delay: TASK_JOB_BACKOFF_DELAY_MS },
+        removeOnComplete: { count: 50 },
+        removeOnFail: { count: 200 },
+      },
+    );
+
+    this.logger.log(
+      `Per-section retry queued: project=${researchProjectId} task=${task.id} attempt=${task.attemptsMade + 1} job=${jobId}`,
+    );
+
+    return {
+      research_project_id: researchProjectId,
+      task_row_id: task.id,
+      task_name: task.taskName,
+      assigned_agent: task.assignedAgent,
+      job_id: jobId,
+      status: 'queued' as const,
+      attempt_number: task.attemptsMade + 1,
     };
   }
 

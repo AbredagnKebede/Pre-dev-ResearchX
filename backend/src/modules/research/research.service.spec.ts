@@ -34,6 +34,7 @@ describe('ResearchService - deleteResearchProject', () => {
       {} as RefinementService,
       {} as VectorCleanupService,
       {} as S3Service,
+      { tryAcquire: jest.fn() } as any,
     );
   });
 
@@ -129,6 +130,7 @@ describe('ResearchService - submitResearch', () => {
       {} as RefinementService,
       {} as VectorCleanupService,
       {} as S3Service,
+      { tryAcquire: jest.fn() } as any,
     );
   });
 
@@ -177,6 +179,7 @@ describe('ResearchService - getResearchStatus', () => {
       {} as RefinementService,
       {} as VectorCleanupService,
       {} as S3Service,
+      { tryAcquire: jest.fn() } as any,
     );
   });
 
@@ -258,6 +261,7 @@ describe('ResearchService - refineResearch', () => {
       refinementService as unknown as RefinementService,
       vectorCleanupService as unknown as VectorCleanupService,
       {} as S3Service,
+      { tryAcquire: jest.fn() } as any,
     );
 
     prisma.researchProject.findFirst.mockResolvedValue({
@@ -356,6 +360,7 @@ describe('ResearchService - retryPdfGeneration', () => {
       {} as RefinementService,
       {} as VectorCleanupService,
       {} as S3Service,
+      { tryAcquire: jest.fn() } as any,
     );
   });
 

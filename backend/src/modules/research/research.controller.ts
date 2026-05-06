@@ -21,6 +21,7 @@ import { ResearchProjectResponseDto, ResearchStatusResponseDto, ResearchListResp
 import { RollbackResearchDto } from './dto/rollback-research.dto';
 import { ExportResearchDto } from './dto/export-research.dto';
 import { RetryPdfGenerationDto } from './dto/retry-pdf-generation.dto';
+import { RetryTaskResponseDto } from './dto/retry-task.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { S3Service } from '../../common/s3/s3.service';
@@ -278,6 +279,42 @@ export class ResearchController {
       dto.target_version_id,
       userId,
     );
+  }
+
+  /**
+   * Step 12 — Per-Section Retry endpoint.
+   * Retries a single failed research task in place. See the service-level
+   * comment on `retrySingleTask` for the full guardrail list.
+   */
+  @Post(':id/tasks/:taskRowId/retry')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({ summary: 'Retry a single failed research task (per-section retry)' })
+  @ApiResponse({
+    status: 202,
+    description: 'Retry job queued successfully',
+    type: RetryTaskResponseDto,
+  })
+  @ApiResponse({
+    status: 400,
+    description: 'Task not eligible for retry (wrong status, attempts exhausted, or budget exceeded)',
+  })
+  @ApiResponse({
+    status: 403,
+    description: 'User does not have access to this research project',
+  })
+  @ApiResponse({ status: 404, description: 'Research project or task not found' })
+  @ApiResponse({ status: 409, description: 'Task state changed concurrently' })
+  @ApiResponse({
+    status: 429,
+    description: 'Retry rate limit hit — see retry_after_seconds in response body',
+  })
+  @ApiResponse({ status: 501, description: 'Per-section retry feature flag is OFF' })
+  async retrySingleTask(
+    @CurrentUser('sub') userId: string,
+    @Param('id') researchId: string,
+    @Param('taskRowId') taskRowId: string,
+  ): Promise<RetryTaskResponseDto> {
+    return this.researchService.retrySingleTask(researchId, taskRowId, userId);
   }
 
   @Post(':id/retry-pdf')
