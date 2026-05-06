@@ -44,7 +44,11 @@ lerna-debug.log*
 *.tsbuildinfo
 
 # Prisma
-backend/prisma/migrations/
+# Migration files are part of the schema source-of-truth and MUST be tracked.
+# Without committed migrations, prod schema drifts silently from the repo and
+# `prisma migrate deploy` becomes a no-op. Do NOT re-add the migrations dir
+# back here. If you need to ignore a specific dev-only artifact, narrow it.
+backend/prisma/migrations/migration_lock.toml.dev-backup
 
 # Docker
 .dockerignore
@@ -58,6 +62,7 @@ docs/Component_Builder_Prompts/*.md
 docs/explanation_only/
 docs/big_bang
 docs/resilience_implementation_plan/
+docs/resilience_implementation_plan_v1/
 
 #test files
 storage/

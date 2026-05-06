@@ -6,59 +6,129 @@ on:
   pull_request:
     branches: [main, develop]
 
+env:
+  # Centralised so any new job inherits the same Node + Prisma context.
+  NODE_VERSION: '20.x'
+  # Used by Prisma in jobs that need a real DB (migrate-drift, integration tests).
+  # Per-job services bind to localhost:5432 / localhost:6379.
+  CI_POSTGRES_URL: 'postgresql://researchx:researchx@localhost:5432/researchx_ci?schema=public'
+  CI_REDIS_URL: 'redis://localhost:6379/0'
+
 jobs:
-  lint-and-typecheck:
-    name: Lint and Typecheck
+  # -----------------------------------------------------------------------
+  # 1. Lint, format, typecheck — fail fast on code-quality regressions.
+  # -----------------------------------------------------------------------
+  lint-typecheck:
+    name: Lint · Format · Typecheck
     runs-on: ubuntu-latest
-
-    strategy:
-      matrix:
-        node-version: [20.x]
-
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js ${{ matrix.node-version }}
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version: ${{ matrix.node-version }}
+          node-version: ${{ env.NODE_VERSION }}
           cache: 'npm'
-
-      - name: Install dependencies
+      # `npm ci` triggers the workspace-root `postinstall` which runs
+      # `prisma generate`. Without this, every typecheck job would fail on
+      # references to models added since the last cached client.
+      - name: Install dependencies (runs prisma generate via postinstall)
         run: npm ci
-
-      - name: Run ESLint
+      - name: ESLint
         run: npm run lint
-
-      - name: Check Prettier formatting
+      - name: Prettier (check only)
         run: npm run format:check
-
-      - name: Run TypeScript typecheck
+      - name: TypeScript typecheck (all workspaces)
         run: npm run typecheck
 
-  test:
-    name: Test
+  # -----------------------------------------------------------------------
+  # 2. Schema drift gate — fails CI if schema.prisma and migrations are out
+  #    of sync. This is what prevents the "no migrations directory" gap from
+  #    silently re-emerging.
+  # -----------------------------------------------------------------------
+  schema-drift:
+    name: Prisma · Migration drift
     runs-on: ubuntu-latest
-    needs: lint-and-typecheck
-
-    strategy:
-      matrix:
-        node-version: [20.x]
-
+    needs: lint-typecheck
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: researchx
+          POSTGRES_PASSWORD: researchx
+          POSTGRES_DB: researchx_ci
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js ${{ matrix.node-version }}
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version: ${{ matrix.node-version }}
+          node-version: ${{ env.NODE_VERSION }}
           cache: 'npm'
+      - run: npm ci
+      - name: Apply migrations to ephemeral DB
+        env:
+          DATABASE_URL: ${{ env.CI_POSTGRES_URL }}
+        run: npx prisma migrate deploy --schema=backend/prisma/schema.prisma
+      # If `schema.prisma` was changed without a corresponding migration, the
+      # diff is non-empty → exit code 2 → CI fails. This is the single hardest
+      # gate against drift returning.
+      - name: Diff schema vs applied migrations
+        env:
+          DATABASE_URL: ${{ env.CI_POSTGRES_URL }}
+        run: |
+          npx prisma migrate diff \
+            --from-url "$DATABASE_URL" \
+            --to-schema-datamodel ./backend/prisma/schema.prisma \
+            --exit-code
 
-      - name: Install dependencies
-        run: npm ci
-
+  # -----------------------------------------------------------------------
+  # 3. Unit tests — DB/Redis-free (mocked). No `continue-on-error` so red
+  #    tests block merges. Each workspace runs in parallel for fast feedback.
+  # -----------------------------------------------------------------------
+  unit-tests:
+    name: Unit tests · ${{ matrix.workspace }}
+    runs-on: ubuntu-latest
+    needs: lint-typecheck
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - workspace: backend
+            cmd: 'npm test --workspace=backend'
+          - workspace: research-worker
+            cmd: 'npm test --workspace=workers/research-worker'
+          - workspace: pdf-worker
+            cmd: 'npm test --workspace=workers/pdf-worker'
+          - workspace: retention-worker
+            cmd: 'npm test --workspace=workers/retention-worker --if-present'
+          - workspace: embeddings-worker
+            cmd: 'npm test --workspace=workers/embeddings-worker --if-present'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+      - run: npm ci
       - name: Run tests
-        run: npm run test
-        continue-on-error: true
+        run: ${{ matrix.cmd }}
+
+  # -----------------------------------------------------------------------
+  # 4. Build — production builds for every workspace. Catches dist-time
+  #    errors that `tsc --noEmit` doesn't (e.g. NestJS DI metadata).
+  # -----------------------------------------------------------------------
+  build:
+    name: Build · all workspaces
+    runs-on: ubuntu-latest
+    needs: [lint-typecheck, unit-tests]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+      - run: npm ci
+      - run: npm run build
