@@ -31,7 +31,7 @@ function makeProvider(response: any, capabilities: Record<string, boolean> = {})
   };
 }
 
-function makeAdapter(deps?: { providerResponse?: any }) {
+function makeAdapter(deps?: { providerResponse?: any; tokenUsage?: any }) {
   const response = deps?.providerResponse ?? {
     content: 'ok',
     model: 'gemini-1.5-flash',
@@ -39,7 +39,7 @@ function makeAdapter(deps?: { providerResponse?: any }) {
     usage: { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 },
   };
 
-  const tokenUsage = {
+  const tokenUsage = deps?.tokenUsage ?? {
     recordUsage: jest.fn().mockResolvedValue(undefined),
   };
   const rateLimiter = {
@@ -870,5 +870,208 @@ describe('LLMAdapterService — legacy rate-limit gate (PR 4)', () => {
     adapter.setSkipLegacyRateLimit(false);
     await adapter.chat({ messages: [{ role: 'user', content: 'hi' }] } as any);
     expect(rateLimiter.acquire).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('LLMAdapterService — per-key cost emission (PR 5)', () => {
+  test('emits `llm_keypool_tokens_total` when provider response carries `key_id`', async () => {
+    const { adapter } = makeAdapter({
+      providerResponse: {
+        content: 'ok',
+        model: 'gemini-2.5-flash',
+        provider: 'google',
+        usage: { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 },
+        key_id: 'abc12345',
+      },
+    });
+
+    const calls: Array<{
+      name: string;
+      labels?: Record<string, unknown>;
+      value?: number;
+    }> = [];
+    adapter.setMetrics({
+      increment: (name, labels, value) => calls.push({ name, labels, value }),
+    });
+
+    await adapter.chat({ messages: [{ role: 'user', content: 'hi' }] } as any);
+
+    const tokenMetrics = calls.filter((c) => c.name === 'llm_keypool_tokens_total');
+    expect(tokenMetrics).toHaveLength(1);
+    expect(tokenMetrics[0]!.labels).toEqual({
+      provider: 'google',
+      key_id: 'abc12345',
+      model: 'gemini-2.5-flash',
+      op: 'chat',
+    });
+    expect(tokenMetrics[0]!.value).toBe(30);
+  });
+
+  test('persists `keyId` to TokenUsageService when the pool leased a key', async () => {
+    const recordUsage = jest.fn().mockResolvedValue(undefined);
+    const { adapter } = makeAdapter({
+      providerResponse: {
+        content: 'ok',
+        model: 'gemini-2.5-flash',
+        provider: 'google',
+        usage: { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 },
+        key_id: 'abc12345',
+      },
+      tokenUsage: { recordUsage } as any,
+    });
+
+    await adapter.chat({ messages: [{ role: 'user', content: 'hi' }] } as any);
+
+    expect(recordUsage).toHaveBeenCalledTimes(1);
+    expect(recordUsage.mock.calls[0]![0]).toMatchObject({
+      provider: 'google',
+      model: 'gemini-2.5-flash',
+      operation: 'chat',
+      totalTokens: 30,
+      keyId: 'abc12345',
+    });
+  });
+
+  test('persists undefined `keyId` on the legacy single-client path', async () => {
+    const recordUsage = jest.fn().mockResolvedValue(undefined);
+    const { adapter } = makeAdapter({ tokenUsage: { recordUsage } as any });
+
+    await adapter.chat({ messages: [{ role: 'user', content: 'hi' }] } as any);
+
+    expect(recordUsage).toHaveBeenCalledTimes(1);
+    expect(recordUsage.mock.calls[0]![0].keyId).toBeUndefined();
+  });
+
+  test('does NOT emit per-key metric when response lacks `key_id` (legacy path)', async () => {
+    const { adapter } = makeAdapter();
+    const calls: Array<{ name: string }> = [];
+    adapter.setMetrics({
+      increment: (name) => calls.push({ name }),
+    });
+
+    await adapter.chat({ messages: [{ role: 'user', content: 'hi' }] } as any);
+
+    expect(calls.find((c) => c.name === 'llm_keypool_tokens_total')).toBeUndefined();
+  });
+
+  test('emits per-key metric on the embed path too', async () => {
+    const { adapter } = makeAdapter({
+      providerResponse: {
+        embeddings: [[0.1, 0.2]],
+        model: 'gemini-embedding-001',
+        provider: 'google',
+        usage: { total_tokens: 5 },
+        key_id: 'xyz98765',
+      },
+    });
+    const calls: Array<{ name: string; labels?: Record<string, unknown>; value?: number }> = [];
+    adapter.setMetrics({
+      increment: (name, labels, value) => calls.push({ name, labels, value }),
+    });
+
+    await adapter.embed({ input: 'hi' } as any);
+
+    const tokenMetrics = calls.filter((c) => c.name === 'llm_keypool_tokens_total');
+    expect(tokenMetrics).toHaveLength(1);
+    expect(tokenMetrics[0]!.labels).toEqual({
+      provider: 'google',
+      key_id: 'xyz98765',
+      model: 'gemini-embedding-001',
+      op: 'embed',
+    });
+    expect(tokenMetrics[0]!.value).toBe(5);
+  });
+});
+
+describe('LLMAdapterService — llm.chat span enrichment (PR 6)', () => {
+  test('success span carries `keyId` when the pool leased a key', async () => {
+    const { adapter } = makeAdapter({
+      providerResponse: {
+        content: 'ok',
+        model: 'gemini-2.5-flash',
+        provider: 'google',
+        usage: { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 },
+        key_id: 'abc12345',
+      },
+    });
+    const logs: string[] = [];
+    const origLog = (adapter as any).logger.log.bind((adapter as any).logger);
+    (adapter as any).logger.log = (msg: string) => {
+      logs.push(msg);
+      origLog(msg);
+    };
+
+    await adapter.chat({ messages: [{ role: 'user', content: 'hi' }] } as any);
+
+    const spanLog = logs.find(
+      (l) => l.includes('"span":"llm.chat"') && l.includes('"status":"ok"'),
+    );
+    expect(spanLog).toBeDefined();
+    expect(spanLog).toContain('"keyId":"abc12345"');
+  });
+
+  test('success span omits `keyId` field on the legacy single-client path', async () => {
+    const { adapter } = makeAdapter();
+    const logs: string[] = [];
+    const origLog = (adapter as any).logger.log.bind((adapter as any).logger);
+    (adapter as any).logger.log = (msg: string) => {
+      logs.push(msg);
+      origLog(msg);
+    };
+
+    await adapter.chat({ messages: [{ role: 'user', content: 'hi' }] } as any);
+
+    const spanLog = logs.find(
+      (l) => l.includes('"span":"llm.chat"') && l.includes('"status":"ok"'),
+    );
+    expect(spanLog).toBeDefined();
+    expect(spanLog).not.toContain('"keyId"');
+  });
+
+  test('error span carries `keyPoolExhausted:true` when all keys are exhausted', async () => {
+    const { LLMProviderKeysExhaustedError } = require('../errors/llm.errors');
+    const exhausted = new LLMProviderKeysExhaustedError(
+      'google',
+      { provider: 'google', total: 5, available: 0, cooling: 3, long_cool: 2, revoked: 0 },
+      45,
+    );
+
+    const { adapter } = makeAdapter();
+    // Replace the google provider with one that throws the exhaustion error.
+    (adapter as any).providers.set('google', {
+      getProviderName: () => 'google',
+      getCapabilities: () => ({
+        chat: true,
+        embed: true,
+        jsonSchema: true,
+        toolCalling: true,
+        structuredOutput: true,
+      }),
+      chat: jest.fn().mockRejectedValue(exhausted),
+      embed: jest.fn(),
+      checkHealth: jest.fn().mockResolvedValue({ healthy: true }),
+    });
+
+    const logs: string[] = [];
+    const origLog = (adapter as any).logger.log.bind((adapter as any).logger);
+    (adapter as any).logger.log = (msg: string) => {
+      logs.push(msg);
+      origLog(msg);
+    };
+
+    try {
+      await adapter.chat({ messages: [{ role: 'user', content: 'hi' }] } as any);
+    } catch {
+      /* expected — provider chain may fail over to others which also error */
+    }
+
+    const exhaustedSpan = logs.find(
+      (l) =>
+        l.includes('"span":"llm.chat"') &&
+        l.includes('"status":"error"') &&
+        l.includes('"keyPoolExhausted":true'),
+    );
+    expect(exhaustedSpan).toBeDefined();
+    expect(exhaustedSpan).toContain('"keyPoolSnapshot"');
   });
 });

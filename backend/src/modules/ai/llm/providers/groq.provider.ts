@@ -96,7 +96,10 @@ export class GroqProvider implements LLMProvider {
     if (this.poolEnabled && this.keyPool && this.keyClients) {
       return this.keyPool.withKey<ChatResponse>(
         'groq',
-        (lease) => this.doChat(this.resolveClient(lease), params, model),
+        async (lease) => {
+          const response = await this.doChat(this.resolveClient(lease), params, model);
+          return { ...response, key_id: lease.keyId };
+        },
         {
           model,
           perKeyRpmCap: this.rpmCapFor(model),

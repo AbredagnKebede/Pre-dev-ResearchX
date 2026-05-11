@@ -81,6 +81,79 @@ describe('attempt metadata', () => {
     expect(metadata.output_hash).toMatch(/^[0-9a-f]{64}$/);
   });
 
+  it('records `key_id` on metadata when the response carries one (pool path)', () => {
+    const metadata = buildAgentAttemptMetadata({
+      agentId: 'engineering_ai',
+      messages: [{ role: 'user', content: 'hi' }],
+      params: { temperature: 0.3 },
+      response: {
+        content: 'ok',
+        provider: 'google',
+        model: 'gemini-1.5-flash',
+        usage: { prompt_tokens: 1, completion_tokens: 2, total_tokens: 3 },
+        key_id: 'abc12345',
+      },
+      parsedOutput: {},
+      markdownReport: '',
+    });
+    expect(metadata.key_id).toBe('abc12345');
+  });
+
+  it('leaves `key_id` undefined on the legacy single-client path', () => {
+    const metadata = buildAgentAttemptMetadata({
+      agentId: 'engineering_ai',
+      messages: [{ role: 'user', content: 'hi' }],
+      params: { temperature: 0.3 },
+      response: {
+        content: 'ok',
+        provider: 'google',
+        model: 'gemini-1.5-flash',
+        usage: { prompt_tokens: 1, completion_tokens: 2, total_tokens: 3 },
+      },
+      parsedOutput: {},
+      markdownReport: '',
+    });
+    expect(metadata.key_id).toBeUndefined();
+  });
+
+  it('does NOT include `key_id` in input_hash or output_hash (§6.4 invariant)', () => {
+    // This is the hard invariant: changing the leased key must never change
+    // the canonical hash of a report version. Otherwise rolling back a
+    // report becomes impossible the moment the keypool is enabled.
+    const baseArgs = {
+      agentId: 'engineering_ai',
+      messages: [{ role: 'user' as const, content: 'identical' }],
+      params: { temperature: 0.3 },
+      parsedOutput: { ans: 'same' },
+      markdownReport: '## Same',
+    };
+
+    const withoutKey = buildAgentAttemptMetadata({
+      ...baseArgs,
+      response: {
+        content: 'ok',
+        provider: 'google',
+        model: 'gemini-1.5-flash',
+        usage: { prompt_tokens: 1, completion_tokens: 2, total_tokens: 3 },
+      },
+    });
+    const withKey = buildAgentAttemptMetadata({
+      ...baseArgs,
+      response: {
+        content: 'ok',
+        provider: 'google',
+        model: 'gemini-1.5-flash',
+        usage: { prompt_tokens: 1, completion_tokens: 2, total_tokens: 3 },
+        key_id: 'abc12345',
+      },
+    });
+
+    expect(withKey.input_hash).toBe(withoutKey.input_hash);
+    expect(withKey.output_hash).toBe(withoutKey.output_hash);
+    expect(withKey.key_id).toBe('abc12345');
+    expect(withoutKey.key_id).toBeUndefined();
+  });
+
   it('attaches metadata without dropping existing result data', () => {
     const attached = attachAttemptMetadata(
       { finding: 'high demand' },

@@ -30,6 +30,15 @@ export interface AttemptMetadata {
   output_hash: string;
   llm_audit?: LLMAuditMetadata;
   repair_attempts?: RepairAttemptMetadata[];
+  /**
+   * SHA-256 prefix of the API key that produced this attempt — informational
+   * only. Strictly NOT part of `input_hash` or `output_hash` (see §6.4 of the
+   * multi-key rotation architecture): including it would invalidate every
+   * report version produced before the pool was enabled, breaking forensic
+   * comparability. Populated only when the request was leased through the
+   * key pool.
+   */
+  key_id?: string;
 }
 
 function canonicalize(value: unknown): unknown {
@@ -87,6 +96,10 @@ export function buildAgentAttemptMetadata(args: {
 
   if (args.repairAttempts?.length) {
     metadata.repair_attempts = args.repairAttempts;
+  }
+
+  if (args.response.key_id) {
+    metadata.key_id = args.response.key_id;
   }
 
   return metadata;

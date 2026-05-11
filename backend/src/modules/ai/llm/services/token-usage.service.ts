@@ -10,6 +10,13 @@ export interface TokenUsageRecord {
   promptTokens: number;
   completionTokens?: number;
   totalTokens: number;
+  /**
+   * SHA-256 prefix of the API key that fulfilled this request. Only set when
+   * the request was leased through `LLMKeyPoolService.withKey`; the legacy
+   * single-client path leaves this undefined and the column stays NULL.
+   * Indexed as `(key_id, created_at)` for "spend per key over time" queries.
+   */
+  keyId?: string;
 }
 
 @Injectable()
@@ -30,6 +37,7 @@ export class TokenUsageService {
           completionTokens: record.completionTokens,
           totalTokens: record.totalTokens,
           usedUserApiKey: false,
+          keyId: record.keyId,
         },
       });
     } catch (error) {

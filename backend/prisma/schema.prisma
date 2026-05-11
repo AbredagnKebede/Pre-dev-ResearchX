@@ -570,6 +570,11 @@ model LLMTokenUsage {
   completionTokens Int?     @map("completion_tokens")
   totalTokens      Int      @map("total_tokens")
   usedUserApiKey   Boolean  @default(false) @map("used_user_api_key")
+  // SHA-256 prefix of the API key that fulfilled this request. NULL for rows
+  // written before the multi-key rotation pool was enabled, and for any path
+  // that still uses the legacy single-client provider. Indexed because the
+  // canonical operator query is "spend per key over a window."
+  keyId            String?  @map("key_id") @db.VarChar(16)
   createdAt        DateTime @default(now()) @map("created_at") @db.Timestamp(6)
 
   // Relations
@@ -578,6 +583,7 @@ model LLMTokenUsage {
   @@index([userId], name: "idx_llm_token_usage_user")
   @@index([provider], name: "idx_llm_token_usage_provider")
   @@index([createdAt], name: "idx_llm_token_usage_created")
+  @@index([keyId, createdAt], name: "idx_llm_token_usage_key_created")
   @@map("llm_token_usage")
 }
 

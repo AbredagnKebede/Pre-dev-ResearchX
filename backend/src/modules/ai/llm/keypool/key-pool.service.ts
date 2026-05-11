@@ -11,11 +11,14 @@ import {
 } from '../errors/llm.errors';
 import type { KeyDescriptor, KeyPoolConfig } from './key-pool.config';
 import type {
+  KeyDetail,
   KeyLease,
   KeyOutcome,
   KeyPoolLoggerLike,
   KeyPoolMetricsLike,
   KeyPoolSnapshot,
+  KeyRestoreResult,
+  KeyState,
   WithKeyOptions,
 } from './key-pool.types';
 
@@ -267,6 +270,73 @@ if outcome == 'probe_failed' then
 end
 
 return 'unchanged'
+`;
+
+/**
+ * Per-key detail script — returns the full state of every key in the pool
+ * for a provider. Used by the admin GET endpoint so on-call can see exactly
+ * which key is cooling, for how long, and why. Read-only.
+ */
+const LUA_KEY_DETAILS = `
+local provider = ARGV[1]
+local now = redis.call('TIME')
+local nowMs = tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000)
+local results = {}
+
+for i = 2, #ARGV do
+  local keyId = ARGV[i]
+  local prefix = 'llm:keypool:' .. provider .. ':' .. keyId
+  local state = redis.call('GET', prefix .. ':state') or 'available'
+  local coolUntil = tonumber(redis.call('GET', prefix .. ':cooldown_at') or '0')
+  local inflight = tonumber(redis.call('GET', prefix .. ':inflight') or '0')
+  local failures = tonumber(redis.call('GET', prefix .. ':failures') or '0')
+  local probeAttempts = tonumber(redis.call('GET', prefix .. ':probe_attempts') or '0')
+  local consecutive429 = tonumber(redis.call('GET', prefix .. ':consecutive_429') or '0')
+
+  local effectiveState = state
+  local cooldownRemainingSec = 0
+  if (state == 'cooling' or state == 'long_cool') and coolUntil > 0 then
+    if nowMs >= coolUntil then
+      effectiveState = 'available'
+    else
+      cooldownRemainingSec = math.ceil((coolUntil - nowMs) / 1000)
+    end
+  end
+
+  table.insert(results, {
+    keyId,
+    state,
+    effectiveState,
+    tostring(cooldownRemainingSec),
+    tostring(inflight),
+    tostring(failures),
+    tostring(probeAttempts),
+    tostring(consecutive429),
+  })
+end
+
+return results
+`;
+
+/**
+ * Restore script — wipes every counter and forces state back to 'available'.
+ * Used by the admin restore endpoint after operator fixes a root cause
+ * (key rotated upstream, credits topped up, etc.).
+ */
+const LUA_RESTORE_KEY = `
+local provider = ARGV[1]
+local keyId = ARGV[2]
+local prefix = 'llm:keypool:' .. provider .. ':' .. keyId
+local prev = redis.call('GET', prefix .. ':state') or 'available'
+redis.call('SET', prefix .. ':state', 'available')
+redis.call('DEL',
+  prefix .. ':cooldown_at',
+  prefix .. ':failures',
+  prefix .. ':probe_attempts',
+  prefix .. ':consecutive_429',
+  prefix .. ':inflight'
+)
+return prev
 `;
 
 const LUA_SNAPSHOT = `
@@ -539,6 +609,18 @@ export class LLMKeyPoolService {
       ];
 
       const [total, available, cooling, long_cool, revoked] = result;
+
+      // Emit the per-state gauges on every snapshot read. This is the only
+      // call-site that has the authoritative counts, so the admin endpoint
+      // double-serves as the gauge refresh trigger. A scheduled emitter
+      // would be cleaner but adds a cross-process timer that we don't yet
+      // need — `GET /admin/llm/keys` is polled by dashboards anyway.
+      this.metrics?.setGauge?.('llm_keypool_keys_total', total, { provider });
+      this.metrics?.setGauge?.('llm_keypool_keys_available', available, { provider });
+      this.metrics?.setGauge?.('llm_keypool_keys_cooling', cooling, { provider });
+      this.metrics?.setGauge?.('llm_keypool_keys_long_cool', long_cool, { provider });
+      this.metrics?.setGauge?.('llm_keypool_keys_revoked', revoked, { provider });
+
       return { provider, total, available, cooling, long_cool, revoked };
     } catch (error) {
       this.logger.warn(
@@ -557,6 +639,118 @@ export class LLMKeyPoolService {
         revoked: 0,
       };
     }
+  }
+
+  /**
+   * Per-key state detail for the admin runbook. Returns one entry per
+   * configured key — including revoked / cooling keys so operators can see
+   * exactly which key is in which state and act on it.
+   *
+   * Fails by returning an empty array on Redis errors. The caller (admin
+   * controller) should surface this as a 503-equivalent because operators
+   * need accurate state to make decisions.
+   */
+  async getKeyDetails(provider: LLMProviderName): Promise<KeyDetail[]> {
+    const providerCfg = this.config.providers.get(provider);
+    if (!providerCfg || providerCfg.keys.length === 0) return [];
+
+    try {
+      const argv = [provider, ...providerCfg.keys.map((k) => k.id)];
+      const rows = (await this.redis.eval(LUA_KEY_DETAILS, 0, ...argv)) as Array<
+        [string, string, string, string, string, string, string, string]
+      >;
+
+      return rows.map(
+        ([
+          keyId,
+          state,
+          effectiveState,
+          cooldownRemainingSec,
+          inflight,
+          failures,
+          probeAttempts,
+          consecutive429,
+        ]) => ({
+          keyId,
+          state: state as KeyState,
+          effectiveState: effectiveState as KeyState,
+          cooldownRemainingSec: Number.parseInt(cooldownRemainingSec, 10),
+          inflight: Number.parseInt(inflight, 10),
+          failures: Number.parseInt(failures, 10),
+          probeAttempts: Number.parseInt(probeAttempts, 10),
+          consecutive429: Number.parseInt(consecutive429, 10),
+        }),
+      );
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      this.logger.warn(
+        `KeyPool getKeyDetails degraded for ${provider}; admin runbook will show no data. ${msg}`,
+      );
+      this.metrics?.increment('llm_keypool_redis_degraded_total', {
+        provider,
+        op: 'details',
+      });
+      return [];
+    }
+  }
+
+  /**
+   * Admin override — force a key back to `available` and wipe every counter.
+   *
+   * Used after an operator has fixed the upstream root cause (rotated a
+   * leaked key, topped up credits, etc.) and wants to immediately re-admit
+   * the key into rotation rather than wait out the long_cool TTL.
+   *
+   * Throws if the keyId is not present in the loaded config — preventing
+   * silently restoring a ghost key that won't survive a process restart.
+   */
+  async restoreKey(
+    provider: LLMProviderName,
+    keyId: string,
+  ): Promise<KeyRestoreResult> {
+    const providerCfg = this.config.providers.get(provider);
+    if (!providerCfg || providerCfg.keys.length === 0) {
+      throw new Error(`KeyPool: provider ${provider} has no keys configured`);
+    }
+    const known = providerCfg.keys.find((k) => k.id === keyId);
+    if (!known) {
+      throw new Error(`KeyPool: key_id ${keyId} not found for provider ${provider}`);
+    }
+
+    const previousState = (await this.redis.eval(
+      LUA_RESTORE_KEY,
+      0,
+      provider,
+      keyId,
+    )) as string;
+
+    this.logger.warn(
+      `KeyPool ADMIN RESTORE: ${provider}/${keyId} state ${previousState} → available (manual override)`,
+    );
+    this.metrics?.increment('llm_keypool_admin_restore_total', {
+      provider,
+      key_id: keyId,
+      previous_state: previousState,
+    });
+
+    return {
+      provider,
+      keyId,
+      previousState: previousState as KeyState,
+      restoredAt: Date.now(),
+    };
+  }
+
+  /**
+   * Exposes the configured key descriptors (id + slot only — value is
+   * redacted by `KeyDescriptor.toJSON`) so the admin controller can render
+   * a "what keys does this process know about" view without reaching into
+   * the raw secret material.
+   */
+  listConfiguredKeys(provider: LLMProviderName): Array<{ keyId: string; slot: number }> {
+    const providerCfg = this.config.providers.get(provider);
+    if (!providerCfg) return [];
+    return providerCfg.keys.map((k) => ({ keyId: k.id, slot: k.slot }));
   }
 
   /**

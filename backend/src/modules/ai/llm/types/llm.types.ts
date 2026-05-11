@@ -102,6 +102,14 @@ export interface ChatResponse {
   usage: TokenUsage;
   model: string;
   provider: LLMProviderName;
+  /**
+   * Identifier of the API key that fulfilled this request. Only populated
+   * when the request was leased through `LLMKeyPoolService.withKey`; absent
+   * when the legacy single-client path was used. Carries the SHA-256 prefix
+   * `key_id` (not the raw key value) so it is safe to log and emit as a
+   * metric label.
+   */
+  key_id?: string;
   structured_output_mode?: StructuredOutputMode;
   llm_audit?: LLMAuditMetadata;
   tool_calls?: Array<{
@@ -153,6 +161,8 @@ export interface EmbedResponse {
   usage: { total_tokens: number };
   model: string;
   provider: LLMProviderName;
+  /** See `ChatResponse.key_id` — same semantics for the embed path. */
+  key_id?: string;
 }
 
 export interface ProviderConfig {

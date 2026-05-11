@@ -763,6 +763,36 @@ describe('LLMKeyPoolService.getSnapshot', () => {
     });
   });
 
+  it('emits per-state gauges on every successful snapshot read (§4.8)', async () => {
+    const redis = makeFakeRedis(async () => [5, 2, 2, 1, 0, 17]);
+    const metrics = makeMetricSink();
+    const svc = new LLMKeyPoolService({
+      redis,
+      config: configWithKeys(),
+      metrics: metrics.sink,
+    });
+
+    await svc.getSnapshot('google');
+
+    const gauges = metrics.calls.gauge;
+    expect(
+      gauges.find((g) => g.name === 'llm_keypool_keys_total' && g.value === 5),
+    ).toBeTruthy();
+    expect(
+      gauges.find((g) => g.name === 'llm_keypool_keys_available' && g.value === 2),
+    ).toBeTruthy();
+    expect(
+      gauges.find((g) => g.name === 'llm_keypool_keys_cooling' && g.value === 2),
+    ).toBeTruthy();
+    expect(
+      gauges.find((g) => g.name === 'llm_keypool_keys_long_cool' && g.value === 1),
+    ).toBeTruthy();
+    expect(
+      gauges.find((g) => g.name === 'llm_keypool_keys_revoked' && g.value === 0),
+    ).toBeTruthy();
+    gauges.forEach((g) => expect(g.labels).toEqual({ provider: 'google' }));
+  });
+
   it('returns optimistic counts (everything available) when Redis errors', async () => {
     const redis = makeFakeRedis(async () => {
       throw new Error('redis-down');
@@ -817,5 +847,165 @@ describe('LLMKeyPoolService.isEnabled', () => {
 
     const svcDisabled = new LLMKeyPoolService({ redis, config: emptyConfig() });
     expect(svcDisabled.isEnabled()).toBe(false);
+  });
+});
+
+// =============================================================================
+// 7. Admin runbook surface (PR 5)
+// =============================================================================
+
+describe('LLMKeyPoolService.getKeyDetails', () => {
+  it('returns one row per configured key with parsed numeric fields', async () => {
+    const config = configWithKeys();
+    const keyIds = config.providers.get('google')!.keys.map((k) => k.id);
+    const redis = makeFakeRedis(async () =>
+      keyIds.map((id, i) => [
+        id,
+        i === 0 ? 'cooling' : 'available',
+        i === 0 ? 'cooling' : 'available',
+        i === 0 ? '45' : '0',
+        '2',
+        i === 0 ? '3' : '0',
+        '0',
+        i === 0 ? '2' : '0',
+      ]),
+    );
+    const svc = new LLMKeyPoolService({ redis, config });
+
+    const details = await svc.getKeyDetails('google');
+
+    expect(details).toHaveLength(3);
+    expect(details[0]).toEqual({
+      keyId: keyIds[0],
+      state: 'cooling',
+      effectiveState: 'cooling',
+      cooldownRemainingSec: 45,
+      inflight: 2,
+      failures: 3,
+      probeAttempts: 0,
+      consecutive429: 2,
+    });
+    expect(details[1]!.state).toBe('available');
+    expect(details[1]!.cooldownRemainingSec).toBe(0);
+  });
+
+  it('returns an empty array when the provider has no keys configured', async () => {
+    const redis = makeFakeRedis();
+    const svc = new LLMKeyPoolService({ redis, config: emptyConfig() });
+
+    expect(await svc.getKeyDetails('google')).toEqual([]);
+    expect(redis.eval).not.toHaveBeenCalled();
+  });
+
+  it('returns an empty array and records a degraded metric on Redis error', async () => {
+    const redis = makeFakeRedis(async () => {
+      throw new Error('redis-down');
+    });
+    const metrics = makeMetricSink();
+    const svc = new LLMKeyPoolService({
+      redis,
+      config: configWithKeys(),
+      metrics: metrics.sink,
+    });
+
+    expect(await svc.getKeyDetails('google')).toEqual([]);
+    expect(
+      metrics.calls.increment.some(
+        (c) =>
+          c.name === 'llm_keypool_redis_degraded_total' && c.labels?.op === 'details',
+      ),
+    ).toBe(true);
+  });
+});
+
+describe('LLMKeyPoolService.restoreKey', () => {
+  it('sends the right ARGV and returns the previous state from Lua', async () => {
+    const config = configWithKeys();
+    const keyId = config.providers.get('google')!.keys[0]!.id;
+    const redis = makeFakeRedis(async () => 'revoked');
+    const svc = new LLMKeyPoolService({ redis, config });
+
+    const result = await svc.restoreKey('google', keyId);
+
+    expect(result.previousState).toBe('revoked');
+    expect(result.provider).toBe('google');
+    expect(result.keyId).toBe(keyId);
+    expect(typeof result.restoredAt).toBe('number');
+
+    const [, , ...argv] = redis.eval.mock.calls[0]! as unknown as [
+      string,
+      number,
+      ...string[],
+    ];
+    expect(argv).toEqual(['google', keyId]);
+  });
+
+  it('emits a critical audit metric and logs at WARN', async () => {
+    const config = configWithKeys();
+    const keyId = config.providers.get('google')!.keys[0]!.id;
+    const redis = makeFakeRedis(async () => 'cooling');
+    const metrics = makeMetricSink();
+    const logger = makeLogger();
+    const svc = new LLMKeyPoolService({
+      redis,
+      config,
+      metrics: metrics.sink,
+      logger: logger.sink,
+    });
+
+    await svc.restoreKey('google', keyId);
+
+    expect(metrics.calls.increment).toContainEqual(
+      expect.objectContaining({
+        name: 'llm_keypool_admin_restore_total',
+        labels: expect.objectContaining({
+          provider: 'google',
+          key_id: keyId,
+          previous_state: 'cooling',
+        }),
+      }),
+    );
+    expect(logger.lines.some((l) => l.level === 'warn' && l.message.includes('ADMIN RESTORE'))).toBe(
+      true,
+    );
+  });
+
+  it('throws when the keyId is not in the loaded config (no ghost restore)', async () => {
+    const redis = makeFakeRedis();
+    const svc = new LLMKeyPoolService({ redis, config: configWithKeys() });
+
+    await expect(svc.restoreKey('google', 'ghost00')).rejects.toThrow(/not found/);
+    expect(redis.eval).not.toHaveBeenCalled();
+  });
+
+  it('throws when the provider has no keys at all', async () => {
+    const redis = makeFakeRedis();
+    const svc = new LLMKeyPoolService({ redis, config: emptyConfig() });
+
+    await expect(svc.restoreKey('google', 'anything')).rejects.toThrow(/no keys configured/);
+  });
+});
+
+describe('LLMKeyPoolService.listConfiguredKeys', () => {
+  it('returns id + slot for every key, with the raw value redacted', () => {
+    const config = configWithKeys();
+    const redis = makeFakeRedis();
+    const svc = new LLMKeyPoolService({ redis, config });
+
+    const list = svc.listConfiguredKeys('google');
+
+    expect(list).toHaveLength(3);
+    list.forEach((entry) => {
+      expect(entry).toHaveProperty('keyId');
+      expect(entry).toHaveProperty('slot');
+      expect(entry).not.toHaveProperty('value');
+    });
+    expect(list.map((e) => e.slot).sort()).toEqual([0, 1, 2]);
+  });
+
+  it('returns an empty array for providers without configured keys', () => {
+    const redis = makeFakeRedis();
+    const svc = new LLMKeyPoolService({ redis, config: emptyConfig() });
+    expect(svc.listConfiguredKeys('groq')).toEqual([]);
   });
 });

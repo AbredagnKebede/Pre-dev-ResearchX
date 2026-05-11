@@ -22,6 +22,7 @@ import {
   LLMAllProvidersFailedError,
   LLMResourceLimitError,
   LLMPermanentError,
+  LLMProviderKeysExhaustedError,
 } from '../errors/llm.errors';
 import { retryWithBackoff } from '../utils/retry.util';
 import { TokenUsageService } from './token-usage.service';
@@ -425,6 +426,10 @@ export class LLMAdapterService {
         // Step 15 — emit LLM span attributes via structured log so the
         // pipeline trace is observable without a full OTel collector.
         // Fields match the §7.13.b test matrix requirements.
+        //
+        // `keyId` is emitted as a top-level field (not inside `audit`) so the
+        // log shipper can index it as a first-class dimension for the
+        // "spend / errors / latency per key" dashboards.
         this.logger.log(
           JSON.stringify({
             span: 'llm.chat',
@@ -435,6 +440,9 @@ export class LLMAdapterService {
             status: 'ok',
             traceContext: params.traceparent ?? null,
             structuredOutputMode: negotiated.mode,
+            ...(responseWithStructuredMode.key_id
+              ? { keyId: responseWithStructuredMode.key_id }
+              : {}),
             audit: this.providerPolicy.redactAuditMetadata(responseWithStructuredMode.llm_audit!),
           }),
         );
@@ -456,7 +464,27 @@ export class LLMAdapterService {
           promptTokens: responseWithStructuredMode.usage.prompt_tokens,
           completionTokens: responseWithStructuredMode.usage.completion_tokens,
           totalTokens: responseWithStructuredMode.usage.total_tokens,
+          keyId: responseWithStructuredMode.key_id,
         });
+
+        // Per-key cost emission: complements the persisted `key_id` column
+        // above. The metric channel is the real-time dashboard; the column
+        // is the historical-query channel (`SELECT key_id, SUM(total_tokens)
+        // ... WHERE created_at > ...`). Both are only populated when the
+        // pool actually leased a key — the legacy single-client path leaves
+        // `key_id` undefined on both sides.
+        if (responseWithStructuredMode.key_id) {
+          this.metrics?.increment(
+            'llm_keypool_tokens_total',
+            {
+              provider: responseWithStructuredMode.provider,
+              key_id: responseWithStructuredMode.key_id,
+              model: responseWithStructuredMode.model,
+              op: 'chat',
+            },
+            responseWithStructuredMode.usage.total_tokens,
+          );
+        }
 
         if (
           cacheKey &&
@@ -504,6 +532,32 @@ export class LLMAdapterService {
         await this.circuitBreaker.recordFailure(providerName);
         this.logger.warn(
           `Provider ${providerName} failed: ${this.providerPolicy.sanitizeProviderError(err.message)}`,
+        );
+
+        // Structured error span — paired with the success span above so a
+        // single log stream filter (`span:llm.chat`) captures the full chat
+        // lifecycle. `keyPoolExhausted` is the explicit signal asked for by
+        // §5 Step 4: distinguishes "single transient 429" from "all keys
+        // cooling at once," which routes very differently in alerting.
+        //
+        // We deliberately do NOT include `durationMs` here because the LLM
+        // call may have failed before the start-time clock was captured
+        // (e.g. on `acquire`/`acquireConcurrency` rejection). Latency-on-
+        // failure is better measured by the BullMQ job duration than by a
+        // per-provider span clock that has multiple "started" definitions.
+        this.logger.log(
+          JSON.stringify({
+            span: 'llm.chat',
+            provider: providerName,
+            model: selectedModel,
+            status: 'error',
+            errorName: err.name,
+            traceContext: params.traceparent ?? null,
+            keyPoolExhausted: err instanceof LLMProviderKeysExhaustedError,
+            ...(err instanceof LLMProviderKeysExhaustedError
+              ? { keyPoolSnapshot: err.snapshot }
+              : {}),
+          }),
         );
 
         // If it's a rate limit error, record it for cooldown
@@ -834,7 +888,22 @@ export class LLMAdapterService {
           operation: 'embed',
           promptTokens: response.usage.total_tokens,
           totalTokens: response.usage.total_tokens,
+          keyId: response.key_id,
         });
+
+        // Per-key cost emission for the embed path — see chat() above.
+        if (response.key_id) {
+          this.metrics?.increment(
+            'llm_keypool_tokens_total',
+            {
+              provider: response.provider,
+              key_id: response.key_id,
+              model: response.model,
+              op: 'embed',
+            },
+            response.usage.total_tokens,
+          );
+        }
 
         return response;
       } catch (error) {
@@ -843,6 +912,22 @@ export class LLMAdapterService {
 
         this.logger.warn(
           `Provider ${providerName} failed: ${this.providerPolicy.sanitizeProviderError(err.message)}`,
+        );
+
+        // Structured error span for the embed path — symmetric with the
+        // chat path above so a single `span:llm.chat` filter is NOT used
+        // for embed; alerting rules can scope by `span:llm.embed`.
+        this.logger.log(
+          JSON.stringify({
+            span: 'llm.embed',
+            provider: providerName,
+            status: 'error',
+            errorName: err.name,
+            keyPoolExhausted: err instanceof LLMProviderKeysExhaustedError,
+            ...(err instanceof LLMProviderKeysExhaustedError
+              ? { keyPoolSnapshot: err.snapshot }
+              : {}),
+          }),
         );
 
         // If it's a rate limit error, record it for cooldown

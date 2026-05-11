@@ -103,7 +103,10 @@ export class GeminiProvider implements LLMProvider {
     if (this.poolEnabled && this.keyPool && this.keyClients) {
       return this.keyPool.withKey<ChatResponse>(
         'google',
-        (lease) => this.doChat(this.resolveClient(lease), params, model),
+        async (lease) => {
+          const response = await this.doChat(this.resolveClient(lease), params, model);
+          return { ...response, key_id: lease.keyId };
+        },
         {
           model,
           perKeyRpmCap: this.rpmCapFor(model),
@@ -124,7 +127,10 @@ export class GeminiProvider implements LLMProvider {
     if (this.poolEnabled && this.keyPool && this.keyClients) {
       return this.keyPool.withKey<EmbedResponse>(
         'google',
-        (lease) => this.doEmbed(this.resolveClient(lease), params, model),
+        async (lease) => {
+          const response = await this.doEmbed(this.resolveClient(lease), params, model);
+          return { ...response, key_id: lease.keyId };
+        },
         {
           model,
           perKeyRpmCap: this.rpmCapFor(model),

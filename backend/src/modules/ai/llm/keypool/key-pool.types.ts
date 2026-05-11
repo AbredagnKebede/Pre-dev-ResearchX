@@ -30,6 +30,37 @@ export interface KeyPoolSnapshot {
   readonly revoked: number;
 }
 
+/**
+ * Per-key state detail returned by `LLMKeyPoolService.getKeyDetails`.
+ *
+ * `state` is the raw persisted state; `effectiveState` accounts for lazy
+ * cooldown expiry (a key whose `cooldown_at` is in the past reads back as
+ * `cooling` but behaves as `available` on the next lease). The admin
+ * runbook displays both so operators see the actual on-disk row plus the
+ * decision the lease script will make.
+ */
+export interface KeyDetail {
+  readonly keyId: string;
+  readonly state: KeyState;
+  readonly effectiveState: KeyState;
+  readonly cooldownRemainingSec: number;
+  readonly inflight: number;
+  readonly failures: number;
+  readonly probeAttempts: number;
+  readonly consecutive429: number;
+}
+
+/**
+ * Result of a `restoreKey` call. Carries the previous state so the audit
+ * trail in the admin endpoint can record what an operator just overrode.
+ */
+export interface KeyRestoreResult {
+  readonly provider: LLMProviderName;
+  readonly keyId: string;
+  readonly previousState: KeyState;
+  readonly restoredAt: number;
+}
+
 export interface KeyPoolMetricsLike {
   increment(
     name: string,
