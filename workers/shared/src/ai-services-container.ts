@@ -205,6 +205,13 @@ async function buildAIServices(deps: AIServicesDeps): Promise<AIServices> {
     increment: (name, labels, value) => metrics.increment(name, labels, value),
   });
 
+  // Opt out of the legacy per-provider RPM gate when the pool is active AND
+  // `LLM_KEY_POOL_AGGREGATE_GUARD=false`. Default (guard=true) keeps both gates
+  // applied — the conservative configuration for the 48h soak window.
+  const aggregateGuard =
+    (process.env.LLM_KEY_POOL_AGGREGATE_GUARD ?? 'true').toLowerCase() === 'true';
+  llmAdapter.setSkipLegacyRateLimit(keyPoolService.isEnabled() && !aggregateGuard);
+
   // Step 10 — wire per-project budget enforcement when the flag is ON.
   // Sharing the same ioredis connection as the circuit breaker keeps the FD
   // count flat and means both Step 8 + Step 10 fail-OPEN identically when

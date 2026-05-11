@@ -24,6 +24,9 @@ import { PrismaClient } from '@prisma/client';
 import { ConfigService } from '@nestjs/config';
 import { PineconeService } from '../../../../backend/src/common/pinecone/pinecone.service';
 import { GeminiProvider } from '../../../../backend/src/modules/ai/llm/providers/gemini.provider';
+import { KeyPoolConfigLoader } from '../../../../backend/src/modules/ai/llm/keypool/key-pool.config';
+import { LLMKeyPoolService } from '../../../../backend/src/modules/ai/llm/keypool/key-pool.service';
+import { RedisService } from '../../../../backend/src/common/redis/redis.service';
 import { EmbeddingsJobPayloadSchema } from '../../../shared/src/schemas/job-payload.schemas';
 import {
   claimWorkflowStep,
@@ -47,7 +50,22 @@ export type EmbeddingsProcessorDeps = {
 const prisma = new PrismaClient();
 const configService = new ConfigService();
 const defaultPineconeService = new PineconeService(configService);
-const geminiProvider = new GeminiProvider(configService);
+
+// Lazy key-pool wiring: constructed at module load so subsequent embed calls
+// route through `withKey` when the pool is enabled. When `LLM_KEY_POOL_ENABLED`
+// is false (default), GeminiProvider falls back to the legacy single client.
+const _embeddingsKeyPoolConfig = KeyPoolConfigLoader.load(process.env);
+const _embeddingsRedisService = new RedisService();
+void _embeddingsRedisService.onModuleInit();
+const _embeddingsKeyPool = new LLMKeyPoolService({
+  redis: _embeddingsRedisService.getClient(),
+  config: _embeddingsKeyPoolConfig,
+});
+const geminiProvider = new GeminiProvider(
+  configService,
+  _embeddingsKeyPool,
+  _embeddingsKeyPoolConfig,
+);
 
 function workflowStepsEnabled(): boolean {
   return FLAGS.WORKFLOW_SHADOW || FLAGS.WORKFLOW_CUTOVER;
