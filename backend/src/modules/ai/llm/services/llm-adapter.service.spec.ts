@@ -822,3 +822,53 @@ describe('LLMAdapterService — response cache (Step T6)', () => {
     expect(setSpy).not.toHaveBeenCalled();
   });
 });
+
+describe('LLMAdapterService — legacy rate-limit gate (PR 4)', () => {
+  test('default behaviour: applies legacy `rateLimiter.acquire` on chat()', async () => {
+    const { adapter, rateLimiter } = makeAdapter();
+
+    await adapter.chat({ messages: [{ role: 'user', content: 'hi' }] } as any);
+
+    expect(rateLimiter.acquire).toHaveBeenCalledTimes(1);
+    expect(rateLimiter.acquire).toHaveBeenCalledWith('google');
+  });
+
+  test('setSkipLegacyRateLimit(true) bypasses the legacy gate on chat()', async () => {
+    const { adapter, rateLimiter } = makeAdapter();
+    adapter.setSkipLegacyRateLimit(true);
+
+    await adapter.chat({ messages: [{ role: 'user', content: 'hi' }] } as any);
+
+    expect(rateLimiter.acquire).not.toHaveBeenCalled();
+    // Concurrency control is a separate, complementary gate and MUST stay active.
+    expect(rateLimiter.acquireConcurrency).toHaveBeenCalledTimes(1);
+  });
+
+  test('setSkipLegacyRateLimit(true) bypasses the legacy gate on embed()', async () => {
+    const { adapter, rateLimiter } = makeAdapter({
+      providerResponse: {
+        embeddings: [[0.1, 0.2]],
+        model: 'gemini-embedding-001',
+        provider: 'google',
+        usage: { total_tokens: 5 },
+      },
+    });
+    adapter.setSkipLegacyRateLimit(true);
+
+    await adapter.embed({ input: 'hi' } as any);
+
+    expect(rateLimiter.acquire).not.toHaveBeenCalled();
+    expect(rateLimiter.acquireConcurrency).toHaveBeenCalledTimes(1);
+  });
+
+  test('toggling back to false restores the legacy gate', async () => {
+    const { adapter, rateLimiter } = makeAdapter();
+    adapter.setSkipLegacyRateLimit(true);
+    await adapter.chat({ messages: [{ role: 'user', content: 'hi' }] } as any);
+    expect(rateLimiter.acquire).not.toHaveBeenCalled();
+
+    adapter.setSkipLegacyRateLimit(false);
+    await adapter.chat({ messages: [{ role: 'user', content: 'hi' }] } as any);
+    expect(rateLimiter.acquire).toHaveBeenCalledTimes(1);
+  });
+});

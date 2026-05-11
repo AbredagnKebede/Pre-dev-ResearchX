@@ -62,6 +62,17 @@ export class LLMAdapterService {
   private responseCacheService: LLMResponseCacheService | undefined;
   private metrics: LLMAdapterMetrics | undefined;
   private providerPolicy: LLMProviderPolicy;
+  /**
+   * When TRUE, the adapter skips `rateLimiter.acquire(provider)` because the
+   * multi-key rotation pool fully owns per-key RPM enforcement. Set via
+   * `setSkipLegacyRateLimit()` from the module factory / worker bootstrap
+   * after computing `keyPool.isEnabled() && LLM_KEY_POOL_AGGREGATE_GUARD=false`.
+   *
+   * Defaults to FALSE so the legacy per-provider RPM bucket continues to
+   * apply in every context that hasn't been explicitly opted out — the v0
+   * rollback contract.
+   */
+  private skipLegacyRateLimit = false;
   private readonly maxRetries = 3;
   private readonly baseDelayMs = 1000;
   private readonly maxDelayMs = 10000;
@@ -120,6 +131,23 @@ export class LLMAdapterService {
 
   setMetrics(metrics: LLMAdapterMetrics | undefined): void {
     this.metrics = metrics;
+  }
+
+  /**
+   * Opt out of the legacy per-provider RPM gate. Call with `true` ONLY when
+   * the multi-key rotation pool is fully owning rate-limit enforcement
+   * (i.e. `LLM_KEY_POOL_ENABLED=true && LLM_KEY_POOL_AGGREGATE_GUARD=false`).
+   *
+   * Leaving this `false` (the default) keeps the v0 behaviour: the adapter
+   * applies its provider-level RPM bucket before every call regardless of
+   * what the pool is doing. This is the safe configuration for the first
+   * 48h of pool rollout per the architecture doc's soak plan.
+   *
+   * Per-tenant concurrency control (`rateLimiter.acquireConcurrency`) is
+   * NOT affected — that's a separate, complementary gate.
+   */
+  setSkipLegacyRateLimit(active: boolean): void {
+    this.skipLegacyRateLimit = active;
   }
 
   setProviderPolicy(providerPolicy: LLMProviderPolicy): void {
@@ -364,8 +392,13 @@ export class LLMAdapterService {
           fallback: providerName !== primaryProvider,
         });
 
-        // Acquire rate limit permission before making request
-        await this.rateLimiter.acquire(providerName);
+        // Skip the legacy per-provider RPM gate when the multi-key rotation
+        // pool owns rate limiting (see `setSkipLegacyRateLimit`). The pool's
+        // per-key buckets inside `provider.chat()` are the binding constraint
+        // in that configuration.
+        if (!this.skipLegacyRateLimit) {
+          await this.rateLimiter.acquire(providerName);
+        }
 
         // Step 15 — record start time for LLM span.
         const llmCallStart = Date.now();
@@ -772,8 +805,10 @@ export class LLMAdapterService {
           fallback: providerName !== primaryProvider,
         });
 
-        // Acquire rate limit permission before making request
-        await this.rateLimiter.acquire(providerName);
+        // See `chat()` for the rationale on the legacy-RPM gate skip.
+        if (!this.skipLegacyRateLimit) {
+          await this.rateLimiter.acquire(providerName);
+        }
 
         const response = await retryWithBackoff(
           () => provider.embed(params),
