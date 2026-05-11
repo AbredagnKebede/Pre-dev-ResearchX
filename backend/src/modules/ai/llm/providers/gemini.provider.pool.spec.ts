@@ -70,7 +70,11 @@ function makeFakeKeyPool(opts: {
 }): LLMKeyPoolService {
   return {
     isEnabled: () => opts.enabled,
-    withKey: opts.withKeyImpl ?? jest.fn(async (_p, fn) => fn({} as KeyLease)),
+    withKey:
+      opts.withKeyImpl ??
+      (jest.fn(async (_p: unknown, fn: (l: KeyLease) => unknown, _opts: unknown) =>
+        fn({} as KeyLease),
+      ) as unknown as jest.Mock),
   } as unknown as LLMKeyPoolService;
 }
 
@@ -163,7 +167,7 @@ describe('GeminiProvider — pool path (pool ON with N keys)', () => {
       GEMINI_API_KEY_1: VALID_GEMINI_B,
     });
     const keys = poolCfg.providers.get('google')!.keys;
-    const withKey = jest.fn(async (_p, fn: (l: KeyLease) => unknown) =>
+    const withKey = jest.fn(async (_p: unknown, fn: (l: KeyLease) => unknown, _opts: unknown) =>
       fn({
         provider: 'google',
         keyId: keys[0]!.id,
@@ -211,7 +215,7 @@ describe('GeminiProvider — pool path (pool ON with N keys)', () => {
       leasedAt: Date.now(),
       source: 'redis' as const,
     };
-    const withKey = jest.fn(async (_p, fn: (l: KeyLease) => unknown) => fn(leaseB));
+    const withKey = jest.fn(async (_p: unknown, fn: (l: KeyLease) => unknown, _opts: unknown) => fn(leaseB));
     const fakePool = makeFakeKeyPool({ enabled: true, withKeyImpl: withKey });
     const provider = new GeminiProvider(cs, fakePool, poolCfg);
 
@@ -231,7 +235,7 @@ describe('GeminiProvider — pool path (pool ON with N keys)', () => {
       GEMINI_API_KEY_1: VALID_GEMINI_B,
     });
     const keys = poolCfg.providers.get('google')!.keys;
-    const withKey = jest.fn(async (_p, fn: (l: KeyLease) => unknown) =>
+    const withKey = jest.fn(async (_p: unknown, fn: (l: KeyLease) => unknown, _opts: unknown) =>
       fn({
         provider: 'google',
         keyId: keys[0]!.id,
@@ -274,7 +278,7 @@ describe('GeminiProvider — pool path (pool ON with N keys)', () => {
       GEMINI_API_KEY: VALID_GEMINI_A,
     });
     const keys = poolCfg.providers.get('google')!.keys;
-    const withKey = jest.fn(async (_p, fn: (l: KeyLease) => unknown) =>
+    const withKey = jest.fn(async (_p: unknown, fn: (l: KeyLease) => unknown, _opts: unknown) =>
       fn({
         provider: 'google',
         keyId: keys[0]!.id,

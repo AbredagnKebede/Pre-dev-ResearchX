@@ -224,15 +224,31 @@ export class GeminiProvider implements LLMProvider {
         generationConfig.responseSchema = params.response_format.json_schema.schema;
       }
 
-      const result = (await Promise.race([
-        genModel.generateContent({
-          contents: [{ role: 'user', parts: [{ text: prompt }] }],
-          generationConfig,
-        }),
-        new Promise((_, reject) =>
-          setTimeout(() => reject(new Error('Request timeout')), timeout),
-        ),
-      ])) as any;
+      // Race the SDK call against a manual timeout. The setTimeout MUST be
+      // cleared on the winning branch — leaving it pending leaks a Node timer
+      // (visible as Jest's "did not exit gracefully" warning) and prolongs
+      // process shutdown by `timeout` ms. The SDK itself doesn't expose an
+      // AbortController, so we can only stop the timer, not the in-flight HTTP.
+      let timeoutHandle: NodeJS.Timeout | undefined;
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timeoutHandle = setTimeout(
+          () => reject(new Error('Request timeout')),
+          timeout,
+        );
+      });
+
+      let result: any;
+      try {
+        result = await Promise.race([
+          genModel.generateContent({
+            contents: [{ role: 'user', parts: [{ text: prompt }] }],
+            generationConfig,
+          }),
+          timeoutPromise,
+        ]);
+      } finally {
+        if (timeoutHandle) clearTimeout(timeoutHandle);
+      }
 
       if (!result || !result.response) {
         throw new LLMProviderError('Invalid response from Gemini API', 'google');
@@ -328,12 +344,25 @@ export class GeminiProvider implements LLMProvider {
 
       for (const input of inputs) {
         const timeout = this.timeout;
-        const result = (await Promise.race([
-          embedModel.embedContent({ content: { parts: [{ text: input }], role: 'user' } }),
-          new Promise((_, reject) =>
-            setTimeout(() => reject(new Error('Request timeout')), timeout),
-          ),
-        ])) as any;
+        let timeoutHandle: NodeJS.Timeout | undefined;
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          timeoutHandle = setTimeout(
+            () => reject(new Error('Request timeout')),
+            timeout,
+          );
+        });
+
+        let result: any;
+        try {
+          result = await Promise.race([
+            embedModel.embedContent({
+              content: { parts: [{ text: input }], role: 'user' },
+            }),
+            timeoutPromise,
+          ]);
+        } finally {
+          if (timeoutHandle) clearTimeout(timeoutHandle);
+        }
 
         const embedding = result.embedding?.values || [];
         embeddings.push(embedding);
