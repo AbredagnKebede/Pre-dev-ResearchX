@@ -61,6 +61,50 @@ export class LLMRateLimitError extends LLMProviderError {
   }
 }
 
+/**
+ * Snapshot shape carried by `LLMProviderKeysExhaustedError`. Defined here
+ * rather than re-imported from `keypool/key-pool.types` to keep the error
+ * module dependency-free; the keypool module owns the canonical `KeyPoolSnapshot`
+ * type with identical fields.
+ */
+export interface LLMProviderKeyPoolSnapshot {
+  readonly provider: string;
+  readonly total: number;
+  readonly available: number;
+  readonly cooling: number;
+  readonly long_cool: number;
+  readonly revoked: number;
+}
+
+/**
+ * Raised by `LLMKeyPoolService.withKey` when every key for the provider is in
+ * a non-available state (cooling, long_cool, or revoked) and intra-provider
+ * retry has been exhausted.
+ *
+ * Extends `LLMRateLimitError` deliberately: this makes `shouldFailover(err)`
+ * return true via the existing `instanceof LLMRateLimitError` rule, routing
+ * the failure through the LLMAdapter's provider-failover chain without any
+ * adapter-side branch on the new class.
+ *
+ * The `retryAfter` carries the minimum cooldown across cooling/long_cool keys
+ * so BullMQ's outer retry can backoff intelligently when the entire chain is
+ * exhausted.
+ */
+export class LLMProviderKeysExhaustedError extends LLMRateLimitError {
+  constructor(
+    provider: string,
+    public readonly snapshot: LLMProviderKeyPoolSnapshot,
+    retryAfterSec?: number,
+  ) {
+    super(provider, retryAfterSec);
+    this.name = 'LLMProviderKeysExhaustedError';
+    this.message =
+      `All ${snapshot.total} keys for ${provider} are exhausted ` +
+      `(available=${snapshot.available} cooling=${snapshot.cooling} ` +
+      `long_cool=${snapshot.long_cool} revoked=${snapshot.revoked})`;
+  }
+}
+
 export class LLMServiceUnavailableError extends LLMProviderError {
   override readonly retryable = true;
 
