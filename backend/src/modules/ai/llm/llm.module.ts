@@ -73,7 +73,43 @@ export { KEY_POOL_CONFIG };
     },
     RateLimiterService,
     ModelSelectorService,
-    LLMAdapterService,
+    {
+      provide: LLMAdapterService,
+      useFactory: (
+        gemini: GeminiProvider,
+        groq: GroqProvider,
+        openrouter: OpenRouterProvider,
+        tokenUsage: TokenUsageService,
+        rateLimiter: RateLimiterService,
+        modelSelector: ModelSelectorService,
+        keyPool: LLMKeyPoolService,
+      ) => {
+        const adapter = new LLMAdapterService(
+          gemini,
+          groq,
+          openrouter,
+          tokenUsage,
+          rateLimiter,
+          modelSelector,
+        );
+        // Opt out of the legacy per-provider RPM gate only when the pool is
+        // active AND the aggregate guard has been explicitly relaxed. Default
+        // env (guard=true, the conservative soak setting) keeps both gates on.
+        const aggregateGuard =
+          (process.env.LLM_KEY_POOL_AGGREGATE_GUARD ?? 'true').toLowerCase() === 'true';
+        adapter.setSkipLegacyRateLimit(keyPool.isEnabled() && !aggregateGuard);
+        return adapter;
+      },
+      inject: [
+        GeminiProvider,
+        GroqProvider,
+        OpenRouterProvider,
+        TokenUsageService,
+        RateLimiterService,
+        ModelSelectorService,
+        LLMKeyPoolService,
+      ],
+    },
     TokenUsageService,
   ],
   exports: [LLMAdapterService, LLMKeyPoolService, KEY_POOL_CONFIG],
