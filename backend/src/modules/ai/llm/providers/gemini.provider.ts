@@ -18,25 +18,70 @@ import {
   LLMValidationError,
 } from '../errors/llm.errors';
 import { GEMINI_CHAT, GEMINI_EMBED } from '../constants/model-ids';
+import { LLMKeyPoolService } from '../keypool/key-pool.service';
+import type { KeyPoolConfig } from '../keypool/key-pool.config';
+import type { KeyLease } from '../keypool/key-pool.types';
 
+/**
+ * Gemini provider. Routes through `LLMKeyPoolService.withKey` for per-key
+ * rotation when the pool is enabled; falls back to the legacy single-client
+ * path otherwise so `LLM_KEY_POOL_ENABLED=false` reproduces v0 behavior
+ * byte-for-byte.
+ *
+ * SDK note: `GoogleGenerativeAI` binds the API key at construction. When the
+ * pool is enabled we build one client per `KeyDescriptor` upfront and pick
+ * the right client by `lease.keyId` per call. This keeps per-key HTTP
+ * connection-pool warmth and avoids re-instantiating clients in the hot path.
+ */
 @Injectable()
 export class GeminiProvider implements LLMProvider {
   private readonly logger = new Logger(GeminiProvider.name);
-  private client: GoogleGenerativeAI | null = null;
-  private readonly defaultChatModel!: string;
+
+  private readonly legacyClient: GoogleGenerativeAI | null = null;
+  private readonly keyClients: Map<string, GoogleGenerativeAI> | null = null;
+  private readonly defaultChatModel: string;
   private readonly defaultEmbedModel = GEMINI_EMBED;
   private readonly timeout = 30000;
+  private readonly poolEnabled: boolean;
 
-  constructor(private configService: ConfigService) {
-    const apiKey = this.configService.get<string>('GEMINI_API_KEY');
-    if (!apiKey) {
-      this.logger.warn('GEMINI_API_KEY not configured. Gemini provider will be disabled.');
-      return;
+  /**
+   * Constructor signature is intentionally decorator-free so the class
+   * compiles cleanly under tsconfigs that don't enable
+   * `experimentalDecorators` (notably the per-worker tsconfigs). NestJS DI
+   * wiring lives in `llm.module.ts` via an explicit factory provider; worker
+   * containers pass deps positionally.
+   */
+  constructor(
+    private configService: ConfigService,
+    private readonly keyPool?: LLMKeyPoolService,
+    keyPoolConfig?: KeyPoolConfig,
+  ) {
+    this.defaultChatModel =
+      this.configService.get<string>('GEMINI_MODEL') || GEMINI_CHAT.FLASH;
+
+    const providerKeys = keyPoolConfig?.providers.get('google')?.keys ?? [];
+    this.poolEnabled = Boolean(
+      this.keyPool?.isEnabled() && providerKeys.length > 0,
+    );
+
+    if (this.poolEnabled) {
+      this.keyClients = new Map();
+      for (const key of providerKeys) {
+        this.keyClients.set(key.id, new GoogleGenerativeAI(key.value));
+      }
+      this.logger.log(
+        `Gemini provider running with KEY POOL (${providerKeys.length} keys)`,
+      );
+    } else {
+      const apiKey = this.configService.get<string>('GEMINI_API_KEY');
+      if (!apiKey) {
+        this.logger.warn(
+          'GEMINI_API_KEY not configured. Gemini provider will be disabled.',
+        );
+        return;
+      }
+      this.legacyClient = new GoogleGenerativeAI(apiKey);
     }
-
-    this.defaultChatModel = this.configService.get<string>('GEMINI_MODEL') || GEMINI_CHAT.FLASH;
-
-    this.client = new GoogleGenerativeAI(apiKey);
   }
 
   getProviderName(): LLMProviderName {
@@ -53,15 +98,105 @@ export class GeminiProvider implements LLMProvider {
   }
 
   async chat(params: ChatParams): Promise<ChatResponse> {
-    if (!this.client) {
-      throw new LLMProviderError('Gemini client not initialized', 'google');
+    const model = params.model || this.defaultChatModel;
+
+    if (this.poolEnabled && this.keyPool && this.keyClients) {
+      return this.keyPool.withKey<ChatResponse>(
+        'google',
+        (lease) => this.doChat(this.resolveClient(lease), params, model),
+        {
+          model,
+          perKeyRpmCap: this.rpmCapFor(model),
+          perKeyDailyCap: this.dailyCapFor(model),
+        },
+      );
     }
 
+    if (!this.legacyClient) {
+      throw new LLMProviderError('Gemini client not initialized', 'google');
+    }
+    return this.doChat(this.legacyClient, params, model);
+  }
+
+  async embed(params: EmbedParams): Promise<EmbedResponse> {
+    const model = params.model || this.defaultEmbedModel;
+
+    if (this.poolEnabled && this.keyPool && this.keyClients) {
+      return this.keyPool.withKey<EmbedResponse>(
+        'google',
+        (lease) => this.doEmbed(this.resolveClient(lease), params, model),
+        {
+          model,
+          perKeyRpmCap: this.rpmCapFor(model),
+          perKeyDailyCap: this.dailyCapFor(model),
+        },
+      );
+    }
+
+    if (!this.legacyClient) {
+      throw new LLMProviderError('Gemini client not initialized', 'google');
+    }
+    return this.doEmbed(this.legacyClient, params, model);
+  }
+
+  async checkHealth(): Promise<{ healthy: boolean; responseTimeMs?: number; error?: string }> {
+    const client = this.pickHealthCheckClient();
+    if (!client) {
+      return { healthy: false, error: 'Client not initialized' };
+    }
+
+    try {
+      const startTime = Date.now();
+      const model = client.getGenerativeModel({ model: GEMINI_CHAT.FLASH });
+      await model.generateContent('test');
+      const responseTimeMs = Date.now() - startTime;
+      return { healthy: true, responseTimeMs };
+    } catch (error: any) {
+      if (error.status === 401 || error.status === 403) {
+        return { healthy: false, error: 'Invalid API key' };
+      }
+      return {
+        healthy: false,
+        error: error.message || 'Health check failed',
+      };
+    }
+  }
+
+  // ─── private ─────────────────────────────────────────────────────────────
+
+  /**
+   * Resolves the per-key SDK client for the lease. Throws if the leased
+   * key_id is absent from the local client map — this can only happen if the
+   * pool config diverged from the provider at runtime, which we treat as
+   * unrecoverable rather than silently falling back to the legacy client
+   * (the legacy client may not even exist when the pool is enabled).
+   */
+  private resolveClient(lease: KeyLease): GoogleGenerativeAI {
+    const client = this.keyClients?.get(lease.keyId);
+    if (!client) {
+      throw new LLMProviderError(
+        `Gemini client for leased key_id ${lease.keyId} is missing — provider/pool config drift`,
+        'google',
+      );
+    }
+    return client;
+  }
+
+  private pickHealthCheckClient(): GoogleGenerativeAI | null {
+    if (this.legacyClient) return this.legacyClient;
+    const first = this.keyClients?.values().next();
+    return first && !first.done ? first.value : null;
+  }
+
+  private async doChat(
+    client: GoogleGenerativeAI,
+    params: ChatParams,
+    model: string,
+  ): Promise<ChatResponse> {
     const timeout = params.timeout || this.timeout;
 
     try {
-      const model = params.model || this.defaultChatModel;
-      const genModel = this.client.getGenerativeModel({ model });
+      const genModel = client.getGenerativeModel({ model });
 
       const systemMessage = params.messages.find((msg) => msg.role === 'system');
       const conversationMessages = params.messages.filter((msg) => msg.role !== 'system');
@@ -70,7 +205,6 @@ export class GeminiProvider implements LLMProvider {
       if (systemMessage) {
         prompt += `System: ${systemMessage.content}\n\n`;
       }
-
       conversationMessages.forEach((msg) => {
         prompt += `${msg.role === 'assistant' ? 'Assistant' : 'User'}: ${msg.content}\n\n`;
       });
@@ -82,7 +216,6 @@ export class GeminiProvider implements LLMProvider {
       if (params.max_tokens) {
         generationConfig.maxOutputTokens = params.max_tokens;
       }
-      // Handle JSON response format for Gemini
       if (params.response_format?.type === 'json_object') {
         generationConfig.responseMimeType = 'application/json';
       }
@@ -90,7 +223,8 @@ export class GeminiProvider implements LLMProvider {
         generationConfig.responseMimeType = 'application/json';
         generationConfig.responseSchema = params.response_format.json_schema.schema;
       }
-      const result = await Promise.race([
+
+      const result = (await Promise.race([
         genModel.generateContent({
           contents: [{ role: 'user', parts: [{ text: prompt }] }],
           generationConfig,
@@ -98,24 +232,21 @@ export class GeminiProvider implements LLMProvider {
         new Promise((_, reject) =>
           setTimeout(() => reject(new Error('Request timeout')), timeout),
         ),
-      ]) as any;
+      ])) as any;
 
       if (!result || !result.response) {
         throw new LLMProviderError('Invalid response from Gemini API', 'google');
       }
 
       const response = result.response;
-      
-      // Extract content directly from response structure to avoid potential SDK issues
+
       let content = '';
       try {
-        // Try extracting from candidates first (most reliable)
         const candidates = response.candidates || [];
         if (candidates.length > 0 && candidates[0]?.content?.parts) {
           const parts = candidates[0].content.parts || [];
           content = parts.map((p: any) => p.text || '').join('');
         }
-        // Fallback to text() method if candidates extraction fails
         if (!content && typeof response.text === 'function') {
           content = response.text() || '';
         } else if (!content && typeof response.text === 'string') {
@@ -123,29 +254,22 @@ export class GeminiProvider implements LLMProvider {
         }
       } catch (err: any) {
         this.logger.warn(`Error extracting content: ${err.message}`);
-        // Last resort: try text() method
         try {
           if (response.text && typeof response.text === 'function') {
             content = response.text();
           }
-        } catch (textErr) {
+        } catch {
           content = '';
         }
       }
-      
-      // Safely extract usage metadata - it's a property, not a function
+
       let usageMetadata: any = null;
       try {
-        // Check result.usageMetadata first (might be at top level)
         if (result.usageMetadata && typeof result.usageMetadata !== 'function') {
           usageMetadata = result.usageMetadata;
-        }
-        // Then check response.usageMetadata
-        else if (response.usageMetadata && typeof response.usageMetadata !== 'function') {
+        } else if (response.usageMetadata && typeof response.usageMetadata !== 'function') {
           usageMetadata = response.usageMetadata;
-        }
-        // Try accessing via getter if it exists
-        else if (response && 'usageMetadata' in response) {
+        } else if (response && 'usageMetadata' in response) {
           const um = (response as any).usageMetadata;
           if (um && typeof um !== 'function') {
             usageMetadata = um;
@@ -155,23 +279,20 @@ export class GeminiProvider implements LLMProvider {
         this.logger.debug(`Could not extract usage metadata: ${err.message}, using defaults`);
       }
 
-      // Extract model name safely
       let modelName = model;
       try {
-        if (response.model) {
-          modelName = response.model;
-        } else if (result.model) {
-          modelName = result.model;
-        }
-      } catch (err) {
-        // Use default model
+        if (response.model) modelName = response.model;
+        else if (result.model) modelName = result.model;
+      } catch {
+        /* keep default */
       }
 
       return {
         content,
         usage: {
           prompt_tokens: usageMetadata?.promptTokenCount || usageMetadata?.promptTokens || 0,
-          completion_tokens: usageMetadata?.candidatesTokenCount || usageMetadata?.completionTokens || 0,
+          completion_tokens:
+            usageMetadata?.candidatesTokenCount || usageMetadata?.completionTokens || 0,
           total_tokens: usageMetadata?.totalTokenCount || usageMetadata?.totalTokens || 0,
         },
         model: modelName,
@@ -179,7 +300,6 @@ export class GeminiProvider implements LLMProvider {
         finish_reason: response.candidates?.[0]?.finishReason,
       };
     } catch (error: any) {
-      // Log detailed error information to help diagnose the issue
       if (error.message?.includes('usageMetadata')) {
         this.logger.error(
           `UsageMetadata error details: ${JSON.stringify({
@@ -195,27 +315,25 @@ export class GeminiProvider implements LLMProvider {
     }
   }
 
-  async embed(params: EmbedParams): Promise<EmbedResponse> {
-    if (!this.client) {
-      throw new LLMProviderError('Gemini client not initialized', 'google');
-    }
-
+  private async doEmbed(
+    client: GoogleGenerativeAI,
+    params: EmbedParams,
+    model: string,
+  ): Promise<EmbedResponse> {
     try {
-      const model = params.model || this.defaultEmbedModel;
-      const embedModel = this.client.getGenerativeModel({ model });
-
+      const embedModel = client.getGenerativeModel({ model });
       const inputs = Array.isArray(params.input) ? params.input : [params.input];
       const embeddings: number[][] = [];
       let totalTokens = 0;
 
       for (const input of inputs) {
-        const timeout = this.timeout; // Embed doesn't have params, use default
-        const result = await Promise.race([
+        const timeout = this.timeout;
+        const result = (await Promise.race([
           embedModel.embedContent({ content: { parts: [{ text: input }], role: 'user' } }),
           new Promise((_, reject) =>
             setTimeout(() => reject(new Error('Request timeout')), timeout),
           ),
-        ]) as any;
+        ])) as any;
 
         const embedding = result.embedding?.values || [];
         embeddings.push(embedding);
@@ -224,9 +342,7 @@ export class GeminiProvider implements LLMProvider {
 
       return {
         embeddings,
-        usage: {
-          total_tokens: totalTokens,
-        },
+        usage: { total_tokens: totalTokens },
         model,
         provider: 'google',
       };
@@ -235,26 +351,33 @@ export class GeminiProvider implements LLMProvider {
     }
   }
 
-  async checkHealth(): Promise<{ healthy: boolean; responseTimeMs?: number; error?: string }> {
-    if (!this.client) {
-      return { healthy: false, error: 'Client not initialized' };
-    }
+  /**
+   * Per-key per-model RPM cap. Values derived from Google's published free-tier
+   * limits (per Google Cloud project) with a 0.8 safety multiplier:
+   *   - gemini-2.5-flash: 10 RPM → 8 effective
+   *   - gemini-2.5-pro:    5 RPM → 4 effective
+   *   - embeddings:      100 RPM → 80 effective
+   * Unknown models default to the most conservative tier (4 RPM) to avoid
+   * accidentally over-driving an unmapped model.
+   */
+  private rpmCapFor(model: string): number {
+    if (model.startsWith('gemini-2.5-flash') || model.startsWith('gemini-2.0-flash')) return 8;
+    if (model.startsWith('gemini-2.5-pro') || model.startsWith('gemini-1.5-pro')) return 4;
+    if (model.startsWith('gemini-embedding') || model.startsWith('text-embedding')) return 80;
+    return 4;
+  }
 
-    try {
-      const startTime = Date.now();
-      const model = this.client.getGenerativeModel({ model: GEMINI_CHAT.FLASH });
-      await model.generateContent('test');
-      const responseTimeMs = Date.now() - startTime;
-      return { healthy: true, responseTimeMs };
-    } catch (error: any) {
-      if (error.status === 401 || error.status === 403) {
-        return { healthy: false, error: 'Invalid API key' };
-      }
-      return {
-        healthy: false,
-        error: error.message || 'Health check failed',
-      };
-    }
+  /**
+   * Per-key per-model daily cap (requests per day), 0.8 of upstream RPD:
+   *   - gemini-2.5-flash: 250 RPD → 200
+   *   - gemini-2.5-pro:   100 RPD → 80
+   *   - embeddings:      1000 RPD → 800
+   */
+  private dailyCapFor(model: string): number | undefined {
+    if (model.startsWith('gemini-2.5-flash') || model.startsWith('gemini-2.0-flash')) return 200;
+    if (model.startsWith('gemini-2.5-pro') || model.startsWith('gemini-1.5-pro')) return 80;
+    if (model.startsWith('gemini-embedding') || model.startsWith('text-embedding')) return 800;
+    return undefined;
   }
 
   private handleError(error: any, timeout?: number): Error {
@@ -262,8 +385,6 @@ export class GeminiProvider implements LLMProvider {
     const errorMessage = error.message?.toLowerCase() || '';
     const errorCode = error.code?.toLowerCase() || '';
 
-    // Network errors - check first before status codes
-    // These indicate connectivity issues that should be retried
     const isNetworkError =
       errorCode === 'econnaborted' ||
       errorCode === 'econnrefused' ||
@@ -279,11 +400,13 @@ export class GeminiProvider implements LLMProvider {
       errorMessage.includes('etimedout');
 
     if (isNetworkError) {
-      // Timeout-specific errors
-      if (errorCode === 'econnaborted' || errorCode === 'etimedout' || errorMessage.includes('timeout')) {
+      if (
+        errorCode === 'econnaborted' ||
+        errorCode === 'etimedout' ||
+        errorMessage.includes('timeout')
+      ) {
         return new LLMTimeoutError('google', effectiveTimeout, error);
       }
-      // Other network errors (connection refused, DNS failure, etc.)
       return new LLMServiceUnavailableError('google', error);
     }
 
@@ -293,9 +416,10 @@ export class GeminiProvider implements LLMProvider {
     }
 
     if (error.status === 413) {
-      const isTokenLimit = error.message?.includes('token') ||
-                           error.message?.includes('TPM') ||
-                           error.message?.includes('size');
+      const isTokenLimit =
+        error.message?.includes('token') ||
+        error.message?.includes('TPM') ||
+        error.message?.includes('size');
       return new LLMResourceLimitError(
         'google',
         isTokenLimit ? 'tokens' : 'size',
@@ -317,7 +441,12 @@ export class GeminiProvider implements LLMProvider {
     }
 
     if (error.status >= 400 && error.status < 500) {
-      return new LLMValidationError('google', error.message || 'Validation error', error.status, error);
+      return new LLMValidationError(
+        'google',
+        error.message || 'Validation error',
+        error.status,
+        error,
+      );
     }
 
     return new LLMProviderError(
@@ -328,4 +457,3 @@ export class GeminiProvider implements LLMProvider {
     );
   }
 }
-
