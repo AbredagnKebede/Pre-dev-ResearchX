@@ -100,7 +100,7 @@ describe('OpenRouterProvider — pool path (pool ON)', () => {
       OPENROUTER_API_KEY_1: VALID_OR_B,
     });
     const keys = poolCfg.providers.get('openrouter')!.keys;
-    const withKey = jest.fn(async (_p, fn: (l: KeyLease) => unknown) =>
+    const withKey = jest.fn(async (_p: unknown, fn: (l: KeyLease) => unknown, _opts: unknown) =>
       fn({
         provider: 'openrouter',
         keyId: keys[0]!.id,
@@ -133,7 +133,7 @@ describe('OpenRouterProvider — pool path (pool ON)', () => {
       OPENROUTER_API_KEY: VALID_OR_A,
     });
     const keys = poolCfg.providers.get('openrouter')!.keys;
-    const withKey = jest.fn(async (_p, fn: (l: KeyLease) => unknown) =>
+    const withKey = jest.fn(async (_p: unknown, fn: (l: KeyLease) => unknown, _opts: unknown) =>
       fn({
         provider: 'openrouter',
         keyId: keys[0]!.id,
@@ -166,7 +166,7 @@ describe('OpenRouterProvider — pool path (pool ON)', () => {
       OPENROUTER_API_KEY: VALID_OR_A,
     });
     const keys = poolCfg.providers.get('openrouter')!.keys;
-    const withKey = jest.fn(async (_p, fn: (l: KeyLease) => unknown) =>
+    const withKey = jest.fn(async (_p: unknown, fn: (l: KeyLease) => unknown, _opts: unknown) =>
       fn({
         provider: 'openrouter',
         keyId: keys[0]!.id,

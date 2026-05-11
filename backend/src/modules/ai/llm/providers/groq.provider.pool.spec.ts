@@ -114,7 +114,7 @@ describe('GroqProvider — pool path (pool ON with N keys)', () => {
       GROQ_API_KEY_1: VALID_GROQ_B,
     });
     const keys = poolCfg.providers.get('groq')!.keys;
-    const withKey = jest.fn(async (_p, fn: (l: KeyLease) => unknown) =>
+    const withKey = jest.fn(async (_p: unknown, fn: (l: KeyLease) => unknown, _opts: unknown) =>
       fn({
         provider: 'groq',
         keyId: keys[0]!.id,
@@ -138,7 +138,7 @@ describe('GroqProvider — pool path (pool ON with N keys)', () => {
     expect(providerArg).toBe('groq');
     expect(opts).toEqual({ model: 'llama-3.1-8b-instant', perKeyRpmCap: 24 });
     // No perKeyDailyCap — Groq's RPD is high enough that RPM is the bottleneck.
-    expect((opts as Record<string, unknown>)['perKeyDailyCap']).toBeUndefined();
+    expect((opts as unknown as Record<string, unknown>)['perKeyDailyCap']).toBeUndefined();
   });
 
   it('embed() still rejects unsupported (no pool routing for embeddings)', async () => {
