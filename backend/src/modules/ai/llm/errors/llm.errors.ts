@@ -46,7 +46,10 @@ export class LLMTimeoutError extends LLMProviderError {
 }
 
 export class LLMRateLimitError extends LLMProviderError {
-  override readonly retryable = true;
+  // Typed as `boolean` (rather than the literal `true`) so subclasses like
+  // `LLMProviderKeysExhaustedError` can legitimately override to `false` —
+  // a downstream-handled exhaustion is not retryable at the adapter layer.
+  override readonly retryable: boolean = true;
   retryAfter?: number;
 
   constructor(provider: string, retryAfter?: number, originalError?: Error) {
@@ -91,6 +94,20 @@ export interface LLMProviderKeyPoolSnapshot {
  * exhausted.
  */
 export class LLMProviderKeysExhaustedError extends LLMRateLimitError {
+  /**
+   * Override the inherited `retryable = true` from `LLMRateLimitError`.
+   *
+   * `withKey` already performed intra-provider retry across every available
+   * key before raising this error. The adapter's `retryWithBackoff` inner
+   * loop would otherwise burn ~3 attempts × 2s exponential backoff against
+   * the same exhausted pool — pure latency cost, zero chance of success.
+   *
+   * Failover is still triggered because `shouldFailover` matches on
+   * `instanceof LLMRateLimitError` (which this class still satisfies via
+   * inheritance) without inspecting `retryable`.
+   */
+  override readonly retryable = false;
+
   constructor(
     provider: string,
     public readonly snapshot: LLMProviderKeyPoolSnapshot,
