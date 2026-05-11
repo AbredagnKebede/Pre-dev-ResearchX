@@ -13,6 +13,8 @@ import { ModelSelectorService } from '@backend/modules/ai/llm/services/model-sel
 import { GeminiProvider } from '@backend/modules/ai/llm/providers/gemini.provider';
 import { GroqProvider } from '@backend/modules/ai/llm/providers/groq.provider';
 import { OpenRouterProvider } from '@backend/modules/ai/llm/providers/openrouter.provider';
+import { KeyPoolConfigLoader } from '@backend/modules/ai/llm/keypool/key-pool.config';
+import { LLMKeyPoolService } from '@backend/modules/ai/llm/keypool/key-pool.service';
 import { AgentRegistry } from '@backend/modules/ai/agents/agent.registry';
 import { AgentInitializerService } from '@backend/modules/ai/agents/agent-initializer.service';
 import { PrismaService } from '@backend/common/prisma/prisma.service';
@@ -146,9 +148,23 @@ async function buildAIServices(deps: AIServicesDeps): Promise<AIServices> {
   await redisService.onModuleInit();
 
   const tokenUsageService = new TokenUsageService(prismaService);
-  const geminiProvider = new GeminiProvider(configService);
-  const groqProvider = new GroqProvider(configService);
-  const openrouterProvider = new OpenRouterProvider(configService);
+
+  // Construct the multi-key rotation pool once and pass it to every provider.
+  // When `LLM_KEY_POOL_ENABLED=false` (the default), each provider falls back
+  // to its legacy single-client path — zero behaviour change vs v0.
+  const keyPoolConfig = KeyPoolConfigLoader.load(process.env);
+  const keyPoolService = new LLMKeyPoolService({
+    redis: redisService.getClient(),
+    config: keyPoolConfig,
+    metrics: {
+      increment: (name, labels, value) => metrics.increment(name, labels, value),
+      setGauge: (name, value, labels) => metrics.setGauge(name, value, labels),
+    },
+  });
+
+  const geminiProvider = new GeminiProvider(configService, keyPoolService, keyPoolConfig);
+  const groqProvider = new GroqProvider(configService, keyPoolService, keyPoolConfig);
+  const openrouterProvider = new OpenRouterProvider(configService, keyPoolService, keyPoolConfig);
   const rateLimiter = new RateLimiterService(redisService, configService);
   rateLimiter.setMetrics({
     increment: (name, labels, value) => metrics.increment(name, labels, value),
