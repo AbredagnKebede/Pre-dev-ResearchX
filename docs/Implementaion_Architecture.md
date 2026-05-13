@@ -975,13 +975,12 @@ researchx-prod-documents/
 - [x] All agents execute successfully
 - [x] Agents return domain-appropriate output
 - [x] Agents integrate with orchestration flow
-- [ ] OSINT AI restricted to Premium+ tier
+- [x] OSINT AI restricted to Premium+ tier
 
 **Status:**
 - [ ] To-Do
 - [ ] In Progress
 - [x] Done
-- [x] Remaining-dependent-feature
 
 ---
 
