@@ -110,6 +110,46 @@ describe('ResearchService - deleteResearchProject', () => {
   });
 });
 
+describe('ResearchService - getResearchById', () => {
+  it('includes the latest PDF-backed ready or degraded report version', async () => {
+    const prisma = {
+      researchProject: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 'project-1',
+          ownerId: 'user-1',
+          reportVersions: [],
+        }),
+      },
+    };
+    const service = new ResearchService(
+      prisma as unknown as PrismaService,
+      { submissionsQueue: { add: jest.fn() }, refinementsQueue: { add: jest.fn() } } as unknown as ResearchQueue,
+      { exportsQueue: { add: jest.fn() } } as unknown as ExportsQueue,
+      { cleanupQueue: { add: jest.fn() } } as unknown as RetentionQueue,
+      {} as RefinementService,
+      {} as VectorCleanupService,
+      {} as S3Service,
+      { tryAcquire: jest.fn() } as any,
+      makeSafetyService() as any,
+    );
+
+    await service.getResearchById('project-1', 'user-1');
+
+    expect(prisma.researchProject.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        include: expect.objectContaining({
+          reportVersions: expect.objectContaining({
+            where: {
+              status: { in: ['ready', 'degraded'] },
+              mrpPdfAttachmentId: { not: null },
+            },
+          }),
+        }),
+      }),
+    );
+  });
+});
+
 describe('ResearchService - submitResearch', () => {
   let service: ResearchService;
   let prisma: {

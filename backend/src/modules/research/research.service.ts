@@ -218,7 +218,12 @@ export class ResearchService {
       include: {
         reportVersions: {
           where: {
-            status: 'ready',
+            status: {
+              in: ['ready', 'degraded'],
+            },
+            mrpPdfAttachmentId: {
+              not: null,
+            },
           },
           orderBy: {
             versionNumber: 'desc',

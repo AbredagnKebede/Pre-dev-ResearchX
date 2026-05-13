@@ -29,7 +29,10 @@ export class ResearchStatusResponseDto {
 }
 
 export class ResearchListResponseDto {
-  @ApiProperty({ type: [ResearchProjectResponseDto], description: 'List of research projects' })
+  @ApiProperty({
+    type: [ResearchProjectResponseDto],
+    description: 'List of research projects',
+  })
   projects!: ResearchProjectResponseDto[];
 }
 
@@ -51,7 +54,10 @@ export class AvailableSectionsResponseDto {
   @ApiProperty({ description: 'Research project ID' })
   research_project_id!: string;
 
-  @ApiProperty({ type: [AvailableSectionDto], description: 'List of available sections for refinement' })
+  @ApiProperty({
+    type: [AvailableSectionDto],
+    description: 'List of available sections for refinement',
+  })
   available_sections!: AvailableSectionDto[];
 
   @ApiProperty({ description: 'Total number of available sections' })
@@ -65,25 +71,48 @@ export class VersionHistoryItemDto {
   @ApiProperty({ description: 'Version number' })
   version_number!: number;
 
-  @ApiProperty({ description: 'Version status', enum: ['generating', 'ready', 'failed'] })
+  @ApiProperty({
+    description: 'Version status',
+    enum: ['generating', 'ready', 'failed'],
+  })
   status!: string;
 
   @ApiProperty({ description: 'Creation timestamp' })
   created_at!: Date;
 
-  @ApiProperty({ description: 'User ID who created this version', required: false, nullable: true })
+  @ApiProperty({
+    description: 'User ID who created this version',
+    required: false,
+    nullable: true,
+  })
   created_by!: string | null;
 
-  @ApiProperty({ description: 'Parent version ID (null for root version)', required: false, nullable: true })
+  @ApiProperty({
+    description: 'Parent version ID (null for root version)',
+    required: false,
+    nullable: true,
+  })
   parent_report_version_id!: string | null;
 
-  @ApiProperty({ description: 'Version notes/description', required: false, nullable: true })
+  @ApiProperty({
+    description: 'Version notes/description',
+    required: false,
+    nullable: true,
+  })
   notes!: string | null;
 
-  @ApiProperty({ description: 'Number of pages in the report', required: false, nullable: true })
+  @ApiProperty({
+    description: 'Number of pages in the report',
+    required: false,
+    nullable: true,
+  })
   page_count!: number | null;
 
-  @ApiProperty({ description: 'File size in bytes', required: false, nullable: true })
+  @ApiProperty({
+    description: 'File size in bytes',
+    required: false,
+    nullable: true,
+  })
   file_size_bytes!: bigint | number | null;
 }
 
@@ -102,7 +131,10 @@ export class PaginationMetaDto {
 }
 
 export class VersionHistoryResponseDto {
-  @ApiProperty({ type: [VersionHistoryItemDto], description: 'List of report versions' })
+  @ApiProperty({
+    type: [VersionHistoryItemDto],
+    description: 'List of report versions',
+  })
   data!: VersionHistoryItemDto[];
 
   @ApiProperty({ type: PaginationMetaDto, description: 'Pagination metadata' })
@@ -116,13 +148,18 @@ export class RollbackResponseDto {
   @ApiProperty({ description: 'New version number' })
   version_number!: number;
 
-  @ApiProperty({ description: 'Version status', enum: ['generating', 'ready', 'failed'] })
+  @ApiProperty({
+    description: 'Version status',
+    enum: ['generating', 'ready', 'failed'],
+  })
   status!: string;
 
   @ApiProperty({ description: 'Creation timestamp' })
   created_at!: Date;
 
-  @ApiProperty({ description: 'Parent version ID (the version rolled back to)' })
+  @ApiProperty({
+    description: 'Parent version ID (the version rolled back to)',
+  })
   parent_report_version_id!: string;
 
   @ApiProperty({ description: 'Research project ID' })
@@ -141,7 +178,9 @@ export class DeleteResearchResponseDto {
 }
 
 export class ExportResponseDto {
-  @ApiProperty({ description: 'Export job ID (attachment ID after completion)' })
+  @ApiProperty({
+    description: 'Export job ID (attachment ID after completion)',
+  })
   export_id!: string;
 
   @ApiProperty({ description: 'Export status', enum: ['queued'] })
@@ -177,4 +216,29 @@ export class ExportDownloadResponseDto {
 
   @ApiProperty({ description: 'URL expiration time in seconds' })
   expires_in!: number;
+}
+
+export class ResearchDownloadResponseDto extends ExportDownloadResponseDto {
+  @ApiProperty({ description: 'Downloaded report file name' })
+  file_name!: string;
+
+  @ApiProperty({ description: 'Report version ID used for the download' })
+  report_version_id!: string;
+
+  @ApiProperty({ description: 'Report version number used for the download' })
+  version_number!: number;
+
+  @ApiProperty({
+    description: 'Report generation status for the downloaded PDF',
+    enum: ['ready', 'degraded'],
+  })
+  report_status!: 'ready' | 'degraded';
+
+  @ApiProperty({
+    description:
+      'Synthesis quality metadata, present when the report was degraded',
+    required: false,
+    nullable: true,
+  })
+  synthesis_quality!: unknown | null;
 }

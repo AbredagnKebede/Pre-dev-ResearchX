@@ -11,13 +11,33 @@ import {
   HttpStatus,
   ParseIntPipe,
   DefaultValuePipe,
+  NotFoundException,
+  BadRequestException,
 } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
+import {
+  ApiTags,
+  ApiOperation,
+  ApiResponse,
+  ApiBearerAuth,
+  ApiQuery,
+} from '@nestjs/swagger';
 import { ResearchService } from './research.service';
 import { SubmitResearchDto } from './dto/submit-research.dto';
 import { RefineResearchDto } from './dto/refine-research.dto';
 import { RefineResearchResponseDto } from './dto/refine-research-response.dto';
-import { ResearchProjectResponseDto, ResearchStatusResponseDto, ResearchListResponseDto, AvailableSectionsResponseDto, VersionHistoryResponseDto, RollbackResponseDto, ExportResponseDto, ExportDownloadResponseDto, DeleteResearchResponseDto, RetryPdfGenerationResponseDto } from './dto/research-response.dto';
+import {
+  ResearchProjectResponseDto,
+  ResearchStatusResponseDto,
+  ResearchListResponseDto,
+  AvailableSectionsResponseDto,
+  VersionHistoryResponseDto,
+  RollbackResponseDto,
+  ExportResponseDto,
+  ExportDownloadResponseDto,
+  DeleteResearchResponseDto,
+  RetryPdfGenerationResponseDto,
+  ResearchDownloadResponseDto,
+} from './dto/research-response.dto';
 import { RollbackResearchDto } from './dto/rollback-research.dto';
 import { ExportResearchDto } from './dto/export-research.dto';
 import { RetryPdfGenerationDto } from './dto/retry-pdf-generation.dto';
@@ -39,7 +59,7 @@ export class ResearchController {
   constructor(
     private researchService: ResearchService,
     private s3Service: S3Service,
-    private prisma: PrismaService,
+    private prisma: PrismaService
   ) {}
 
   @Post('submit')
@@ -55,7 +75,7 @@ export class ResearchController {
   })
   async submitResearch(
     @CurrentUser('sub') userId: string,
-    @Body() dto: SubmitResearchDto,
+    @Body() dto: SubmitResearchDto
   ): Promise<ResearchProjectResponseDto> {
     return this.researchService.submitResearch(userId, dto);
   }
@@ -68,7 +88,7 @@ export class ResearchController {
     type: ResearchListResponseDto,
   })
   async listResearch(
-    @CurrentUser('sub') userId: string,
+    @CurrentUser('sub') userId: string
   ): Promise<ResearchListResponseDto> {
     const projects = await this.researchService.listResearchProjects(userId);
     return { projects };
@@ -82,7 +102,7 @@ export class ResearchController {
   })
   async getResearch(
     @CurrentUser('sub') userId: string,
-    @Param('id') researchId: string,
+    @Param('id') researchId: string
   ) {
     return this.researchService.getResearchById(researchId, userId);
   }
@@ -96,7 +116,7 @@ export class ResearchController {
   })
   async getResearchStatus(
     @CurrentUser('sub') userId: string,
-    @Param('id') researchId: string,
+    @Param('id') researchId: string
   ): Promise<ResearchStatusResponseDto> {
     return this.researchService.getResearchStatus(researchId, userId);
   }
@@ -109,11 +129,14 @@ export class ResearchController {
     description: 'Research project deletion queued successfully',
     type: DeleteResearchResponseDto,
   })
-  @ApiResponse({ status: 403, description: 'Only project owners can delete projects' })
+  @ApiResponse({
+    status: 403,
+    description: 'Only project owners can delete projects',
+  })
   @ApiResponse({ status: 404, description: 'Research project not found' })
   async deleteResearch(
     @CurrentUser('sub') userId: string,
-    @Param('id') researchId: string,
+    @Param('id') researchId: string
   ): Promise<DeleteResearchResponseDto> {
     return this.researchService.deleteResearchProject(researchId, userId);
   }
@@ -123,11 +146,12 @@ export class ResearchController {
   @ApiResponse({
     status: 200,
     description: 'Presigned download URL',
+    type: ResearchDownloadResponseDto,
   })
   async downloadResearch(
     @CurrentUser('sub') userId: string,
-    @Param('id') researchId: string,
-  ) {
+    @Param('id') researchId: string
+  ): Promise<ResearchDownloadResponseDto> {
     // Verify user owns the project
     const project = await this.prisma.researchProject.findFirst({
       where: {
@@ -137,7 +161,12 @@ export class ResearchController {
       include: {
         reportVersions: {
           where: {
-            status: 'ready',
+            status: {
+              in: ['ready', 'degraded'],
+            },
+            mrpPdfAttachmentId: {
+              not: null,
+            },
           },
           orderBy: {
             versionNumber: 'desc',
@@ -151,24 +180,35 @@ export class ResearchController {
     });
 
     if (!project) {
-      throw new Error('Research project not found');
+      throw new NotFoundException('Research project not found');
     }
 
     const latestVersion = project.reportVersions[0];
     if (!latestVersion || !latestVersion.mrpPdfAttachment) {
-      throw new Error('Report not ready for download');
+      throw new BadRequestException('Report not ready for download');
     }
 
     // Generate presigned URL
     const downloadUrl = await this.s3Service.getPresignedUrl(
       latestVersion.mrpPdfAttachment.s3Key,
-      86400, // 24 hours
+      86400 // 24 hours
     );
+    const safetyMetadata = latestVersion.safetyMetadata;
+    const synthesisQuality =
+      safetyMetadata &&
+      typeof safetyMetadata === 'object' &&
+      'synthesis_quality' in safetyMetadata
+        ? safetyMetadata.synthesis_quality
+        : null;
 
     return {
       download_url: downloadUrl,
       expires_in: 86400,
       file_name: latestVersion.mrpPdfAttachment.fileName,
+      report_version_id: latestVersion.id,
+      version_number: latestVersion.versionNumber,
+      report_status: latestVersion.status as 'ready' | 'degraded',
+      synthesis_quality: synthesisQuality,
     };
   }
 
@@ -181,9 +221,12 @@ export class ResearchController {
   })
   async getAvailableSections(
     @CurrentUser('sub') userId: string,
-    @Param('id') researchId: string,
+    @Param('id') researchId: string
   ): Promise<AvailableSectionsResponseDto> {
-    return this.researchService.getAvailableSectionsForRefinement(researchId, userId);
+    return this.researchService.getAvailableSectionsForRefinement(
+      researchId,
+      userId
+    );
   }
 
   @Post(':id/refine')
@@ -197,7 +240,7 @@ export class ResearchController {
   async refineResearch(
     @CurrentUser('sub') userId: string,
     @Param('id') researchId: string,
-    @Body() dto: RefineResearchDto,
+    @Body() dto: RefineResearchDto
   ): Promise<RefineResearchResponseDto> {
     return this.researchService.refineResearch(userId, researchId, dto);
   }
@@ -239,9 +282,14 @@ export class ResearchController {
     @CurrentUser('sub') userId: string,
     @Param('id') researchId: string,
     @Query('page', new DefaultValuePipe(1), ParseIntPipe) page: number,
-    @Query('limit', new DefaultValuePipe(20), ParseIntPipe) limit: number,
+    @Query('limit', new DefaultValuePipe(20), ParseIntPipe) limit: number
   ): Promise<VersionHistoryResponseDto> {
-    return this.researchService.getVersionHistory(researchId, userId, page, limit);
+    return this.researchService.getVersionHistory(
+      researchId,
+      userId,
+      page,
+      limit
+    );
   }
 
   @Post(':id/rollback')
@@ -254,11 +302,13 @@ export class ResearchController {
   })
   @ApiResponse({
     status: 400,
-    description: 'Invalid request - missing version identifier, invalid target version, or trying to rollback to current version',
+    description:
+      'Invalid request - missing version identifier, invalid target version, or trying to rollback to current version',
   })
   @ApiResponse({
     status: 403,
-    description: 'User is not a project owner - only owners can perform rollback',
+    description:
+      'User is not a project owner - only owners can perform rollback',
   })
   @ApiResponse({
     status: 404,
@@ -266,18 +316,19 @@ export class ResearchController {
   })
   @ApiResponse({
     status: 500,
-    description: 'Internal server error - S3 file retrieval or database operation failed',
+    description:
+      'Internal server error - S3 file retrieval or database operation failed',
   })
   async rollbackResearch(
     @CurrentUser('sub') userId: string,
     @Param('id') researchId: string,
-    @Body() dto: RollbackResearchDto,
+    @Body() dto: RollbackResearchDto
   ): Promise<RollbackResponseDto> {
     return this.researchService.rollbackToVersion(
       researchId,
       dto.target_version_number,
       dto.target_version_id,
-      userId,
+      userId
     );
   }
 
@@ -288,7 +339,9 @@ export class ResearchController {
    */
   @Post(':id/tasks/:taskRowId/retry')
   @HttpCode(HttpStatus.ACCEPTED)
-  @ApiOperation({ summary: 'Retry a single failed research task (per-section retry)' })
+  @ApiOperation({
+    summary: 'Retry a single failed research task (per-section retry)',
+  })
   @ApiResponse({
     status: 202,
     description: 'Retry job queued successfully',
@@ -296,23 +349,31 @@ export class ResearchController {
   })
   @ApiResponse({
     status: 400,
-    description: 'Task not eligible for retry (wrong status, attempts exhausted, or budget exceeded)',
+    description:
+      'Task not eligible for retry (wrong status, attempts exhausted, or budget exceeded)',
   })
   @ApiResponse({
     status: 403,
     description: 'User does not have access to this research project',
   })
-  @ApiResponse({ status: 404, description: 'Research project or task not found' })
+  @ApiResponse({
+    status: 404,
+    description: 'Research project or task not found',
+  })
   @ApiResponse({ status: 409, description: 'Task state changed concurrently' })
   @ApiResponse({
     status: 429,
-    description: 'Retry rate limit hit — see retry_after_seconds in response body',
+    description:
+      'Retry rate limit hit — see retry_after_seconds in response body',
   })
-  @ApiResponse({ status: 501, description: 'Per-section retry feature flag is OFF' })
+  @ApiResponse({
+    status: 501,
+    description: 'Per-section retry feature flag is OFF',
+  })
   async retrySingleTask(
     @CurrentUser('sub') userId: string,
     @Param('id') researchId: string,
-    @Param('taskRowId') taskRowId: string,
+    @Param('taskRowId') taskRowId: string
   ): Promise<RetryTaskResponseDto> {
     return this.researchService.retrySingleTask(researchId, taskRowId, userId);
   }
@@ -340,7 +401,7 @@ export class ResearchController {
   async retryPdfGeneration(
     @CurrentUser('sub') userId: string,
     @Param('id') researchId: string,
-    @Body() dto: RetryPdfGenerationDto,
+    @Body() dto: RetryPdfGenerationDto
   ): Promise<RetryPdfGenerationResponseDto> {
     return this.researchService.retryPdfGeneration(researchId, userId, dto);
   }
@@ -368,7 +429,7 @@ export class ResearchController {
   async requestExport(
     @CurrentUser('sub') userId: string,
     @Param('id') researchId: string,
-    @Body() dto: ExportResearchDto,
+    @Body() dto: ExportResearchDto
   ): Promise<ExportResponseDto> {
     return this.researchService.requestExport(researchId, userId, dto);
   }
@@ -391,9 +452,12 @@ export class ResearchController {
   async downloadExport(
     @CurrentUser('sub') userId: string,
     @Param('id') researchId: string,
-    @Param('exportId') exportId: string,
+    @Param('exportId') exportId: string
   ): Promise<ExportDownloadResponseDto> {
-    return this.researchService.getExportDownloadUrl(researchId, exportId, userId);
+    return this.researchService.getExportDownloadUrl(
+      researchId,
+      exportId,
+      userId
+    );
   }
 }
-
