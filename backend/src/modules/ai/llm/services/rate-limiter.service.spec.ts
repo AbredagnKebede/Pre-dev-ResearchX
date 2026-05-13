@@ -2,6 +2,7 @@ import { Test } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
 import { RedisService } from '../../../../common/redis/redis.service';
 import { RateLimiterService } from './rate-limiter.service';
+import { LLMRateLimiterTimeoutError } from '../errors/llm.errors';
 
 class FakeRedisService {
   values = new Map<string, string>();
@@ -396,8 +397,8 @@ describe('Step 18 — RateLimiterService scale simulations', () => {
 
     await service.acquire('google');
 
-    await expect(service.acquire('google')).rejects.toThrow(
-      'Rate limit acquisition timeout for google',
+    await expect(service.acquire('google')).rejects.toBeInstanceOf(
+      LLMRateLimiterTimeoutError,
     );
   });
 
@@ -420,7 +421,7 @@ describe('Step 18 — RateLimiterService scale simulations', () => {
         tenantId: 'tenant-b',
         tenantTier: 'free',
       }),
-    ).rejects.toThrow('LLM concurrency acquisition timeout for google tenant tenant-b');
+    ).rejects.toBeInstanceOf(LLMRateLimiterTimeoutError);
 
     expect(metrics.increment).toHaveBeenCalledWith(
       'llm_concurrency_timeout_total',

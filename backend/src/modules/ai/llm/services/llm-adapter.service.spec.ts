@@ -12,7 +12,11 @@ import { LLMAdapterService } from './llm-adapter.service';
 import { LLMResponseCacheService } from './llm-response-cache.service';
 import { ProviderCircuitBreaker } from '../utils/circuit-breaker.util';
 import type { ICircuitBreaker } from '../utils/circuit-breaker.interface';
-import { LLMPermanentError, LLMProviderValidationError } from '../errors/llm.errors';
+import {
+  LLMPermanentError,
+  LLMProviderValidationError,
+  LLMRateLimiterTimeoutError,
+} from '../errors/llm.errors';
 import { LLMProviderPolicy } from './llm-provider-policy';
 
 function makeProvider(response: any, capabilities: Record<string, boolean> = {}) {
@@ -205,6 +209,57 @@ describe('LLMAdapterService — circuit breaker injection (Step 8)', () => {
 
     expect(recordFailure).toHaveBeenCalledWith('google');
     expect(recordSuccess).toHaveBeenCalledWith('groq');
+  });
+
+  test('fails over when provider concurrency acquisition times out before a chat call', async () => {
+    const googleProvider = makeProvider({
+      content: 'unused',
+      model: 'm',
+      provider: 'google',
+      usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+    });
+    const groqProvider = makeProvider({
+      content: 'ok',
+      model: 'm',
+      provider: 'groq',
+      usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+    });
+    const release = jest.fn().mockResolvedValue(undefined);
+    const rateLimiter = {
+      acquireConcurrency: jest
+        .fn()
+        .mockRejectedValueOnce(
+          new LLMRateLimiterTimeoutError(
+            'google',
+            'LLM concurrency acquisition timeout for google tenant project-1',
+          ),
+        )
+        .mockResolvedValueOnce({ release }),
+      acquire: jest.fn().mockResolvedValue(undefined),
+      recordRateLimitError: jest.fn().mockResolvedValue(undefined),
+    };
+    const adapter = new LLMAdapterService(
+      googleProvider as any,
+      groqProvider as any,
+      groqProvider as any,
+      { recordUsage: jest.fn().mockResolvedValue(undefined) } as any,
+      rateLimiter as any,
+      {
+        selectModel: jest.fn().mockReturnValue('m'),
+        getLargerModel: jest.fn().mockReturnValue(null),
+        getFallbackModel: jest.fn().mockReturnValue(null),
+      } as any,
+    );
+
+    const response = await adapter.chat({
+      messages: [{ role: 'user', content: 'hi' }],
+      research_project_id: 'project-1',
+    } as any);
+
+    expect(response.provider).toBe('groq');
+    expect(googleProvider.chat).not.toHaveBeenCalled();
+    expect(groqProvider.chat).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledTimes(1);
   });
 });
 

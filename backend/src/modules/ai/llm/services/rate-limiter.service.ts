@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { RedisService } from '../../../../common/redis/redis.service';
 import type { LLMAdapterMetrics } from './llm-observability.metrics';
+import { LLMRateLimiterTimeoutError } from '../errors/llm.errors';
 
 /**
  * Rate Limiter Service for LLM API Requests
@@ -258,8 +259,10 @@ export class RateLimiterService {
       await this.delay(Math.min(waitTime, this.checkIntervalMs));
     }
 
-    // If we've waited too long, throw error
-    throw new Error(
+    // Surface acquisition starvation as a typed transient provider failure so
+    // the adapter can fail over instead of treating it as a deterministic bug.
+    throw new LLMRateLimiterTimeoutError(
+      provider,
       `Rate limit acquisition timeout for ${provider}: Could not acquire permission within ${this.maxWaitTimeMs}ms`,
     );
   }
@@ -325,7 +328,8 @@ export class RateLimiterService {
     }
 
     this.metrics?.increment('llm_concurrency_timeout_total', labels);
-    throw new Error(
+    throw new LLMRateLimiterTimeoutError(
+      provider,
       `LLM concurrency acquisition timeout for ${provider} tenant ${args.tenantId ?? 'unknown'}`,
     );
   }

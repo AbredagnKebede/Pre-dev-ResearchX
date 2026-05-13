@@ -8,6 +8,7 @@
 import {
   LLMProviderKeysExhaustedError,
   LLMRateLimitError,
+  LLMRateLimiterTimeoutError,
   isRetryableError,
   shouldFailover,
 } from './llm.errors';
@@ -58,5 +59,19 @@ describe('LLMProviderKeysExhaustedError', () => {
   it('has name "LLMProviderKeysExhaustedError" — distinct from parent so the adapter\'s legacy `recordRateLimitError` branch (gated on err.name === "LLMRateLimitError") does NOT fire', () => {
     const err = new LLMProviderKeysExhaustedError('google', snapshot);
     expect(err.name).toBe('LLMProviderKeysExhaustedError');
+  });
+});
+
+describe('LLMRateLimiterTimeoutError', () => {
+  it('is retryable and failoverable because acquisition starvation is transient', () => {
+    const err = new LLMRateLimiterTimeoutError(
+      'google',
+      'LLM concurrency acquisition timeout for google tenant project-1',
+    );
+
+    expect(err.retryable).toBe(true);
+    expect(isRetryableError(err)).toBe(true);
+    expect(shouldFailover(err)).toBe(true);
+    expect(err.provider).toBe('google');
   });
 });

@@ -64,6 +64,15 @@ export class LLMRateLimitError extends LLMProviderError {
   }
 }
 
+export class LLMRateLimiterTimeoutError extends LLMProviderError {
+  override readonly retryable = true;
+
+  constructor(provider: string, message: string, originalError?: Error) {
+    super(message, provider, undefined, originalError);
+    this.name = 'LLMRateLimiterTimeoutError';
+  }
+}
+
 /**
  * Snapshot shape carried by `LLMProviderKeysExhaustedError`. Defined here
  * rather than re-imported from `keypool/key-pool.types` to keep the error
@@ -295,6 +304,7 @@ export function isRetryableError(error: Error): boolean {
 export function shouldFailover(error: Error): boolean {
   if (error instanceof LLMResourceLimitError) return true;
   if (error instanceof LLMRateLimitError) return true;
+  if (error instanceof LLMRateLimiterTimeoutError) return true;
   if (error instanceof LLMTimeoutError) return true;
   if (error instanceof LLMServiceUnavailableError) return true;
 
