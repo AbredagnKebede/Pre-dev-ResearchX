@@ -51,8 +51,28 @@ export class PineconeService implements OnModuleInit {
   }
 
   /**
-   * Upsert vectors into the configured Pinecone index.
-   * This is a thin wrapper to keep vector writes centralized.
+   * Pinecone's documented per-upsert request limit is 2 MB. For 3072-dim
+   * vectors a single record is ~25 KB JSON-encoded, so a flat 100-vector
+   * batch already lands near 2.5 MB and the edge proxy returns 502 under
+   * load. We cap at 1.5 MB to leave headroom for metadata bloat and
+   * transport overhead.
+   */
+  private static readonly UPSERT_MAX_BYTES = 1_500_000;
+  /**
+   * Hard floor on records per request: never exceed this even if records
+   * are tiny. Pinecone has no strict count limit, but very large arrays
+   * inflate request parse time on their side.
+   */
+  private static readonly UPSERT_MAX_VECTORS_PER_REQUEST = 100;
+  /** Backoff schedule for retrying transient Pinecone 5xx/network errors. */
+  private static readonly UPSERT_RETRY_DELAYS_MS = [2_000, 5_000, 10_000];
+
+  /**
+   * Upsert vectors into the configured Pinecone index with byte-aware
+   * sub-batching and per-request retry on transient (5xx, network) errors.
+   * Callers may pass an unbounded payload list — this method internally
+   * partitions it into safe-sized requests and surfaces only persistent
+   * failures.
    */
   async upsertVectors(
     vectors: Array<{
@@ -65,28 +85,115 @@ export class PineconeService implements OnModuleInit {
       this.logger.warn('Pinecone client not initialized - skipping vector upsert');
       return;
     }
-
     if (vectors.length === 0) {
       return;
     }
 
-    try {
-      const index = this.client.index(this.indexName);
+    const index = this.client.index(this.indexName);
+    const subBatches = this.partitionVectorsByBytes(vectors);
 
-      await index.upsert(
-        vectors.map((v) => ({
-          id: v.id,
-          values: v.values,
-          metadata: v.metadata,
-        })),
-      );
-      this.logger.log(`Upserted ${vectors.length} vectors into index ${this.indexName}`);
-    } catch (error) {
-      this.logger.error(
-        `Failed to upsert vectors: ${error instanceof Error ? error.message : String(error)}`,
-      );
-      throw error;
+    let upserted = 0;
+    for (let i = 0; i < subBatches.length; i++) {
+      const batch = subBatches[i]!;
+      await this.upsertOneBatchWithRetry(index, batch, i + 1, subBatches.length);
+      upserted += batch.length;
     }
+    this.logger.log(
+      `Upserted ${upserted} vectors into index ${this.indexName} (${subBatches.length} request${subBatches.length === 1 ? '' : 's'})`,
+    );
+  }
+
+  private partitionVectorsByBytes(
+    vectors: Array<{ id: string; values: number[]; metadata?: RecordMetadata }>,
+  ): Array<Array<{ id: string; values: number[]; metadata?: RecordMetadata }>> {
+    const batches: Array<Array<{ id: string; values: number[]; metadata?: RecordMetadata }>> = [];
+    let current: Array<{ id: string; values: number[]; metadata?: RecordMetadata }> = [];
+    let currentBytes = 0;
+    for (const v of vectors) {
+      const recordBytes = this.estimateVectorBytes(v);
+      const wouldOverflowBytes = currentBytes + recordBytes > PineconeService.UPSERT_MAX_BYTES;
+      const wouldOverflowCount =
+        current.length >= PineconeService.UPSERT_MAX_VECTORS_PER_REQUEST;
+      if (current.length > 0 && (wouldOverflowBytes || wouldOverflowCount)) {
+        batches.push(current);
+        current = [];
+        currentBytes = 0;
+      }
+      current.push(v);
+      currentBytes += recordBytes;
+    }
+    if (current.length > 0) batches.push(current);
+    return batches;
+  }
+
+  /**
+   * Cheap upper-bound size estimate per record. We don't JSON.stringify the
+   * 3072-float array (which would be hot-path expensive); instead we count
+   * `~10 bytes per float` (Pinecone serializes them as JSON numbers with
+   * full precision, ~8–12 chars + delimiter) plus a fixed overhead for
+   * id/metadata. The estimate slightly over-counts on purpose so the byte
+   * cap absorbs JSON quoting and HTTP framing.
+   */
+  private estimateVectorBytes(v: {
+    id: string;
+    values: number[];
+    metadata?: RecordMetadata;
+  }): number {
+    const valuesBytes = v.values.length * 10;
+    const metadataBytes = v.metadata ? JSON.stringify(v.metadata).length : 0;
+    const idBytes = v.id.length;
+    const structureOverhead = 64;
+    return valuesBytes + metadataBytes + idBytes + structureOverhead;
+  }
+
+  private async upsertOneBatchWithRetry(
+    index: ReturnType<NonNullable<Pinecone['index']>>,
+    batch: Array<{ id: string; values: number[]; metadata?: RecordMetadata }>,
+    batchNum: number,
+    totalBatches: number,
+  ): Promise<void> {
+    const maxAttempts = PineconeService.UPSERT_RETRY_DELAYS_MS.length + 1;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        await index.upsert(
+          batch.map((v) => ({ id: v.id, values: v.values, metadata: v.metadata })),
+        );
+        return;
+      } catch (error) {
+        const last = attempt === maxAttempts;
+        if (last || !this.isTransientUpsertError(error)) {
+          this.logger.error(
+            `Failed to upsert vectors (batch ${batchNum}/${totalBatches}, attempt ${attempt}/${maxAttempts}, ${batch.length} vectors): ${error instanceof Error ? error.message : String(error)}`,
+          );
+          throw error;
+        }
+        const delayMs = PineconeService.UPSERT_RETRY_DELAYS_MS[attempt - 1]!;
+        this.logger.warn(
+          `Transient Pinecone upsert error on batch ${batchNum}/${totalBatches} (attempt ${attempt}/${maxAttempts}). Retrying in ${delayMs}ms: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+    }
+  }
+
+  /**
+   * Treat Pinecone 5xx and edge/network failures as transient. Do NOT retry
+   * 4xx (the Pinecone SDK already wraps 4xx with typed errors and they
+   * indicate caller bugs — wrong dim, malformed payload, etc.). The 502
+   * scenario from the embeddings worker logs comes through here as either
+   * `PineconeUnmappedHttpError` (matched by status text) or as a generic
+   * fetch/network error (matched by message).
+   */
+  private isTransientUpsertError(error: unknown): boolean {
+    const msg = error instanceof Error ? error.message : String(error);
+    const name = error instanceof Error ? error.name : '';
+    if (/\b50[0234]\b/.test(msg)) return true;
+    if (/Status:\s*5\d{2}/i.test(msg)) return true;
+    if (msg.includes('Bad Gateway') || msg.includes('Service Unavailable') || msg.includes('Gateway Timeout')) return true;
+    if (msg.includes('ECONNRESET') || msg.includes('ETIMEDOUT') || msg.includes('EAI_AGAIN') || msg.includes('socket hang up')) return true;
+    if (msg.includes('fetch failed')) return true;
+    if (name === 'PineconeUnmappedHttpError') return true;
+    return false;
   }
 
   private isPinecone404(error: unknown): boolean {

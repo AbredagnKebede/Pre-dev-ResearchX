@@ -337,6 +337,22 @@ export class GeminiProvider implements LLMProvider {
     }
   }
 
+  /**
+   * Gemini's `batchEmbedContents` accepts up to 100 inputs per request. We
+   * split larger arrays into 100-sized sub-batches; each sub-batch is one HTTP
+   * round-trip (vs. one per input in the legacy loop). For single-input calls
+   * we keep the `embedContent` path to avoid the marginal overhead of wrapping
+   * one item in a batch request — and because the chat/RAG query path is
+   * exclusively single-input.
+   *
+   * Note: `usage.total_tokens` is a placeholder. The Gemini embed API does
+   * not return token usage; we previously used `embedding.length` (the vector
+   * dimension count), which is structurally wrong but kept here for output
+   * shape compatibility with the legacy implementation and downstream
+   * accounting.
+   */
+  private static readonly GEMINI_BATCH_EMBED_MAX = 100;
+
   private async doEmbed(
     client: GoogleGenerativeAI,
     params: EmbedParams,
@@ -345,34 +361,44 @@ export class GeminiProvider implements LLMProvider {
     try {
       const embedModel = client.getGenerativeModel({ model });
       const inputs = Array.isArray(params.input) ? params.input : [params.input];
+
+      if (inputs.length === 0) {
+        return { embeddings: [], usage: { total_tokens: 0 }, model, provider: 'google' };
+      }
+
+      if (inputs.length === 1) {
+        const embedding = await this.runWithTimeout(
+          embedModel.embedContent({
+            content: { parts: [{ text: inputs[0]! }], role: 'user' },
+          }),
+        );
+        const values = embedding.embedding?.values || [];
+        return {
+          embeddings: [values],
+          usage: { total_tokens: values.length || 0 },
+          model,
+          provider: 'google',
+        };
+      }
+
       const embeddings: number[][] = [];
       let totalTokens = 0;
 
-      for (const input of inputs) {
-        const timeout = this.timeout;
-        let timeoutHandle: NodeJS.Timeout | undefined;
-        const timeoutPromise = new Promise<never>((_, reject) => {
-          timeoutHandle = setTimeout(
-            () => reject(new Error('Request timeout')),
-            timeout,
-          );
-        });
-
-        let result: any;
-        try {
-          result = await Promise.race([
-            embedModel.embedContent({
-              content: { parts: [{ text: input }], role: 'user' },
-            }),
-            timeoutPromise,
-          ]);
-        } finally {
-          if (timeoutHandle) clearTimeout(timeoutHandle);
+      for (let i = 0; i < inputs.length; i += GeminiProvider.GEMINI_BATCH_EMBED_MAX) {
+        const slice = inputs.slice(i, i + GeminiProvider.GEMINI_BATCH_EMBED_MAX);
+        const result = await this.runWithTimeout(
+          embedModel.batchEmbedContents({
+            requests: slice.map((text) => ({
+              content: { parts: [{ text }], role: 'user' },
+            })),
+          }),
+        );
+        const batchEmbeddings = result.embeddings ?? [];
+        for (const e of batchEmbeddings) {
+          const values = e?.values || [];
+          embeddings.push(values);
+          totalTokens += values.length || 0;
         }
-
-        const embedding = result.embedding?.values || [];
-        embeddings.push(embedding);
-        totalTokens += embedding.length || 0;
       }
 
       return {
@@ -383,6 +409,24 @@ export class GeminiProvider implements LLMProvider {
       };
     } catch (error: any) {
       throw this.handleError(error);
+    }
+  }
+
+  /**
+   * Races an SDK promise against a manual timeout. The setTimeout MUST be
+   * cleared on the winning branch — leaving it pending leaks a Node timer
+   * (visible as Jest's "did not exit gracefully" warning) and prolongs
+   * process shutdown by `timeout` ms. Mirrors the pattern used in `doChat`.
+   */
+  private async runWithTimeout<T>(promise: Promise<T>): Promise<T> {
+    let timeoutHandle: NodeJS.Timeout | undefined;
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timeoutHandle = setTimeout(() => reject(new Error('Request timeout')), this.timeout);
+    });
+    try {
+      return (await Promise.race([promise, timeoutPromise])) as T;
+    } finally {
+      if (timeoutHandle) clearTimeout(timeoutHandle);
     }
   }
 

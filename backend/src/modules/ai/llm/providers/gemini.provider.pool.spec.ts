@@ -43,6 +43,9 @@ jest.mock('@google/generative-ai', () => {
           },
         })),
         embedContent: jest.fn(async () => ({ embedding: { values: [0.1, 0.2, 0.3] } })),
+        batchEmbedContents: jest.fn(async ({ requests }: { requests: unknown[] }) => ({
+          embeddings: requests.map(() => ({ values: [0.1, 0.2, 0.3] })),
+        })),
       };
     }
   }

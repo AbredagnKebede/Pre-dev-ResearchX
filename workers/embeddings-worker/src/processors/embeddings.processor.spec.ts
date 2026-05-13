@@ -40,8 +40,11 @@ jest.mock('../../../../backend/src/common/pinecone/pinecone.service', () => ({
   PineconeService: jest.fn().mockImplementation(() => pineconeServiceMock),
 }));
 
-const geminiEmbedMock = jest.fn().mockResolvedValue({
-  embeddings: [[0.1, 0.2, 0.3]],
+// Returns one embedding per input — the processor now batches inputs
+// into a single `embed({ input: string[] })` call per batch.
+const geminiEmbedMock = jest.fn(async ({ input }: { input: string | string[] }) => {
+  const inputs = Array.isArray(input) ? input : [input];
+  return { embeddings: inputs.map(() => [0.1, 0.2, 0.3]) };
 });
 
 jest.mock('../../../../backend/src/modules/ai/llm/providers/gemini.provider', () => ({

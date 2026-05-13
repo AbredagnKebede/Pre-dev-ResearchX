@@ -63,6 +63,7 @@ docs/explanation_only/
 docs/big_bang
 docs/resilience_implementation_plan/
 docs/resilience_implementation_plan_v1/
+json_prompt.json
 
 #test files
 storage/

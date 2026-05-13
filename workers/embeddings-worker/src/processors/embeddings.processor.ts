@@ -319,6 +319,39 @@ export async function processEmbeddings(
 
   const chunkRecords: ChunkRecord[] = [];
   const vectorPayloads: VectorPayload[] = [];
+
+  // Pending chunks accumulate metadata across sections so we can issue
+  // a single batched embed call per EMBED_BATCH_SIZE inputs. The legacy
+  // implementation called Gemini once per chunk inside two nested loops,
+  // which for a typical multi-section report meant hundreds of sequential
+  // HTTP round-trips per job. Batching cuts that to one round-trip per
+  // EMBED_BATCH_SIZE chunks, dropping job wall time by ~50–100x and slashing
+  // rate-limit exposure on the key pool by the same factor.
+  type PendingChunk = {
+    content: string;
+    sectionNameForDb: string;
+    chunkIndexInSection: number;
+  };
+  const pendingChunks: PendingChunk[] = [];
+  for (let s = 0; s < validSections.length; s++) {
+    const section = validSections[s];
+    if (!section) continue;
+    const sectionChunks = approximateChunks(section.content, 1000, 50);
+    const sectionNameForDb = `${section.name}__${s}`;
+    for (let i = 0; i < sectionChunks.length; i++) {
+      const chunkContent = sectionChunks[i];
+      if (!chunkContent || chunkContent.trim().length === 0) continue;
+      pendingChunks.push({
+        content: chunkContent,
+        sectionNameForDb,
+        chunkIndexInSection: i,
+      });
+    }
+  }
+
+  // Aligned with Gemini's documented `batchEmbedContents` ceiling (100/req).
+  // Smaller values waste round-trips; larger values throw 400 INVALID_ARGUMENT.
+  const EMBED_BATCH_SIZE = 100;
   let chunkOrdinal = 0;
 
   await runWithWorkflowStepHeartbeat({
@@ -332,57 +365,54 @@ export async function processEmbeddings(
       warn: (message: string, meta?: Record<string, unknown>) => console.warn(message, meta),
     },
     operation: async () => {
-      for (let s = 0; s < validSections.length; s++) {
-        const section = validSections[s];
-        if (!section) continue;
-        const sectionChunks = approximateChunks(section.content, 1000, 50);
-        const sectionNameForDb = `${section.name}__${s}`;
+      for (let batchStart = 0; batchStart < pendingChunks.length; batchStart += EMBED_BATCH_SIZE) {
+        const batch = pendingChunks.slice(batchStart, batchStart + EMBED_BATCH_SIZE);
+        const embedResponse = await geminiProvider.embed({
+          input: batch.map((p) => p.content),
+        });
+        const batchEmbeddings = embedResponse.embeddings ?? [];
 
-        for (let i = 0; i < sectionChunks.length; i++) {
-          const chunkContent = sectionChunks[i];
-          if (!chunkContent || chunkContent.trim().length === 0) continue;
-
-          const embedResponse = await geminiProvider.embed({ input: chunkContent });
-          const [embedding] = embedResponse.embeddings;
-          if (!embedding) continue;
+        for (let k = 0; k < batch.length; k++) {
+          const pending = batch[k];
+          if (!pending) continue;
+          const embedding = batchEmbeddings[k];
+          // Skip any input whose embedding came back empty rather than failing
+          // the whole job — matches legacy "skip empty embedding" semantics.
+          if (!embedding || embedding.length === 0) continue;
 
           const vectorId = `mrp:${researchProjectId}:v${reportVersionId}:chunk:${chunkOrdinal}`;
-
           chunkRecords.push({
             researchProjectId,
             reportVersionId,
-            sectionName: sectionNameForDb,
-            chunkIndex: i,
-            content: chunkContent,
+            sectionName: pending.sectionNameForDb,
+            chunkIndex: pending.chunkIndexInSection,
+            content: pending.content,
             pineconeVectorId: vectorId,
           });
-
           vectorPayloads.push({
             id: vectorId,
             values: embedding,
             metadata: {
               research_project_id: researchProjectId,
               report_version_id: reportVersionId,
-              section_name: sectionNameForDb,
-              chunk_index: i,
+              section_name: pending.sectionNameForDb,
+              chunk_index: pending.chunkIndexInSection,
             },
           });
-
           chunkOrdinal += 1;
-          const progress = Math.round((chunkOrdinal / totalChunks) * 100);
-          await job.updateProgress(progress);
         }
+
+        const progress = Math.round((chunkOrdinal / totalChunks) * 100);
+        await job.updateProgress(Math.min(progress, 100));
       }
 
-      // Phase 1: Upsert new vectors into Pinecone (idempotent, safe to retry)
+      // Phase 1: Upsert new vectors into Pinecone (idempotent, safe to retry).
+      // The service performs byte-aware sub-batching + 5xx retry internally;
+      // here we just hand it the full payload list.
       if (vectorPayloads.length > 0) {
-        const batchSize = 100;
-        for (let i = 0; i < vectorPayloads.length; i += batchSize) {
-          const batch = vectorPayloads.slice(i, i + batchSize);
-          await pineconeService.upsertVectors(
-            batch.map((v) => ({ id: v.id, values: v.values, metadata: v.metadata })),
-          );
-        }
+        await pineconeService.upsertVectors(
+          vectorPayloads.map((v) => ({ id: v.id, values: v.values, metadata: v.metadata })),
+        );
       }
     }
   });
