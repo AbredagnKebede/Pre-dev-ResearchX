@@ -187,6 +187,10 @@ describe('BenchmarkScoreService', () => {
       );
 
       expect(result.scores.overall_success_probability).toBe(5);
+      expect(result.metadata).toMatchObject({
+        source: 'fallback',
+        degraded_reason: 'provider timed out',
+      });
       expect(result.reasoning.market_viability.concerns).toEqual([
         'Scores are fallback values and may not reflect actual analysis',
       ]);
@@ -210,6 +214,64 @@ describe('BenchmarkScoreService', () => {
       );
 
       expect(result.scores.market_viability).toBe(5);
+      expect(result.metadata?.source).toBe('fallback');
+    });
+
+    it('compacts benchmark prompt input while preserving source notes', async () => {
+      llmAdapter.chat.mockResolvedValueOnce({
+        content: JSON.stringify(mockBenchmarkScores),
+      });
+      (service as any).BENCHMARK_MAX_INPUT_TOKENS = 80;
+
+      const result = await service.calculateBenchmarkScores(
+        {
+          id: PROJECT_ID,
+          title: 'EV charging network',
+          description: 'Build a charging network',
+          industry: 'Energy',
+          targetLocations: [],
+          constraints: [],
+          budgetRange: null,
+          timelineGoal: null,
+        },
+        [
+          {
+            id: 'task-1',
+            taskId: 'ST-001',
+            taskName: 'Market Analysis',
+            assignedAgent: 'market_intelligence_ai',
+            resultData: {
+              claims: [
+                {
+                  claim: 'Demand is growing.',
+                  confidence: 'medium',
+                  evidence_ids: ['src-1'],
+                },
+              ],
+              sources: [
+                {
+                  id: 'src-1',
+                  title: 'Source',
+                  url: 'https://example.com/source',
+                  retrieved_at: '2026-05-09T00:00:00.000Z',
+                },
+              ],
+            },
+            markdownReport: [
+              '## Market Analysis',
+              ...Array.from({ length: 120 }, (_, index) => `Generic filler paragraph ${index}.`),
+              'Recommendation: prioritize evidence-backed launch sequencing.',
+            ].join('\n'),
+          },
+        ],
+      );
+
+      const prompt = llmAdapter.chat.mock.calls[0][0].messages[1].content;
+      expect(result.metadata?.source).toBe('llm');
+      expect(result.metadata?.input?.input_truncated).toBe(true);
+      expect(prompt).toContain('section compacted for synthesis');
+      expect(prompt).toContain('Recommendation: prioritize evidence-backed');
+      expect(prompt).toContain('https://example.com/source');
     });
 
     it('throws for non-recoverable benchmark calculation failures', async () => {

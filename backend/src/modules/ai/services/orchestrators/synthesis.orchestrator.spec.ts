@@ -102,6 +102,47 @@ describe('SynthesisOrchestrator - budget context', () => {
     );
   });
 
+  it('compacts large synthesis inputs while preserving evidence context', async () => {
+    const longTask: TaskData = {
+      ...tasksData[0]!,
+      resultData: {
+        claims: [
+          {
+            claim: 'Charging demand is increasing in the cited market.',
+            confidence: 'high',
+            evidence_ids: ['src-1'],
+          },
+        ],
+        sources: [
+          {
+            id: 'src-1',
+            title: 'EV charging source',
+            url: 'https://example.com/ev-source',
+            retrieved_at: '2026-05-09T00:00:00.000Z',
+          },
+        ],
+      },
+      markdownReport: [
+        '## Market Analysis',
+        'Opening synthesis with the most important commercial context.',
+        ...Array.from({ length: 120 }, (_, index) => `Generic filler paragraph ${index}.`),
+        'Recommendation: prioritize corridors with high utilization risk.',
+        'Final conclusion with deployment guidance.',
+      ].join('\n'),
+    };
+    (orchestrator as any).MAX_INPUT_TOKENS = 80;
+    llmAdapter.chat.mockResolvedValueOnce({ content: 'Executive summary' });
+
+    const result = await orchestrator.generateExecutiveSummaryComponent(projectData, [longTask]);
+
+    const prompt = llmAdapter.chat.mock.calls[0][0].messages[1].content;
+    expect(result.input?.input_truncated).toBe(true);
+    expect(prompt).toContain('section compacted for synthesis');
+    expect(prompt).toContain('Recommendation: prioritize corridors');
+    expect(prompt).toContain('https://example.com/ev-source');
+    expect(prompt).toContain('Charging demand is increasing');
+  });
+
   it('returns explicit fallback metadata when executive summary generation fails', async () => {
     llmAdapter.chat.mockRejectedValueOnce(new Error('Summary provider down'));
 

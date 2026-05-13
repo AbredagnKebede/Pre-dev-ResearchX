@@ -248,8 +248,8 @@ export function buildBenchmarkScoresUserPrompt(
       (task) => `
 ### ${task.taskName}
 **Agent:** ${task.assignedAgent}
-**Structured Data:** ${JSON.stringify(task.resultData, null, 2)}
 **Report:** ${task.markdownReport || 'No content available'}
+${formatEvidenceContractMarkdown(task.resultData, { headingLevel: 4 })}
 `,
     )
     .join('\n---\n');

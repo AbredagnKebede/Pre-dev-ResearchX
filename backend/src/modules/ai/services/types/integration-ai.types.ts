@@ -50,6 +50,16 @@ export interface BenchmarkScoreReasoning {
   concerns: string[];
 }
 
+export interface SynthesisInputMetadata {
+  input_truncated: boolean;
+  input_token_estimate: number;
+  compacted_token_estimate: number;
+  token_budget: number;
+  truncation_ratio: number;
+  preserved_evidence: boolean;
+  severe_truncation: boolean;
+}
+
 export interface BenchmarkScoresResponse {
   scores: {
     market_viability: number;
@@ -65,6 +75,11 @@ export interface BenchmarkScoresResponse {
     financial_feasibility: BenchmarkScoreReasoning;
     overall_success_probability: BenchmarkScoreReasoning;
   };
+  metadata?: {
+    source: 'llm' | 'fallback';
+    degraded_reason?: string;
+    input?: SynthesisInputMetadata;
+  };
 }
 
 export type SynthesisComponentStatus = 'success' | 'fallback' | 'failed';
@@ -75,6 +90,7 @@ export interface SynthesisComponentResult<TContent> {
   error_code?: string;
   quality_score: number;
   degraded_reason?: string;
+  input?: SynthesisInputMetadata;
 }
 
 export interface SynthesisQualityResult {
@@ -101,4 +117,3 @@ export interface SynthesisReportResult {
   markdownReport: string;
   synthesisResults: SynthesisResults;
 }
-

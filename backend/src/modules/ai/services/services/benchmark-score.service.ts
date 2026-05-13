@@ -9,11 +9,13 @@ import {
   TaskData,
   BenchmarkScoresResponse,
   BenchmarkScoreReasoning,
+  SynthesisInputMetadata,
 } from '../types/integration-ai.types';
 import {
   BENCHMARK_SCORES_SYSTEM_PROMPT,
   buildBenchmarkScoresUserPrompt,
 } from '../prompts/integration-ai-prompts';
+import { fitTasksToSynthesisBudget } from '../utils/synthesis-input-compaction';
 
 export function buildBenchmarkScoreData(benchmarkScores: BenchmarkScoresResponse) {
   return {
@@ -33,6 +35,10 @@ export function buildBenchmarkScoreData(benchmarkScores: BenchmarkScoresResponse
 @Injectable()
 export class BenchmarkScoreService {
   private readonly logger = new Logger(BenchmarkScoreService.name);
+  private readonly BENCHMARK_MAX_INPUT_TOKENS = parseInt(
+    process.env.BENCHMARK_MAX_INPUT_TOKENS || process.env.SYNTHESIS_MAX_INPUT_TOKENS || '24000',
+    10,
+  );
 
   constructor(
     private readonly prisma: PrismaService,
@@ -50,7 +56,16 @@ export class BenchmarkScoreService {
     this.logger.log('Calculating benchmark scores');
 
     const systemPrompt = BENCHMARK_SCORES_SYSTEM_PROMPT;
-    const userPrompt = buildBenchmarkScoresUserPrompt(projectData, tasksData);
+    const { tasks: fittedTasks, metadata: inputMetadata } = fitTasksToSynthesisBudget(
+      tasksData,
+      this.BENCHMARK_MAX_INPUT_TOKENS,
+    );
+    if (inputMetadata.input_truncated) {
+      this.logger.warn(
+        `Benchmark input compacted from ${inputMetadata.input_token_estimate} tokens to budget ${inputMetadata.token_budget}`,
+      );
+    }
+    const userPrompt = buildBenchmarkScoresUserPrompt(projectData, fittedTasks);
 
     let lastError: Error | null = null;
     let lastRawContent: string | null = null;
@@ -77,7 +92,13 @@ export class BenchmarkScoreService {
         try {
           const scores = this.parseBenchmarkScoresResponse(response.content, attempt);
           this.validateBenchmarkScores(scores);
-          return scores;
+          return {
+            ...scores,
+            metadata: {
+              source: 'llm',
+              input: inputMetadata,
+            },
+          };
         } catch (parseError) {
           lastError = parseError instanceof Error ? parseError : new Error(String(parseError));
           lastRawContent = response.content;
@@ -102,7 +123,7 @@ export class BenchmarkScoreService {
           this.logger.warn(
             `Recoverable LLM failure during benchmark scoring (${errorMessage}), using fallback benchmark scores`,
           );
-          return this.getFallbackBenchmarkScores();
+          return this.getFallbackBenchmarkScores(errorMessage, inputMetadata);
         }
 
         if (error instanceof Error && error.message.includes('Invalid benchmark scores response')) {
@@ -125,7 +146,10 @@ export class BenchmarkScoreService {
 
     // If we get here, all retries failed - return fallback scores
     this.logger.warn('All retries failed, returning fallback benchmark scores');
-    return this.getFallbackBenchmarkScores();
+    return this.getFallbackBenchmarkScores(
+      lastError?.message ?? 'Benchmark scoring retries were exhausted.',
+      inputMetadata,
+    );
   }
 
   /**
@@ -376,7 +400,10 @@ export class BenchmarkScoreService {
   /**
    * Get fallback benchmark scores when all parsing attempts fail
    */
-  private getFallbackBenchmarkScores(): BenchmarkScoresResponse {
+  private getFallbackBenchmarkScores(
+    degradedReason: string = 'Benchmark scores fell back after parsing failures.',
+    inputMetadata?: SynthesisInputMetadata,
+  ): BenchmarkScoresResponse {
     this.logger.warn('Using fallback benchmark scores due to parsing failures');
     
     const fallbackScore = INTEGRATION_AI_CONFIG.DEFAULT_BENCHMARK_SCORE;
@@ -401,6 +428,11 @@ export class BenchmarkScoreService {
         competitive_advantage: fallbackReasoning,
         financial_feasibility: fallbackReasoning,
         overall_success_probability: fallbackReasoning,
+      },
+      metadata: {
+        source: 'fallback',
+        degraded_reason: degradedReason,
+        ...(inputMetadata ? { input: inputMetadata } : {}),
       },
     };
   }

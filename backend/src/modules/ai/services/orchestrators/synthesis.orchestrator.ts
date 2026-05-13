@@ -1,7 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { LLMAdapterService } from '../../llm/services/llm-adapter.service';
 import { ChatMessage } from '../../llm/types/llm.types';
-import { TokenEstimator } from '../../llm/utils/token-estimator.util';
 import { parseJsonResponse } from '../utils/json-parser.util';
 import { INTEGRATION_AI_CONFIG } from '../config/integration-ai.config';
 import {
@@ -20,7 +19,7 @@ import {
   buildNextStepsUserPrompt,
 } from '../prompts/integration-ai-prompts';
 import { HolisticAnalysisSchema } from '../../validation/schemas/agent-output.schemas';
-import { formatEvidenceContractMarkdown } from '../../retrieval/evidence-grounding';
+import { fitTasksToSynthesisBudget } from '../utils/synthesis-input-compaction';
 
 /**
  * Service responsible for orchestrating LLM calls for synthesis
@@ -34,60 +33,19 @@ export class SynthesisOrchestrator {
   // Use a conservative default that works across all fallback providers.
   private readonly MAX_INPUT_TOKENS = parseInt(
     process.env.SYNTHESIS_MAX_INPUT_TOKENS || '120000',
-    10,
+    10
   );
 
   constructor(private readonly llmAdapter: LLMAdapterService) {}
 
-  /**
-   * Truncate task markdown reports proportionally if total tokens exceed the
-   * context window budget. Keeps the first 60% and last 20% of each task
-   * output to preserve introductions and conclusions.
-   */
-  private fitTasksToContextWindow(tasksData: TaskData[]): {
-    tasks: TaskData[];
-    truncated: boolean;
-  } {
-    const taskTokens = tasksData.map((task) => ({
-      task,
-      tokens: TokenEstimator.estimateTokensFromString([
-        task.markdownReport || '',
-        formatEvidenceContractMarkdown(task.resultData, { headingLevel: 4 }),
-      ].filter(Boolean).join('\n\n')),
-    }));
-
-    const totalTokens = taskTokens.reduce((sum, t) => sum + t.tokens, 0);
-
-    if (totalTokens <= this.MAX_INPUT_TOKENS) {
-      return { tasks: tasksData, truncated: false };
+  private fitTasksToContextWindow(tasksData: TaskData[]) {
+    const result = fitTasksToSynthesisBudget(tasksData, this.MAX_INPUT_TOKENS);
+    if (result.metadata.input_truncated) {
+      this.logger.warn(
+        `Synthesis input exceeds budget: ${result.metadata.input_token_estimate} tokens > ${result.metadata.token_budget} limit. Compacted to an estimated ${result.metadata.compacted_token_estimate} tokens (${Math.round(result.metadata.truncation_ratio * 100)}% retained).`
+      );
     }
-
-    const ratio = this.MAX_INPUT_TOKENS / totalTokens;
-    this.logger.warn(
-      `Synthesis input exceeds budget: ${totalTokens} tokens > ${this.MAX_INPUT_TOKENS} limit. Truncating to ${Math.round(ratio * 100)}% per task.`,
-    );
-
-    const truncatedTasks = taskTokens.map(({ task, tokens }) => {
-      // ~4 chars per token for reverse estimation
-      const targetChars = Math.floor(tokens * ratio * 4);
-      const report = task.markdownReport || '';
-
-      if (report.length <= targetChars) return task;
-
-      const keepStart = Math.floor(targetChars * 0.6);
-      const keepEnd = Math.floor(targetChars * 0.2);
-
-      return {
-        ...task,
-        markdownReport: [
-          report.substring(0, keepStart),
-          '\n\n[... section truncated for synthesis ...]\n\n',
-          report.substring(report.length - keepEnd),
-        ].join(''),
-      };
-    });
-
-    return { tasks: truncatedTasks, truncated: true };
+    return result;
   }
 
   /**
@@ -95,24 +53,31 @@ export class SynthesisOrchestrator {
    */
   async performHolisticAnalysis(
     projectData: ResearchProjectData,
-    tasksData: TaskData[],
+    tasksData: TaskData[]
   ): Promise<HolisticAnalysisResult> {
-    return (await this.performHolisticAnalysisComponent(projectData, tasksData)).content;
+    return (await this.performHolisticAnalysisComponent(projectData, tasksData))
+      .content;
   }
 
   async performHolisticAnalysisComponent(
     projectData: ResearchProjectData,
-    tasksData: TaskData[],
+    tasksData: TaskData[]
   ): Promise<SynthesisComponentResult<HolisticAnalysisResult>> {
     this.logger.log('Performing holistic analysis');
 
-    const { tasks: fittedTasks, truncated } = this.fitTasksToContextWindow(tasksData);
-    if (truncated) {
-      this.logger.warn('Task outputs were truncated to fit context window for holistic analysis');
+    const { tasks: fittedTasks, metadata: input } =
+      this.fitTasksToContextWindow(tasksData);
+    if (input.input_truncated) {
+      this.logger.warn(
+        'Task outputs were truncated to fit context window for holistic analysis'
+      );
     }
 
     const systemPrompt = HOLISTIC_ANALYSIS_SYSTEM_PROMPT;
-    const userPrompt = buildHolisticAnalysisUserPrompt(projectData, fittedTasks);
+    const userPrompt = buildHolisticAnalysisUserPrompt(
+      projectData,
+      fittedTasks
+    );
 
     const messages: ChatMessage[] = [
       { role: 'system', content: systemPrompt },
@@ -133,18 +98,18 @@ export class SynthesisOrchestrator {
         status: 'success',
         content,
         quality_score: this.scoreHolisticAnalysis(content),
+        input,
       };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      this.logger.warn(
-        `Holistic analysis failed: ${message}`,
-      );
+      this.logger.warn(`Holistic analysis failed: ${message}`);
       return {
         status: 'fallback',
         content: this.getFallbackHolisticAnalysis(),
         error_code: this.classifySynthesisError(error),
         quality_score: 0,
         degraded_reason: message,
+        input,
       };
     }
   }
@@ -154,21 +119,27 @@ export class SynthesisOrchestrator {
    */
   async generateExecutiveSummary(
     projectData: ResearchProjectData,
-    tasksData: TaskData[],
+    tasksData: TaskData[]
   ): Promise<string> {
-    return (await this.generateExecutiveSummaryComponent(projectData, tasksData)).content;
+    return (
+      await this.generateExecutiveSummaryComponent(projectData, tasksData)
+    ).content;
   }
 
   async generateExecutiveSummaryComponent(
     projectData: ResearchProjectData,
-    tasksData: TaskData[],
+    tasksData: TaskData[]
   ): Promise<SynthesisComponentResult<string>> {
     this.logger.log('Generating executive summary');
 
-    const { tasks: fittedTasks } = this.fitTasksToContextWindow(tasksData);
+    const { tasks: fittedTasks, metadata: input } =
+      this.fitTasksToContextWindow(tasksData);
 
     const systemPrompt = EXECUTIVE_SUMMARY_SYSTEM_PROMPT;
-    const userPrompt = buildExecutiveSummaryUserPrompt(projectData, fittedTasks);
+    const userPrompt = buildExecutiveSummaryUserPrompt(
+      projectData,
+      fittedTasks
+    );
 
     const messages: ChatMessage[] = [
       { role: 'system', content: systemPrompt },
@@ -187,22 +158,29 @@ export class SynthesisOrchestrator {
       const content = response.content.trim();
       return {
         status: content.length > 0 ? 'success' : 'fallback',
-        content: content.length > 0 ? content : this.getFallbackExecutiveSummary(projectData),
-        error_code: content.length > 0 ? undefined : 'EMPTY_SYNTHESIS_COMPONENT',
+        content:
+          content.length > 0
+            ? content
+            : this.getFallbackExecutiveSummary(projectData),
+        error_code:
+          content.length > 0 ? undefined : 'EMPTY_SYNTHESIS_COMPONENT',
         quality_score: this.scoreTextComponent(content),
-        degraded_reason: content.length > 0 ? undefined : 'Executive summary response was empty.',
+        degraded_reason:
+          content.length > 0
+            ? undefined
+            : 'Executive summary response was empty.',
+        input,
       };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      this.logger.warn(
-        `Executive summary generation failed: ${message}`,
-      );
+      this.logger.warn(`Executive summary generation failed: ${message}`);
       return {
         status: 'fallback',
         content: this.getFallbackExecutiveSummary(projectData),
         error_code: this.classifySynthesisError(error),
         quality_score: 0,
         degraded_reason: message,
+        input,
       };
     }
   }
@@ -213,22 +191,33 @@ export class SynthesisOrchestrator {
   async generateNextSteps(
     projectData: ResearchProjectData,
     tasksData: TaskData[],
-    benchmarkScores: BenchmarkScoresResponse,
+    benchmarkScores: BenchmarkScoresResponse
   ): Promise<string> {
-    return (await this.generateNextStepsComponent(projectData, tasksData, benchmarkScores)).content;
+    return (
+      await this.generateNextStepsComponent(
+        projectData,
+        tasksData,
+        benchmarkScores
+      )
+    ).content;
   }
 
   async generateNextStepsComponent(
     projectData: ResearchProjectData,
     tasksData: TaskData[],
-    benchmarkScores: BenchmarkScoresResponse,
+    benchmarkScores: BenchmarkScoresResponse
   ): Promise<SynthesisComponentResult<string>> {
     this.logger.log('Generating next steps');
 
-    const { tasks: fittedTasks } = this.fitTasksToContextWindow(tasksData);
+    const { tasks: fittedTasks, metadata: input } =
+      this.fitTasksToContextWindow(tasksData);
 
     const systemPrompt = NEXT_STEPS_SYSTEM_PROMPT;
-    const userPrompt = buildNextStepsUserPrompt(projectData, fittedTasks, benchmarkScores);
+    const userPrompt = buildNextStepsUserPrompt(
+      projectData,
+      fittedTasks,
+      benchmarkScores
+    );
 
     const messages: ChatMessage[] = [
       { role: 'system', content: systemPrompt },
@@ -249,21 +238,23 @@ export class SynthesisOrchestrator {
       return {
         status: content.length > 0 ? 'success' : 'fallback',
         content: content.length > 0 ? content : this.getFallbackNextSteps(),
-        error_code: content.length > 0 ? undefined : 'EMPTY_SYNTHESIS_COMPONENT',
+        error_code:
+          content.length > 0 ? undefined : 'EMPTY_SYNTHESIS_COMPONENT',
         quality_score: this.scoreTextComponent(content),
-        degraded_reason: content.length > 0 ? undefined : 'Next steps response was empty.',
+        degraded_reason:
+          content.length > 0 ? undefined : 'Next steps response was empty.',
+        input,
       };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      this.logger.warn(
-        `Next steps generation failed: ${message}`,
-      );
+      this.logger.warn(`Next steps generation failed: ${message}`);
       return {
         status: 'fallback',
         content: this.getFallbackNextSteps(),
         error_code: this.classifySynthesisError(error),
         quality_score: 0,
         degraded_reason: message,
+        input,
       };
     }
   }
@@ -271,11 +262,13 @@ export class SynthesisOrchestrator {
   /**
    * Parse holistic analysis response from LLM
    */
-  private parseHolisticAnalysisResponse(content: string): HolisticAnalysisResult {
+  private parseHolisticAnalysisResponse(
+    content: string
+  ): HolisticAnalysisResult {
     try {
       const parsed = parseJsonResponse<HolisticAnalysisResult>(
         content,
-        this.logger,
+        this.logger
       );
 
       // Validate against Zod schema — uses defaults for missing arrays
@@ -284,11 +277,11 @@ export class SynthesisOrchestrator {
         return validated.data as HolisticAnalysisResult;
       }
 
-      const issues = validated.error.issues.map((i) => i.message).join('; ');
+      const issues = validated.error.issues.map(i => i.message).join('; ');
       throw new Error(`Holistic analysis schema validation failed: ${issues}`);
     } catch (error) {
       throw new Error(
-        `Failed to parse holistic analysis: ${error instanceof Error ? error.message : String(error)}`,
+        `Failed to parse holistic analysis: ${error instanceof Error ? error.message : String(error)}`
       );
     }
   }
@@ -331,7 +324,9 @@ export class SynthesisOrchestrator {
   /**
    * Get fallback executive summary when LLM fails
    */
-  private getFallbackExecutiveSummary(projectData: ResearchProjectData): string {
+  private getFallbackExecutiveSummary(
+    projectData: ResearchProjectData
+  ): string {
     return `## Executive Summary
 
 This comprehensive research report synthesizes findings from multiple specialized analyses, providing a holistic view of the project's viability, market potential, financial feasibility, and technical requirements.
