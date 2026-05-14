@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../../common/prisma/prisma.service';
-import { RedisService } from '../../../common/redis/redis.service';
+import { createCollaborationOutboxEvent } from '../../../common/outbox/outbox-events';
+import { createHash } from 'crypto';
 
 type NotificationCreateInput = {
   userId: string;
@@ -8,13 +9,13 @@ type NotificationCreateInput = {
   title: string;
   body?: string | null;
   data?: Record<string, any>;
+  idempotencyKey?: string;
 };
 
 @Injectable()
 export class NotificationsService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly redis: RedisService,
   ) {}
 
   /**
@@ -23,29 +24,16 @@ export class NotificationsService {
    * - also published to Redis for realtime delivery via WS gateway
    */
   async createAndPublish(input: NotificationCreateInput): Promise<void> {
-    const created = await this.prisma.notification.create({
-      data: {
+    await createCollaborationOutboxEvent(this.prisma as any, {
+      idempotencyKey: input.idempotencyKey ?? this.buildNotificationIdempotencyKey(input),
+      aggregateType: 'notification',
+      payload: {
+        kind: 'notification.create',
         userId: input.userId,
-        type: input.type,
+        notificationType: input.type,
         title: input.title,
         body: input.body ?? null,
         data: input.data ?? {},
-      },
-    });
-
-    // We publish the persisted payload so clients can trust it exists in DB
-    // (important for "unread" counts and reconnect hydration later).
-    await this.publishToUser(created.userId, {
-      type: 'notification:new',
-      data: {
-        id: created.id,
-        userId: created.userId,
-        notificationType: created.type,
-        title: created.title,
-        body: created.body,
-        data: created.data,
-        isRead: created.isRead,
-        createdAt: created.createdAt.toISOString(),
       },
     });
   }
@@ -342,11 +330,6 @@ export class NotificationsService {
     });
   }
 
-  private async publishToUser(userId: string, message: any): Promise<void> {
-    const channel = `notifications:${userId}`;
-    await this.redis.getClient().publish(channel, JSON.stringify(message));
-  }
-
   private extractMentionedEmails(text: string): string[] {
     // Intentional restriction to email mentions (e.g. "@user@domain.com") to avoid ambiguous name parsing.
     const matches = text.matchAll(/@([A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,})/gi);
@@ -356,6 +339,17 @@ export class NotificationsService {
       if (email) emails.add(email.toLowerCase());
     }
     return [...emails];
+  }
+
+  private buildNotificationIdempotencyKey(input: NotificationCreateInput): string {
+    const stablePayload = JSON.stringify({
+      userId: input.userId,
+      type: input.type,
+      title: input.title,
+      body: input.body ?? null,
+      data: input.data ?? {},
+    });
+    return `notification-${createHash('sha256').update(stablePayload).digest('hex')}`;
   }
 }
 
