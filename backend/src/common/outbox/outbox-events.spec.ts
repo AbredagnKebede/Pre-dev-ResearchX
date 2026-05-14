@@ -123,6 +123,7 @@ describe('Step 11 — outbox events', () => {
     expect(prisma.outboxEvent.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
+          eventType: { in: ['bullmq.queue.publish', 'collaboration.side_effect'] },
           OR: expect.arrayContaining([
             expect.objectContaining({
               status: 'publishing',
@@ -221,6 +222,87 @@ describe('Step 11 — outbox events', () => {
     });
 
     expect(result).toMatchObject({ processed: 1, published: 1 });
+  });
+
+  it('publishes Redis collaboration side effects and marks them published', async () => {
+    const prisma = makePrismaMock();
+    const redis = { publish: jest.fn().mockResolvedValue(1) };
+    const event = {
+      id: '11111111-1111-4111-8111-111111111111',
+      idempotencyKey: 'comment-created',
+      eventType: 'collaboration.side_effect',
+      attemptsMade: 1,
+      payload: {
+        kind: 'redis.publish' as const,
+        channel: 'collaboration:project-1',
+        message: { type: 'comment:created', data: { comment_id: 'comment-1' } },
+      },
+    };
+
+    const result = await dispatchOutboxEvent(prisma as any, {}, event, {
+      sideEffects: { redis },
+    });
+
+    expect(result).toBe('published');
+    expect(redis.publish).toHaveBeenCalledWith(
+      'collaboration:project-1',
+      JSON.stringify(event.payload.message),
+    );
+  });
+
+  it('upserts notification side effects with event id before publishing realtime payload', async () => {
+    const prisma = makePrismaMock() as any;
+    const createdAt = new Date('2026-01-01T00:00:00.000Z');
+    prisma.notification = {
+      upsert: jest.fn().mockResolvedValue({
+        id: '22222222-2222-4222-8222-222222222222',
+        userId: 'user-1',
+        type: 'invite',
+        title: 'Invite accepted',
+        body: null,
+        data: { inviteId: 'invite-1' },
+        isRead: false,
+        createdAt,
+      }),
+    };
+    const redis = { publish: jest.fn().mockResolvedValue(1) };
+
+    const result = await dispatchOutboxEvent(
+      prisma,
+      {},
+      {
+        id: '22222222-2222-4222-8222-222222222222',
+        idempotencyKey: 'notification-1',
+        eventType: 'collaboration.side_effect',
+        attemptsMade: 1,
+        payload: {
+          kind: 'notification.create',
+          userId: 'user-1',
+          notificationType: 'invite',
+          title: 'Invite accepted',
+          data: { inviteId: 'invite-1' },
+        },
+      },
+      {
+        sideEffects: { prisma, redis },
+      },
+    );
+
+    expect(result).toBe('published');
+    expect(prisma.notification.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: '22222222-2222-4222-8222-222222222222' },
+        create: expect.objectContaining({
+          id: '22222222-2222-4222-8222-222222222222',
+          userId: 'user-1',
+        }),
+        update: {},
+      }),
+    );
+    expect(redis.publish).toHaveBeenCalledWith(
+      'notifications:user-1',
+      expect.stringContaining('"notificationType":"invite"'),
+    );
   });
 
   it('emits dispatch metrics for published, retry, and dead-letter outcomes', async () => {
