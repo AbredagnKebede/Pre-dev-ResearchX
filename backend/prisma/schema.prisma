@@ -401,6 +401,7 @@ model ProjectInvite {
   @@unique([tokenHash], name: "ux_project_invites_token_hash")
   @@index([researchProjectId], name: "idx_project_invites_project")
   @@index([email], name: "idx_project_invites_email")
+  @@index([researchProjectId, email, status, expiresAt], name: "idx_project_invites_pending_lookup")
   @@map("project_invites")
 }
 
