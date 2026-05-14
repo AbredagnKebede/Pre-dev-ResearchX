@@ -16,6 +16,7 @@ const queues: Record<string, Queue> = {
   [QUEUE_NAMES.RESEARCH_REFINEMENTS]: new Queue(QUEUE_NAMES.RESEARCH_REFINEMENTS, { connection }),
   [QUEUE_NAMES.PDF_GENERATION]: new Queue(QUEUE_NAMES.PDF_GENERATION, { connection }),
   [QUEUE_NAMES.EMBEDDINGS_GENERATE]: new Queue(QUEUE_NAMES.EMBEDDINGS_GENERATE, { connection }),
+  [QUEUE_NAMES.NOTIFICATIONS_EMAIL]: new Queue(QUEUE_NAMES.NOTIFICATIONS_EMAIL, { connection }),
 };
 
 export async function processOutboxDispatch(job: Job) {
@@ -27,6 +28,10 @@ export async function processOutboxDispatch(job: Job) {
     maxAttempts: Number(process.env.OUTBOX_MAX_ATTEMPTS ?? 5),
     baseBackoffMs: Number(process.env.OUTBOX_BACKOFF_DELAY_MS ?? 30_000),
     stalePublishingAfterMs: Number(process.env.OUTBOX_STALE_PUBLISHING_MS ?? 5 * 60_000),
+    sideEffects: {
+      prisma: prisma as any,
+      redis: connection as any,
+    },
     metrics,
   });
 
