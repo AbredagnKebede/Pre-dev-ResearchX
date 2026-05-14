@@ -11,6 +11,7 @@ import { PineconeModule } from '../../common/pinecone/pinecone.module';
 import { RedisModule } from '../../common/redis/redis.module';
 import { BillingModule } from '../billing/billing.module';
 import { SafetyService } from '../ai/safety/safety.service';
+import { ResearchAccessModule } from '../research-access/research-access.module';
 
 @Module({
   imports: [
@@ -20,6 +21,7 @@ import { SafetyService } from '../ai/safety/safety.service';
     PineconeModule,
     RedisModule,
     BillingModule,
+    ResearchAccessModule,
   ],
   controllers: [ResearchController],
   providers: [

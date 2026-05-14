@@ -6,6 +6,7 @@ import { NotificationQueue } from '../../common/queues/notification.queue';
 import { JwtModule } from '@nestjs/jwt';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { BillingModule } from '../billing/billing.module';
+import { ResearchAccessModule } from '../research-access/research-access.module';
 
 import { RbacService } from './services/rbac.service';
 import { ActivityLoggerService } from './services/activity-logger.service';
@@ -43,6 +44,7 @@ import { NotificationsGateway } from './gateways/notifications.gateway';
     }),
     ConfigModule,
     BillingModule,
+    ResearchAccessModule,
   ],
   controllers: [
     TeamManagementController,
