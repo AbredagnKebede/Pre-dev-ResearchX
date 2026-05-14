@@ -1,12 +1,11 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../../common/prisma/prisma.service';
-import { RedisService } from '../../../common/redis/redis.service';
+import { createCollaborationOutboxEvent } from '../../../common/outbox/outbox-events';
 
 @Injectable()
 export class ActivityLoggerService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly redis: RedisService,
   ) {}
 
   /**
@@ -18,7 +17,17 @@ export class ActivityLoggerService {
     action: string,
     details: Record<string, any> = {},
   ) {
-    const activityLog = await this.prisma.activityLog.create({
+    return this.logActivityWithClient(this.prisma as any, researchProjectId, userId, action, details);
+  }
+
+  async logActivityWithClient(
+    prisma: any,
+    researchProjectId: string,
+    userId: string | null,
+    action: string,
+    details: Record<string, any> = {},
+  ) {
+    const activityLog = await prisma.activityLog.create({
       data: {
         researchProjectId,
         userId,
@@ -51,42 +60,37 @@ export class ActivityLoggerService {
     ];
 
     if (collaborationActions.includes(action)) {
-      await this.publishToRedis(researchProjectId, {
-        type: 'activity:new',
-        research_id: researchProjectId,
-        data: {
-          id: activityLog.id,
-          action: activityLog.action,
-          details: activityLog.details,
-          created_at: activityLog.createdAt.toISOString(),
-          user: activityLog.user
-            ? {
-                id: activityLog.user.id,
-                email: activityLog.user.email,
-                name: `${activityLog.user.firstName || ''} ${activityLog.user.lastName || ''}`.trim() || null,
-              }
-            : null,
+      await createCollaborationOutboxEvent(prisma, {
+        idempotencyKey: `activity-${activityLog.id}-redis`,
+        aggregateType: 'activity_log',
+        aggregateId: activityLog.id,
+        payload: {
+          kind: 'redis.publish',
+          channel: `collaboration:${researchProjectId}`,
+          message: {
+            type: 'activity:new',
+            research_id: researchProjectId,
+            data: {
+              id: activityLog.id,
+              action: activityLog.action,
+              details: activityLog.details,
+              created_at: activityLog.createdAt.toISOString(),
+              user: activityLog.user
+                ? {
+                    id: activityLog.user.id,
+                    email: activityLog.user.email,
+                    name:
+                      `${activityLog.user.firstName || ''} ${activityLog.user.lastName || ''}`.trim() ||
+                      null,
+                  }
+                : null,
+            },
+            timestamp: activityLog.createdAt.toISOString(),
+          },
         },
-        timestamp: activityLog.createdAt.toISOString(),
       });
     }
 
     return activityLog;
-  }
-
-  /**
-   * Publish event to Redis Pub/Sub channel
-   */
-  private async publishToRedis(
-    researchProjectId: string,
-    message: any,
-  ): Promise<void> {
-    try {
-      const channel = `collaboration:${researchProjectId}`;
-      const client = this.redis.getClient();
-      await client.publish(channel, JSON.stringify(message));
-    } catch (error) {
-      console.error('Failed to publish to Redis Pub/Sub:', error);
-    }
   }
 }
