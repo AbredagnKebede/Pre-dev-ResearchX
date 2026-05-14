@@ -1,11 +1,13 @@
-import { Injectable, NotFoundException, ForbiddenException } from '@nestjs/common';
-import { PrismaService } from '../../../common/prisma/prisma.service';
-
-export type ProjectRole = 'owner' | 'editor' | 'viewer' | 'commenter';
+import { Injectable } from '@nestjs/common';
+import {
+  InviteAssignableProjectRole,
+  ProjectRole,
+} from '../../research-access/research-access.types';
+import { ResearchProjectAccessService } from '../../research-access/research-project-access.service';
 
 @Injectable()
 export class RbacService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly accessService: ResearchProjectAccessService) {}
 
   /**
    * Get user's role on a research project
@@ -15,31 +17,7 @@ export class RbacService {
     researchProjectId: string,
     userId: string,
   ): Promise<ProjectRole | null> {
-    const project = await this.prisma.researchProject.findUnique({
-      where: { id: researchProjectId },
-      include: {
-        teamMembers: {
-          where: {
-            userId,
-            status: 'active',
-          },
-        },
-      },
-    });
-
-    if (!project) {
-      return null;
-    }
-
-    if (project.ownerId === userId) {
-      return 'owner';
-    }
-
-    if (project.teamMembers.length > 0 && project.teamMembers[0]) {
-      return project.teamMembers[0].role as ProjectRole;
-    }
-
-    return null;
+    return this.accessService.getUserRole(researchProjectId, userId);
   }
 
   /**
@@ -51,16 +29,7 @@ export class RbacService {
     researchProjectId: string,
     userId: string,
   ): Promise<void> {
-    const role = await this.getUserRole(researchProjectId, userId);
-    if (!role) {
-      const project = await this.prisma.researchProject.findUnique({
-        where: { id: researchProjectId },
-      });
-      if (!project) {
-        throw new NotFoundException('Research project not found');
-      }
-      throw new ForbiddenException('You do not have access to this research project');
-    }
+    await this.accessService.assertCanReadProject(researchProjectId, userId);
   }
 
   /**
@@ -72,25 +41,22 @@ export class RbacService {
     userId: string,
     minRole: ProjectRole,
   ): Promise<void> {
-    await this.checkProjectAccess(researchProjectId, userId);
-
-    const role = await this.getUserRole(researchProjectId, userId);
-    if (!role) {
-      throw new ForbiddenException('You do not have access to this research project');
+    if (minRole === 'owner') {
+      await this.accessService.assertCanManageMembers(researchProjectId, userId);
+      return;
     }
 
-    const roleHierarchy: Record<ProjectRole, number> = {
-      owner: 4,
-      editor: 3,
-      viewer: 2,
-      commenter: 1,
-    };
-
-    if (roleHierarchy[role] < roleHierarchy[minRole]) {
-      throw new ForbiddenException(
-        `You must have at least ${minRole} role to perform this action`,
-      );
+    if (minRole === 'editor') {
+      await this.accessService.assertCanRequestRefinement(researchProjectId, userId);
+      return;
     }
+
+    if (minRole === 'commenter') {
+      await this.accessService.assertCanCreateComment(researchProjectId, userId);
+      return;
+    }
+
+    await this.accessService.assertCanReadProject(researchProjectId, userId);
   }
 
   /**
@@ -105,8 +71,20 @@ export class RbacService {
    * Check if user can invite others (owner or editor)
    */
   async canInvite(researchProjectId: string, userId: string): Promise<boolean> {
-    const role = await this.getUserRole(researchProjectId, userId);
-    return role === 'owner' || role === 'editor';
+    try {
+      await this.accessService.assertCanGrantInviteRole(researchProjectId, userId, 'commenter');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async ensureCanInviteRole(
+    researchProjectId: string,
+    userId: string,
+    role: InviteAssignableProjectRole,
+  ): Promise<void> {
+    await this.accessService.assertCanGrantInviteRole(researchProjectId, userId, role);
   }
 
   /**
@@ -123,10 +101,7 @@ export class RbacService {
    * Ensure user is project owner, throws ForbiddenException if not
    */
   async ensureOwner(researchProjectId: string, userId: string): Promise<void> {
-    const isOwner = await this.isOwner(researchProjectId, userId);
-    if (!isOwner) {
-      throw new ForbiddenException('Only project owners can perform this action');
-    }
+    await this.accessService.assertCanManageMembers(researchProjectId, userId);
   }
 
   /**
@@ -136,11 +111,6 @@ export class RbacService {
     researchProjectId: string,
     userId: string,
   ): Promise<void> {
-    const canInvite = await this.canInvite(researchProjectId, userId);
-    if (!canInvite) {
-      throw new ForbiddenException(
-        'Only project owners and editors can invite team members',
-      );
-    }
+    await this.accessService.assertCanGrantInviteRole(researchProjectId, userId, 'commenter');
   }
 }
