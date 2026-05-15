@@ -50,6 +50,7 @@ import { TierEnforcementGuard } from '../billing/guards/tier-enforcement.guard';
 import { UsageLimitGuard } from '../billing/guards/usage-limit.guard';
 import { RequireTier } from '../billing/decorators/require-tier.decorator';
 import { CheckResearchLimit } from '../billing/decorators/check-research-limit.decorator';
+import { ResearchProjectAccessService } from '../research-access/research-project-access.service';
 
 @ApiTags('Research')
 @Controller('research')
@@ -59,7 +60,8 @@ export class ResearchController {
   constructor(
     private researchService: ResearchService,
     private s3Service: S3Service,
-    private prisma: PrismaService
+    private prisma: PrismaService,
+    private accessService: ResearchProjectAccessService,
   ) {}
 
   @Post('submit')
@@ -152,12 +154,10 @@ export class ResearchController {
     @CurrentUser('sub') userId: string,
     @Param('id') researchId: string
   ): Promise<ResearchDownloadResponseDto> {
-    // Verify user owns the project
-    const project = await this.prisma.researchProject.findFirst({
-      where: {
-        id: researchId,
-        ownerId: userId,
-      },
+    await this.accessService.assertCanDownloadReport(researchId, userId);
+
+    const project = await this.prisma.researchProject.findUnique({
+      where: { id: researchId },
       include: {
         reportVersions: {
           where: {

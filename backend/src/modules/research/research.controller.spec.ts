@@ -9,6 +9,11 @@ import { ResearchService } from './research.service';
 import { S3Service } from '../../common/s3/s3.service';
 import { PrismaService } from '../../common/prisma/prisma.service';
 
+const makeAccessService = (overrides: Record<string, jest.Mock> = {}) => ({
+  assertCanDownloadReport: jest.fn().mockResolvedValue({}),
+  ...overrides,
+});
+
 describe('ResearchController - deleteResearch', () => {
   it('is configured as HTTP 202 endpoint and returns queued response', async () => {
     const researchService = {
@@ -22,7 +27,8 @@ describe('ResearchController - deleteResearch', () => {
     const controller = new ResearchController(
       researchService as unknown as ResearchService,
       {} as S3Service,
-      {} as PrismaService
+      {} as PrismaService,
+      makeAccessService() as any,
     );
 
     const httpCodeMetadata = Reflect.getMetadata(
@@ -60,7 +66,8 @@ describe('ResearchController - retryPdfGeneration', () => {
     const controller = new ResearchController(
       researchService as unknown as ResearchService,
       {} as S3Service,
-      {} as PrismaService
+      {} as PrismaService,
+      makeAccessService() as any,
     );
 
     const httpCodeMetadata = Reflect.getMetadata(
@@ -91,7 +98,7 @@ describe('ResearchController - downloadResearch', () => {
   it('returns a presigned URL for a degraded report version when its PDF exists', async () => {
     const prisma = {
       researchProject: {
-        findFirst: jest.fn().mockResolvedValue({
+        findUnique: jest.fn().mockResolvedValue({
           id: 'project-1',
           reportVersions: [
             {
@@ -121,13 +128,15 @@ describe('ResearchController - downloadResearch', () => {
     const controller = new ResearchController(
       {} as ResearchService,
       s3Service as unknown as S3Service,
-      prisma as unknown as PrismaService
+      prisma as unknown as PrismaService,
+      makeAccessService() as any,
     );
 
     const result = await controller.downloadResearch('user-1', 'project-1');
 
-    expect(prisma.researchProject.findFirst).toHaveBeenCalledWith(
+    expect(prisma.researchProject.findUnique).toHaveBeenCalledWith(
       expect.objectContaining({
+        where: { id: 'project-1' },
         include: expect.objectContaining({
           reportVersions: expect.objectContaining({
             where: {
@@ -152,13 +161,17 @@ describe('ResearchController - downloadResearch', () => {
   it('throws a 404 when the research project does not belong to the user', async () => {
     const prisma = {
       researchProject: {
-        findFirst: jest.fn().mockResolvedValue(null),
+        findUnique: jest.fn().mockResolvedValue(null),
       },
     };
+    const accessService = makeAccessService({
+      assertCanDownloadReport: jest.fn().mockRejectedValue(new NotFoundException('Research project not found')),
+    });
     const controller = new ResearchController(
       {} as ResearchService,
       {} as S3Service,
-      prisma as unknown as PrismaService
+      prisma as unknown as PrismaService,
+      accessService as any,
     );
 
     await expect(
@@ -169,7 +182,7 @@ describe('ResearchController - downloadResearch', () => {
   it('throws a 400 when no PDF-backed ready or degraded report exists yet', async () => {
     const prisma = {
       researchProject: {
-        findFirst: jest.fn().mockResolvedValue({
+        findUnique: jest.fn().mockResolvedValue({
           id: 'project-1',
           reportVersions: [],
         }),
@@ -178,7 +191,8 @@ describe('ResearchController - downloadResearch', () => {
     const controller = new ResearchController(
       {} as ResearchService,
       {} as S3Service,
-      prisma as unknown as PrismaService
+      prisma as unknown as PrismaService,
+      makeAccessService() as any,
     );
 
     await expect(
