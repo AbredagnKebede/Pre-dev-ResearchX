@@ -4,16 +4,15 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { PrismaService } from '../../../common/prisma/prisma.service';
-import { RedisService } from '../../../common/redis/redis.service';
 import { RbacService } from './rbac.service';
 import { ActivityLoggerService } from './activity-logger.service';
 import { NotificationsService } from './notifications.service';
+import { createCollaborationOutboxEvent } from '../../../common/outbox/outbox-events';
 
 @Injectable()
 export class TeamMemberService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly redis: RedisService,
     private readonly rbacService: RbacService,
     private readonly activityLogger: ActivityLoggerService,
     private readonly notifications: NotificationsService,
@@ -24,9 +23,12 @@ export class TeamMemberService {
    */
   async getMembers(
     researchProjectId: string,
+    userId: string,
     page: number = 1,
     limit: number = 20,
   ) {
+    await this.rbacService.checkProjectAccess(researchProjectId, userId);
+
     const skip = (page - 1) * limit;
 
     const [members, total] = await Promise.all([
@@ -286,8 +288,16 @@ export class TeamMemberService {
         timestamp: new Date().toISOString(),
       };
 
-      const channel = `collaboration:${researchProjectId}`;
-      await this.redis.getClient().publish(channel, JSON.stringify(message));
+      await createCollaborationOutboxEvent(this.prisma as any, {
+        idempotencyKey: `member-${researchProjectId}-${userId}-role-${newRole}-redis`,
+        aggregateType: 'team_member',
+        aggregateId: userId,
+        payload: {
+          kind: 'redis.publish',
+          channel: `collaboration:${researchProjectId}`,
+          message,
+        },
+      });
     } catch (error) {
       console.error('Failed to publish role changed event:', error);
     }
@@ -324,8 +334,16 @@ export class TeamMemberService {
         timestamp: new Date().toISOString(),
       };
 
-      const channel = `collaboration:${researchProjectId}`;
-      await this.redis.getClient().publish(channel, JSON.stringify(message));
+      await createCollaborationOutboxEvent(this.prisma as any, {
+        idempotencyKey: `member-${researchProjectId}-${userId}-left-redis`,
+        aggregateType: 'team_member',
+        aggregateId: userId,
+        payload: {
+          kind: 'redis.publish',
+          channel: `collaboration:${researchProjectId}`,
+          message,
+        },
+      });
     } catch (error) {
       console.error('Failed to publish member left event:', error);
     }
