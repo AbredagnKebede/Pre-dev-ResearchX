@@ -14,18 +14,15 @@ import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiParam, ApiQuery }
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../../auth/decorators/current-user.decorator';
 import { CommentService } from '../services/comment.service';
-import { TierEnforcementGuard } from '../../billing/guards/tier-enforcement.guard';
-import { RequireFeature } from '../../billing/decorators/require-feature.decorator';
 import { CreateCommentDto } from '../dto/comments/create-comment.dto';
 import { UpdateCommentDto } from '../dto/comments/update-comment.dto';
 import { CommentResponseDto } from '../dto/comments/comment-response.dto';
 import { PaginatedCommentsResponseDto } from '../dto/comments/paginated-comments-response.dto';
+import { CommentQueryDto } from '../dto/comments/comment-query.dto';
 
 @ApiTags('Comments')
 @Controller('research')
 @UseGuards(JwtAuthGuard)
-@UseGuards(TierEnforcementGuard)
-@RequireFeature('collaboration')
 @ApiBearerAuth()
 export class CommentsController {
   constructor(private readonly commentService: CommentService) {}
@@ -62,19 +59,15 @@ export class CommentsController {
   @ApiResponse({ status: 404, description: 'Research project not found' })
   async getComments(
     @Param('id', ParseUUIDPipe) researchProjectId: string,
-    @Query('section_name') sectionName?: string,
-    @Query('page') page?: string,
-    @Query('limit') limit?: string,
+    @Query() query: CommentQueryDto,
     @CurrentUser('sub') userId?: string,
   ): Promise<PaginatedCommentsResponseDto> {
-    const pageNum = page ? parseInt(page, 10) : 1;
-    const limitNum = limit ? parseInt(limit, 10) : 50;
     return this.commentService.getComments(
       researchProjectId,
       userId!,
-      sectionName || null,
-      pageNum,
-      limitNum,
+      query.section_name || null,
+      query.page,
+      query.limit,
     );
   }
 

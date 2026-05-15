@@ -15,19 +15,16 @@ import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../../auth/decorators/current-user.decorator';
 import { TeamInviteService } from '../services/team-invite.service';
 import { TeamMemberService } from '../services/team-member.service';
-import { TierEnforcementGuard } from '../../billing/guards/tier-enforcement.guard';
-import { RequireFeature } from '../../billing/decorators/require-feature.decorator';
 import { CreateInviteDto } from '../dto/team-management/create-invite.dto';
 import { AcceptInviteDto } from '../dto/team-management/accept-invite.dto';
 import { UpdateMemberRoleDto } from '../dto/team-management/update-member-role.dto';
 import { InviteResponseDto } from '../dto/team-management/invite-response.dto';
 import { PaginatedMembersResponseDto } from '../dto/team-management/paginated-members-response.dto';
+import { PaginationQueryDto } from '../dto/pagination-query.dto';
 
 @ApiTags('Team Management')
 @Controller('research')
 @UseGuards(JwtAuthGuard)
-@UseGuards(TierEnforcementGuard)
-@RequireFeature('collaboration')
 @ApiBearerAuth()
 export class TeamManagementController {
   constructor(
@@ -115,13 +112,10 @@ export class TeamManagementController {
   @ApiResponse({ status: 404, description: 'Research project not found' })
   async getMembers(
     @Param('id', ParseUUIDPipe) researchProjectId: string,
-    @Query('page') page?: string,
-    @Query('limit') limit?: string,
-    @CurrentUser('sub') _userId?: string,
+    @Query() query: PaginationQueryDto,
+    @CurrentUser('sub') userId?: string,
   ): Promise<PaginatedMembersResponseDto> {
-    const pageNum = page ? parseInt(page, 10) : 1;
-    const limitNum = limit ? parseInt(limit, 10) : 20;
-    return this.teamMemberService.getMembers(researchProjectId, pageNum, limitNum);
+    return this.teamMemberService.getMembers(researchProjectId, userId!, query.page, query.limit);
   }
 
   @Put(':id/members/:userId/role')

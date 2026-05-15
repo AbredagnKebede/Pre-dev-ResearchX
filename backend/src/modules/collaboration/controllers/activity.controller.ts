@@ -12,14 +12,11 @@ import { CurrentUser } from '../../auth/decorators/current-user.decorator';
 import { PrismaService } from '../../../common/prisma/prisma.service';
 import { RbacService } from '../services/rbac.service';
 import { PaginatedActivityResponseDto } from '../dto/activity/paginated-activity-response.dto';
-import { TierEnforcementGuard } from '../../billing/guards/tier-enforcement.guard';
-import { RequireFeature } from '../../billing/decorators/require-feature.decorator';
+import { ActivityQueryDto } from '../dto/activity/activity-query.dto';
 
 @ApiTags('Activity')
 @Controller('research')
 @UseGuards(JwtAuthGuard)
-@UseGuards(TierEnforcementGuard)
-@RequireFeature('collaboration')
 @ApiBearerAuth()
 export class ActivityController {
   constructor(
@@ -38,23 +35,21 @@ export class ActivityController {
   @ApiResponse({ status: 404, description: 'Research project not found' })
   async getActivity(
     @Param('id', ParseUUIDPipe) researchProjectId: string,
-    @Query('page') page?: string,
-    @Query('limit') limit?: string,
-    @Query('action') action?: string,
+    @Query() query: ActivityQueryDto,
     @CurrentUser('sub') userId?: string,
   ): Promise<PaginatedActivityResponseDto> {
     await this.rbacService.checkMinimumRole(researchProjectId, userId!, 'viewer');
 
-    const pageNum = page ? parseInt(page, 10) : 1;
-    const limitNum = limit ? parseInt(limit, 10) : 50;
+    const pageNum = query.page;
+    const limitNum = query.limit;
     const skip = (pageNum - 1) * limitNum;
 
     const where: any = {
       researchProjectId,
     };
 
-    if (action) {
-      where.action = action;
+    if (query.action) {
+      where.action = query.action;
     }
 
     const [activities, total] = await Promise.all([
