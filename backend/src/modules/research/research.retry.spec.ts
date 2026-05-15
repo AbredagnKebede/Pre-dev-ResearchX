@@ -84,12 +84,18 @@ async function buildService(opts: {
   prisma?: any;
   rateLimiter?: any;
   queues?: any;
+  accessService?: any;
 } = {}) {
   const ResearchService = await importService();
   const prisma = opts.prisma ?? makePrisma();
   const queues = opts.queues ?? makeQueues();
   const rateLimiter =
     opts.rateLimiter ?? { tryAcquire: jest.fn().mockResolvedValue({ allowed: true }) };
+  const accessService =
+    opts.accessService ??
+    {
+      assertCanReadProject: jest.fn().mockResolvedValue({}),
+    };
 
   const service = new ResearchService(
     prisma,
@@ -106,6 +112,10 @@ async function buildService(opts: {
         sanitized: payload,
         metadata: { action: 'allow', findings: [] },
       })),
+    } as any,
+    {
+      assertCanReadProject: jest.fn().mockResolvedValue({}),
+      ...accessService,
     } as any,
   );
   return { service, prisma, queues, rateLimiter };
@@ -148,11 +158,22 @@ describe('ResearchService.retrySingleTask — Step 12 guardrails', () => {
         ownerId: 'someone-else',
         teamMembers: [],
       });
-      const { service } = await buildService({ prisma });
+      const { service } = await buildService({
+        prisma,
+        accessService: {
+          assertCanReadProject: jest
+            .fn()
+            .mockRejectedValue(new ForbiddenException('You do not have access to this research project')),
+        },
+      });
 
       await expect(
         service.retrySingleTask('project-1', 'task-1', 'user-1'),
-      ).rejects.toBeInstanceOf(ForbiddenException);
+      ).rejects.toMatchObject({
+        response: expect.objectContaining({
+          statusCode: 403,
+        }),
+      });
     });
 
     it('rejects with 404 when the task does not belong to the project', async () => {

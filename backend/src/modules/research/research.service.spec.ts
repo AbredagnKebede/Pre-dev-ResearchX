@@ -17,15 +17,44 @@ const makeSafetyService = () => ({
   })),
 });
 
+const makeAccessService = (overrides: Record<string, jest.Mock> = {}) => ({
+  assertCanReadProject: jest.fn().mockResolvedValue({}),
+  assertCanDownloadReport: jest.fn().mockResolvedValue({}),
+  assertCanRequestRefinement: jest.fn().mockResolvedValue({}),
+  assertCanDeleteProject: jest.fn().mockResolvedValue({}),
+  ...overrides,
+});
+
+const makeActivityLog = () => ({
+  create: jest.fn(({ data }) =>
+    Promise.resolve({
+      id: `activity-${data.action}`,
+      action: data.action,
+      details: data.details,
+      createdAt: new Date('2026-01-01T00:00:00.000Z'),
+      user: null,
+    }),
+  ),
+});
+
 describe('ResearchService - deleteResearchProject', () => {
   let service: ResearchService;
-  let prisma: { researchProject: { findUnique: jest.Mock } };
+  let prisma: {
+    researchProject: { findUnique: jest.Mock };
+    activityLog: ReturnType<typeof makeActivityLog>;
+    outboxEvent: { upsert: jest.Mock };
+  };
   let retentionQueue: { cleanupQueue: { add: jest.Mock } };
+  let accessService: ReturnType<typeof makeAccessService>;
 
   beforeEach(() => {
     prisma = {
       researchProject: {
         findUnique: jest.fn(),
+      },
+      activityLog: makeActivityLog(),
+      outboxEvent: {
+        upsert: jest.fn().mockResolvedValue({}),
       },
     };
 
@@ -34,6 +63,7 @@ describe('ResearchService - deleteResearchProject', () => {
         add: jest.fn(),
       },
     };
+    accessService = makeAccessService();
 
     service = new ResearchService(
       prisma as unknown as PrismaService,
@@ -45,6 +75,7 @@ describe('ResearchService - deleteResearchProject', () => {
       {} as S3Service,
       { tryAcquire: jest.fn() } as any,
       makeSafetyService() as any,
+      accessService as any,
     );
   });
 
@@ -74,7 +105,10 @@ describe('ResearchService - deleteResearchProject', () => {
     );
   });
 
-  it('queues project cleanup for team owner role', async () => {
+  it('does not treat team owner rows as project ownership for deletion', async () => {
+    accessService.assertCanDeleteProject.mockRejectedValue(
+      new ForbiddenException('Only direct project owners can delete projects'),
+    );
     prisma.researchProject.findUnique.mockResolvedValue({
       id: 'p2',
       ownerId: 'u-owner',
@@ -82,9 +116,7 @@ describe('ResearchService - deleteResearchProject', () => {
     });
     retentionQueue.cleanupQueue.add.mockResolvedValue(undefined);
 
-    await expect(service.deleteResearchProject('p2', 'u2')).resolves.toMatchObject({
-      status: 'queued',
-    });
+    await expect(service.deleteResearchProject('p2', 'u2')).rejects.toThrow(ForbiddenException);
   });
 
   it('throws NotFoundException when project does not exist', async () => {
@@ -97,6 +129,9 @@ describe('ResearchService - deleteResearchProject', () => {
   });
 
   it('throws ForbiddenException when requester is not an owner', async () => {
+    accessService.assertCanDeleteProject.mockRejectedValue(
+      new ForbiddenException('Only direct project owners can delete projects'),
+    );
     prisma.researchProject.findUnique.mockResolvedValue({
       id: 'p3',
       ownerId: 'u-owner',
@@ -114,7 +149,7 @@ describe('ResearchService - getResearchById', () => {
   it('includes the latest PDF-backed ready or degraded report version', async () => {
     const prisma = {
       researchProject: {
-        findFirst: jest.fn().mockResolvedValue({
+        findUnique: jest.fn().mockResolvedValue({
           id: 'project-1',
           ownerId: 'user-1',
           reportVersions: [],
@@ -131,12 +166,14 @@ describe('ResearchService - getResearchById', () => {
       {} as S3Service,
       { tryAcquire: jest.fn() } as any,
       makeSafetyService() as any,
+      makeAccessService() as any,
     );
 
     await service.getResearchById('project-1', 'user-1');
 
-    expect(prisma.researchProject.findFirst).toHaveBeenCalledWith(
+    expect(prisma.researchProject.findUnique).toHaveBeenCalledWith(
       expect.objectContaining({
+        where: { id: 'project-1' },
         include: expect.objectContaining({
           reportVersions: expect.objectContaining({
             where: {
@@ -155,6 +192,7 @@ describe('ResearchService - submitResearch', () => {
   let prisma: {
     researchProject: { create: jest.Mock };
     outboxEvent: { upsert: jest.Mock };
+    activityLog: ReturnType<typeof makeActivityLog>;
     $transaction: jest.Mock;
   };
   let researchQueue: {
@@ -169,6 +207,7 @@ describe('ResearchService - submitResearch', () => {
       outboxEvent: {
         upsert: jest.fn().mockResolvedValue({}),
       },
+      activityLog: makeActivityLog(),
       $transaction: jest.fn((cb) => cb(prisma)),
     };
 
@@ -188,6 +227,7 @@ describe('ResearchService - submitResearch', () => {
       {} as S3Service,
       { tryAcquire: jest.fn() } as any,
       new SafetyService(),
+      makeAccessService() as any,
     );
   });
 
@@ -264,13 +304,13 @@ describe('ResearchService - submitResearch', () => {
 describe('ResearchService - getResearchStatus', () => {
   let service: ResearchService;
   let prisma: {
-    researchProject: { findFirst: jest.Mock };
+    researchProject: { findUnique: jest.Mock };
   };
 
   beforeEach(() => {
     prisma = {
       researchProject: {
-        findFirst: jest.fn(),
+        findUnique: jest.fn(),
       },
     };
 
@@ -284,11 +324,12 @@ describe('ResearchService - getResearchStatus', () => {
       {} as S3Service,
       { tryAcquire: jest.fn() } as any,
       makeSafetyService() as any,
+      makeAccessService() as any,
     );
   });
 
   it('reports a clear stage while a project is refining', async () => {
-    prisma.researchProject.findFirst.mockResolvedValue({
+    prisma.researchProject.findUnique.mockResolvedValue({
       id: 'project-1',
       status: 'refining',
       researchTasks: [{ status: 'completed' }, { status: 'processing' }],
@@ -309,7 +350,7 @@ describe('ResearchService - getResearchStatus', () => {
 describe('ResearchService - refineResearch', () => {
   let service: ResearchService;
   let prisma: {
-    researchProject: { findFirst: jest.Mock };
+    researchProject: { findUnique: jest.Mock };
     $transaction: jest.Mock;
   };
   let tx: {
@@ -320,6 +361,7 @@ describe('ResearchService - refineResearch', () => {
     };
     researchProject: { update: jest.Mock };
     outboxEvent: { upsert: jest.Mock };
+    activityLog: ReturnType<typeof makeActivityLog>;
   };
   let researchQueue: {
     refinementsQueue: { add: jest.Mock };
@@ -341,10 +383,11 @@ describe('ResearchService - refineResearch', () => {
       outboxEvent: {
         upsert: jest.fn().mockResolvedValue({}),
       },
+      activityLog: makeActivityLog(),
     };
     prisma = {
       researchProject: {
-        findFirst: jest.fn(),
+        findUnique: jest.fn(),
       },
       $transaction: jest.fn((callback) => callback(tx)),
     };
@@ -374,9 +417,10 @@ describe('ResearchService - refineResearch', () => {
       {} as S3Service,
       { tryAcquire: jest.fn() } as any,
       safetyService as any,
+      makeAccessService() as any,
     );
 
-    prisma.researchProject.findFirst.mockResolvedValue({
+    prisma.researchProject.findUnique.mockResolvedValue({
       id: 'project-1',
       ownerId: 'user-1',
       version: 1,
@@ -430,7 +474,10 @@ describe('ResearchService - refineResearch', () => {
       }),
     );
 
-    const payload = tx.outboxEvent.upsert.mock.calls[0][0].create.payload.data;
+    const refinementOutboxCall = tx.outboxEvent.upsert.mock.calls.find(
+      ([args]) => args.create.payload?.queueName === 'research-refinements',
+    );
+    const payload = refinementOutboxCall![0].create.payload.data;
     expect(payload.correlation_id).toBe(payload.job_id);
   });
 
@@ -464,11 +511,13 @@ describe('ResearchService - retryPdfGeneration', () => {
     reportVersion: { findUnique: jest.Mock; findFirst: jest.Mock; update: jest.Mock };
     researchTask: { count: jest.Mock };
     outboxEvent: { upsert: jest.Mock };
+    activityLog: ReturnType<typeof makeActivityLog>;
     $transaction: jest.Mock;
   };
   let researchQueue: {
     pdfQueue: { add: jest.Mock };
   };
+  let accessService: ReturnType<typeof makeAccessService>;
 
   beforeEach(() => {
     prisma = {
@@ -487,6 +536,7 @@ describe('ResearchService - retryPdfGeneration', () => {
       outboxEvent: {
         upsert: jest.fn().mockResolvedValue({}),
       },
+      activityLog: makeActivityLog(),
       $transaction: jest.fn((callback) => callback(prisma)),
     };
 
@@ -495,6 +545,7 @@ describe('ResearchService - retryPdfGeneration', () => {
         add: jest.fn(),
       },
     };
+    accessService = makeAccessService();
 
     service = new ResearchService(
       prisma as unknown as PrismaService,
@@ -510,6 +561,7 @@ describe('ResearchService - retryPdfGeneration', () => {
       {} as S3Service,
       { tryAcquire: jest.fn() } as any,
       makeSafetyService() as any,
+      accessService as any,
     );
   });
 
@@ -653,6 +705,9 @@ describe('ResearchService - retryPdfGeneration', () => {
   });
 
   it('enforces collaborator access checks', async () => {
+    accessService.assertCanReadProject.mockRejectedValue(
+      new ForbiddenException('You do not have access to this research project'),
+    );
     prisma.researchProject.findUnique.mockResolvedValue({
       id: 'project-1',
       ownerId: 'owner-1',

@@ -4,7 +4,6 @@ import {
   NotFoundException,
   BadRequestException,
   ConflictException,
-  ForbiddenException,
   HttpException,
   HttpStatus,
 } from '@nestjs/common';
@@ -28,8 +27,10 @@ import { getMaxTaskAttempts } from '../../common/retry/task-attempts.config';
 import { QUEUE_NAMES } from '../../common/queues/queue-names';
 import {
   buildQueueOutboxPayload,
+  createCollaborationOutboxEvent,
   createQueueOutboxEvent,
 } from '../../common/outbox/outbox-events';
+import { ResearchProjectAccessService } from '../research-access/research-project-access.service';
 
 const PDF_JOB_ATTEMPTS = parseInt(process.env.PDF_JOB_ATTEMPTS || '3', 10);
 const PDF_JOB_BACKOFF_DELAY_MS = parseInt(process.env.PDF_JOB_BACKOFF_DELAY_MS || '10000', 10);
@@ -57,6 +58,7 @@ export class ResearchService {
     private s3Service: S3Service,
     private retryRateLimiter: RetryRateLimiter,
     private safetyService: SafetyService,
+    private accessService: ResearchProjectAccessService,
   ) {
     void this.researchQueue;
   }
@@ -92,6 +94,10 @@ export class ResearchService {
           status: 'submitted',
           safetyMetadata: safetyDecision.metadata,
         },
+      });
+
+      await this.logProjectActivity(tx as any, project.id, userId, 'project_submitted', {
+        status: project.status,
       });
 
       await createQueueOutboxEvent(tx as any, {
@@ -185,7 +191,17 @@ export class ResearchService {
   async listResearchProjects(userId: string) {
     const projects = await this.prisma.researchProject.findMany({
       where: {
-        ownerId: userId,
+        OR: [
+          { ownerId: userId },
+          {
+            teamMembers: {
+              some: {
+                userId,
+                status: 'active',
+              },
+            },
+          },
+        ],
       },
       select: {
         id: true,
@@ -210,11 +226,10 @@ export class ResearchService {
    * Get research project by ID
    */
   async getResearchById(researchId: string, userId: string) {
-    const project = await this.prisma.researchProject.findFirst({
-      where: {
-        id: researchId,
-        ownerId: userId, // Ensure user owns the project
-      },
+    await this.accessService.assertCanReadProject(researchId, userId);
+
+    const project = await this.prisma.researchProject.findUnique({
+      where: { id: researchId },
       include: {
         reportVersions: {
           where: {
@@ -247,11 +262,10 @@ export class ResearchService {
    * Get research project status
    */
   async getResearchStatus(researchId: string, userId: string) {
-    const project = await this.prisma.researchProject.findFirst({
-      where: {
-        id: researchId,
-        ownerId: userId,
-      },
+    await this.accessService.assertCanReadProject(researchId, userId);
+
+    const project = await this.prisma.researchProject.findUnique({
+      where: { id: researchId },
       include: {
         researchTasks: {
           select: {
@@ -285,11 +299,9 @@ export class ResearchService {
    */
   async refineResearch(userId: string, researchId: string, dto: RefineResearchDto) {
     // 1. Validate research project exists and user has access
-    const project = await this.prisma.researchProject.findFirst({
-      where: {
-        id: researchId,
-        ownerId: userId,
-      },
+    await this.accessService.assertCanRequestRefinement(researchId, userId);
+    const project = await this.prisma.researchProject.findUnique({
+      where: { id: researchId },
     });
 
     if (!project) {
@@ -390,6 +402,12 @@ export class ResearchService {
           },
         });
 
+        await this.logProjectActivity(tx as any, researchId, userId, 'refinement_requested', {
+          report_version_id: newReportVersion.id,
+          version_number: newVersionNumber,
+          sections: dto.sections,
+        });
+
         await createQueueOutboxEvent(tx as any, {
           idempotencyKey: `refinement-${researchId}-v${newVersionNumber}`,
           aggregateType: 'report_version',
@@ -478,16 +496,7 @@ export class ResearchService {
    */
   async getAvailableSectionsForRefinement(researchId: string, userId: string) {
     // Validate research project exists and user has access
-    const project = await this.prisma.researchProject.findFirst({
-      where: {
-        id: researchId,
-        ownerId: userId,
-      },
-    });
-
-    if (!project) {
-      throw new NotFoundException('Research project not found');
-    }
+    await this.accessService.assertCanRequestRefinement(researchId, userId);
 
     // Get available sections from refinement service
     const availableSections = await this.refinementService.getAvailableSections(researchId);
@@ -518,30 +527,13 @@ export class ResearchService {
    * @throws ForbiddenException if user doesn't have access
    */
   private async checkProjectAccess(researchProjectId: string, userId: string) {
+    await this.accessService.assertCanReadProject(researchProjectId, userId);
+
     const project = await this.prisma.researchProject.findUnique({
       where: { id: researchProjectId },
-      include: {
-        teamMembers: {
-          where: {
-            userId,
-            status: 'active',
-          },
-        },
-      },
     });
-
     if (!project) {
       throw new NotFoundException('Research project not found');
-    }
-
-    // Check if user is owner
-    const isOwner = project.ownerId === userId;
-    
-    // Check if user is an active team member
-    const isTeamMember = project.teamMembers.length > 0;
-
-    if (!isOwner && !isTeamMember) {
-      throw new ForbiddenException('You do not have access to this research project');
     }
 
     return project;
@@ -563,31 +555,13 @@ export class ResearchService {
    * @throws ForbiddenException if user is not project owner
    */
   private async checkProjectOwner(researchProjectId: string, userId: string) {
+    await this.accessService.assertCanDeleteProject(researchProjectId, userId);
+
     const project = await this.prisma.researchProject.findUnique({
       where: { id: researchProjectId },
-      include: {
-        teamMembers: {
-          where: {
-            userId,
-            status: 'active',
-            role: 'owner',
-          },
-        },
-      },
     });
-
     if (!project) {
       throw new NotFoundException('Research project not found');
-    }
-
-    // Check if user is direct owner
-    const isDirectOwner = project.ownerId === userId;
-    
-    // Check if user is team member with owner role
-    const isTeamOwner = project.teamMembers.length > 0;
-
-    if (!isDirectOwner && !isTeamOwner) {
-      throw new ForbiddenException('Only project owners can perform rollback operations');
     }
 
     return project;
@@ -992,6 +966,11 @@ export class ResearchService {
         });
       }
 
+      await this.logProjectActivity(tx as any, researchProjectId, userId, 'pdf_retry_requested', {
+        report_version_id: targetVersion.id,
+        version_number: targetVersion.versionNumber,
+      });
+
       await createQueueOutboxEvent(tx as any, {
         idempotencyKey: retryJobId,
         aggregateType: 'report_version',
@@ -1193,6 +1172,10 @@ export class ResearchService {
     await this.checkProjectOwner(researchProjectId, userId);
 
     const deletionId = uuidv4();
+    await this.logProjectActivity(this.prisma as any, researchProjectId, userId, 'project_deletion_requested', {
+      deletion_id: deletionId,
+    });
+
     await this.retentionQueue.cleanupQueue.add(
       'cleanup-project',
       {
@@ -1211,6 +1194,63 @@ export class ResearchService {
       status: 'queued' as const,
       message: 'Research project deletion queued successfully.',
     };
+  }
+
+  private async logProjectActivity(
+    prisma: any,
+    researchProjectId: string,
+    userId: string | null,
+    action: string,
+    details: Record<string, unknown>,
+  ): Promise<void> {
+    const activityLog = await prisma.activityLog.create({
+      data: {
+        researchProjectId,
+        userId,
+        action,
+        details,
+      },
+      include: {
+        user: {
+          select: {
+            id: true,
+            email: true,
+            firstName: true,
+            lastName: true,
+          },
+        },
+      },
+    });
+
+    await createCollaborationOutboxEvent(prisma, {
+      idempotencyKey: `activity-${activityLog.id}-redis`,
+      aggregateType: 'activity_log',
+      aggregateId: activityLog.id,
+      payload: {
+        kind: 'redis.publish',
+        channel: `collaboration:${researchProjectId}`,
+        message: {
+          type: 'activity:new',
+          research_id: researchProjectId,
+          data: {
+            id: activityLog.id,
+            action: activityLog.action,
+            details: activityLog.details,
+            created_at: activityLog.createdAt.toISOString(),
+            user: activityLog.user
+              ? {
+                  id: activityLog.user.id,
+                  email: activityLog.user.email,
+                  name:
+                    `${activityLog.user.firstName || ''} ${activityLog.user.lastName || ''}`.trim() ||
+                    null,
+                }
+              : null,
+          },
+          timestamp: activityLog.createdAt.toISOString(),
+        },
+      },
+    });
   }
 
   /**
