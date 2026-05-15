@@ -3,25 +3,32 @@ import {
   NotFoundException,
   BadRequestException,
   ConflictException,
+  ForbiddenException,
 } from '@nestjs/common';
 import { PrismaService } from '../../../common/prisma/prisma.service';
-import { NotificationQueue } from '../../../common/queues/notification.queue';
-import { RedisService } from '../../../common/redis/redis.service';
 import { RbacService } from './rbac.service';
 import { ActivityLoggerService } from './activity-logger.service';
 import { NotificationsService } from './notifications.service';
+import { BillingService } from '../../billing/services/billing.service';
+import { InviteAssignableProjectRole } from '../../research-access/research-access.types';
 import { randomBytes } from 'crypto';
 import * as bcrypt from 'bcrypt';
+import { PrismaClientKnownRequestError } from '@prisma/client/runtime/library';
+import {
+  buildQueueOutboxPayload,
+  createCollaborationOutboxEvent,
+  createQueueOutboxEvent,
+} from '../../../common/outbox/outbox-events';
+import { QUEUE_NAMES } from '../../../common/queues/queue-names';
 
 @Injectable()
 export class TeamInviteService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly notificationQueue: NotificationQueue,
-    private readonly redis: RedisService,
     private readonly rbacService: RbacService,
     private readonly activityLogger: ActivityLoggerService,
     private readonly notifications: NotificationsService,
+    private readonly billingService: BillingService,
   ) {}
 
   /**
@@ -30,22 +37,24 @@ export class TeamInviteService {
   async createInvite(
     researchProjectId: string,
     email: string,
-    role: 'editor' | 'viewer' | 'commenter',
+    role: InviteAssignableProjectRole,
     invitedBy: string,
   ) {
-    await this.rbacService.ensureCanInvite(researchProjectId, invitedBy);
+    const normalizedEmail = this.normalizeEmail(email);
+    await this.rbacService.ensureCanInviteRole(researchProjectId, invitedBy, role);
 
     const project = await this.prisma.researchProject.findUnique({
       where: { id: researchProjectId },
-      select: { id: true, title: true },
+      select: { id: true, title: true, ownerId: true },
     });
 
     if (!project) {
       throw new NotFoundException('Research project not found');
     }
+    await this.ensureProjectOwnerHasCollaboration(project.ownerId);
 
     const existingUser = await this.prisma.user.findUnique({
-      where: { email },
+      where: { email: normalizedEmail },
     });
 
     if (existingUser) {
@@ -63,65 +72,70 @@ export class TeamInviteService {
       }
     }
 
-    const existingInvite = await this.prisma.projectInvite.findFirst({
-      where: {
-        researchProjectId,
-        email,
-        status: 'pending',
-        expiresAt: {
-          gt: new Date(),
-        },
-      },
-    });
-
-    if (existingInvite) {
-      throw new ConflictException('A pending invite already exists for this email');
-    }
-
     const token = this.generateSecureToken();
     const tokenHash = await bcrypt.hash(token, 12);
     const expiresAt = new Date();
     expiresAt.setDate(expiresAt.getDate() + 7);
+    const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
 
-    const invite = await this.prisma.projectInvite.create({
-      data: {
+    const invite = await this.prisma.$transaction(async (tx) => {
+      await tx.projectInvite.updateMany({
+        where: {
+          researchProjectId,
+          email: normalizedEmail,
+          status: 'pending',
+          expiresAt: {
+            lte: new Date(),
+          },
+        },
+        data: {
+          status: 'expired',
+        },
+      });
+
+      const existingInvite = await tx.projectInvite.findFirst({
+        where: {
+          researchProjectId,
+          email: normalizedEmail,
+          status: 'pending',
+          expiresAt: {
+            gt: new Date(),
+          },
+        },
+      });
+
+      if (existingInvite) {
+        throw new ConflictException('A pending invite already exists for this email');
+      }
+
+      const createdInvite = await this.createPendingInvite(tx, {
         researchProjectId,
-        email,
+        email: normalizedEmail,
         role,
         invitedBy,
         tokenHash,
         expiresAt,
-        status: 'pending',
-      },
-    });
+      });
 
-    await this.activityLogger.logActivity(researchProjectId, invitedBy, 'invited', {
-      email,
-      role,
-      invite_id: invite.id,
-    });
+      await this.activityLogger.logActivityWithClient(tx, researchProjectId, invitedBy, 'invited', {
+        email: normalizedEmail,
+        role,
+        invite_id: createdInvite.id,
+      });
 
-    const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
-    const inviteLink = `${frontendUrl}/invites/accept?token=${encodeURIComponent(token)}&invite_id=${invite.id}`;
-
-    await this.notificationQueue.emailQueue.add(
-      'send-invite-email',
-      {
-        type: 'invite',
-        email,
+      const inviteLink = `${frontendUrl}/invites/accept?token=${encodeURIComponent(token)}&invite_id=${createdInvite.id}`;
+      await this.createInviteEmailOutbox(tx, {
+        inviteId: createdInvite.id,
+        email: normalizedEmail,
         token,
-        data: {
-          researchTitle: project.title,
-          inviteId: invite.id,
-          inviteLink,
-          role,
-          expiresAt: expiresAt.toISOString(),
-        },
-      },
-      {
-        jobId: `invite-email-${invite.id}-${Date.now()}`,
-      },
-    );
+        projectTitle: project.title,
+        inviteLink,
+        role,
+        expiresAt,
+      });
+
+      return createdInvite;
+    });
 
     if (existingUser) {
       const inviter = await this.prisma.user.findUnique({
@@ -153,30 +167,13 @@ export class TeamInviteService {
    * Accept an invite
    */
   async acceptInvite(token: string, inviteId: string | undefined, userId: string) {
-    let invite;
-
-    if (inviteId) {
-      invite = await this.prisma.projectInvite.findUnique({
-        where: { id: inviteId },
-      });
-    } else {
-      const invites = await this.prisma.projectInvite.findMany({
-        where: {
-          status: 'pending',
-          expiresAt: {
-            gt: new Date(),
-          },
-        },
-      });
-
-      for (const candidateInvite of invites) {
-        const isValid = await bcrypt.compare(token, candidateInvite.tokenHash);
-        if (isValid) {
-          invite = candidateInvite;
-          break;
-        }
-      }
+    if (!inviteId) {
+      throw new BadRequestException('invite_id is required');
     }
+
+    const invite = await this.prisma.projectInvite.findUnique({
+      where: { id: inviteId },
+    });
 
     if (!invite) {
       throw new NotFoundException('Invite not found or invalid');
@@ -209,60 +206,90 @@ export class TeamInviteService {
       throw new BadRequestException('You can only accept invites sent to your email address');
     }
 
-    const existingMember = await this.prisma.teamMember.findUnique({
-      where: {
-        researchProjectId_userId: {
+    try {
+      await this.prisma.$transaction(async (tx) => {
+        const accepted = await tx.projectInvite.updateMany({
+          where: {
+            id: invite.id,
+            status: 'pending',
+            expiresAt: { gt: new Date() },
+          },
+          data: {
+            status: 'accepted',
+            acceptedAt: new Date(),
+          },
+        });
+
+        if (accepted.count !== 1) {
+          throw new ConflictException('Invite has already been used, revoked, or expired');
+        }
+
+        const existingMember = await tx.teamMember.findUnique({
+          where: {
+            researchProjectId_userId: {
+              researchProjectId: invite.researchProjectId,
+              userId: user.id,
+            },
+          },
+        });
+
+        if (existingMember?.status === 'active') {
+          throw new ConflictException('You are already a team member');
+        }
+
+        if (existingMember) {
+          await tx.teamMember.update({
+            where: { id: existingMember.id },
+            data: {
+              role: invite.role,
+              status: 'active',
+              invitedBy: invite.invitedBy,
+              joinedAt: new Date(),
+            },
+          });
+        } else {
+          await tx.teamMember.create({
+            data: {
+              researchProjectId: invite.researchProjectId,
+              userId: user.id,
+              role: invite.role,
+              invitedBy: invite.invitedBy,
+              status: 'active',
+            },
+          });
+        }
+
+        await this.activityLogger.logActivityWithClient(
+          tx,
+          invite.researchProjectId,
+          user.id,
+          'invite_accepted',
+          {
+            invite_id: invite.id,
+            role: invite.role,
+          },
+        );
+
+        await this.createMemberJoinedOutbox(tx, {
           researchProjectId: invite.researchProjectId,
-          userId: user.id,
-        },
-      },
-    });
-
-    if (existingMember && existingMember.status === 'active') {
-      throw new ConflictException('You are already a team member');
-    }
-
-    if (existingMember && existingMember.status === 'removed') {
-      await this.prisma.teamMember.update({
-        where: { id: existingMember.id },
-        data: {
+          user: {
+            id: user.id,
+            email: user.email,
+            firstName: user.firstName,
+            lastName: user.lastName,
+          },
           role: invite.role,
-          status: 'active',
-          invitedBy: invite.invitedBy,
-          joinedAt: new Date(),
-        },
+        });
       });
-    } else {
-      await this.prisma.teamMember.create({
-        data: {
-          researchProjectId: invite.researchProjectId,
-          userId: user.id,
-          role: invite.role,
-          invitedBy: invite.invitedBy,
-          status: 'active',
-        },
-      });
+    } catch (error) {
+      if (error instanceof ConflictException) {
+        throw error;
+      }
+      if (error instanceof PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new ConflictException('You are already a team member');
+      }
+      throw error;
     }
-
-    await this.prisma.projectInvite.update({
-      where: { id: invite.id },
-      data: {
-        status: 'accepted',
-        acceptedAt: new Date(),
-      },
-    });
-
-    await this.activityLogger.logActivity(
-      invite.researchProjectId,
-      user.id,
-      'invite_accepted',
-      {
-        invite_id: invite.id,
-        role: invite.role,
-      },
-    );
-
-    await this.publishMemberJoined(invite.researchProjectId, user.id, invite.role);
 
     try {
       const project = await this.prisma.researchProject.findUnique({
@@ -371,7 +398,7 @@ export class TeamInviteService {
       where: { id: inviteId },
       include: {
         researchProject: {
-          select: { id: true, title: true },
+          select: { id: true, title: true, ownerId: true },
         },
       },
     });
@@ -387,6 +414,7 @@ export class TeamInviteService {
     if (invite.expiresAt < new Date()) {
       throw new BadRequestException('Invite has expired. Please create a new invite.');
     }
+    await this.ensureProjectOwnerHasCollaboration(invite.researchProject.ownerId);
 
     const token = this.generateSecureToken();
     const tokenHash = await bcrypt.hash(token, 12);
@@ -409,9 +437,14 @@ export class TeamInviteService {
     const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
     const inviteLink = `${frontendUrl}/invites/accept?token=${encodeURIComponent(token)}&invite_id=${invite.id}`;
 
-    await this.notificationQueue.emailQueue.add(
-      'send-invite-email',
-      {
+    await createQueueOutboxEvent(this.prisma as any, {
+      idempotencyKey: `invite-email-${invite.id}-${expiresAt.getTime()}`,
+      aggregateType: 'project_invite',
+      aggregateId: invite.id,
+      payload: buildQueueOutboxPayload(
+        QUEUE_NAMES.NOTIFICATIONS_EMAIL,
+        'send-invite-email',
+        {
         type: 'invite',
         email: invite.email,
         token,
@@ -424,9 +457,10 @@ export class TeamInviteService {
         },
       },
       {
-        jobId: `invite-email-${invite.id}-${Date.now()}`,
+          jobId: `invite-email-${invite.id}-${expiresAt.getTime()}`,
       },
-    );
+      ),
+    });
 
     try {
       const user = await this.prisma.user.findUnique({
@@ -468,44 +502,110 @@ export class TeamInviteService {
     return bytes.toString('base64url');
   }
 
-  /**
-   * Publish member joined event to Redis
-   */
-  private async publishMemberJoined(
-    researchProjectId: string,
-    userId: string,
-    role: string,
-  ): Promise<void> {
+  private normalizeEmail(email: string): string {
+    return email.trim().toLowerCase();
+  }
+
+  private async ensureProjectOwnerHasCollaboration(ownerId: string): Promise<void> {
+    const { limits } = await this.billingService.getUserTier(ownerId);
+    if (!limits.collaboration) {
+      throw new ForbiddenException(
+        'The project owner must have a subscription tier that includes collaboration',
+      );
+    }
+  }
+
+  private async createPendingInvite(prisma: any, data: {
+    researchProjectId: string;
+    email: string;
+    role: InviteAssignableProjectRole;
+    invitedBy: string;
+    tokenHash: string;
+    expiresAt: Date;
+  }) {
     try {
-      const user = await this.prisma.user.findUnique({
-        where: { id: userId },
-        select: {
-          id: true,
-          email: true,
-          firstName: true,
-          lastName: true,
+      return await prisma.projectInvite.create({
+        data: {
+          ...data,
+          status: 'pending',
         },
       });
-
-      if (!user) return;
-
-      const message = {
-        type: 'member:joined',
-        research_id: researchProjectId,
-        data: {
-          user_id: user.id,
-          email: user.email,
-          name: `${user.firstName || ''} ${user.lastName || ''}`.trim() || null,
-          role,
-          joined_at: new Date().toISOString(),
-        },
-        timestamp: new Date().toISOString(),
-      };
-
-      const channel = `collaboration:${researchProjectId}`;
-      await this.redis.getClient().publish(channel, JSON.stringify(message));
     } catch (error) {
-      console.error('Failed to publish member joined event:', error);
+      if (error instanceof PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new ConflictException('A pending invite already exists for this email');
+      }
+      throw error;
     }
+  }
+
+  private async createInviteEmailOutbox(
+    prisma: any,
+    input: {
+      inviteId: string;
+      email: string;
+      token: string;
+      projectTitle: string;
+      inviteLink: string;
+      role: InviteAssignableProjectRole | string;
+      expiresAt: Date;
+    },
+  ): Promise<void> {
+    await createQueueOutboxEvent(prisma, {
+      idempotencyKey: `invite-email-${input.inviteId}`,
+      aggregateType: 'project_invite',
+      aggregateId: input.inviteId,
+      payload: buildQueueOutboxPayload(
+        QUEUE_NAMES.NOTIFICATIONS_EMAIL,
+        'send-invite-email',
+        {
+          type: 'invite',
+          email: input.email,
+          token: input.token,
+          data: {
+            researchTitle: input.projectTitle,
+            inviteId: input.inviteId,
+            inviteLink: input.inviteLink,
+            role: input.role,
+            expiresAt: input.expiresAt.toISOString(),
+          },
+        },
+        {
+          jobId: `invite-email-${input.inviteId}`,
+        },
+      ),
+    });
+  }
+
+  private async createMemberJoinedOutbox(
+    prisma: any,
+    input: {
+      researchProjectId: string;
+      user: { id: string; email: string; firstName?: string | null; lastName?: string | null };
+      role: string;
+    },
+  ): Promise<void> {
+    const message = {
+      type: 'member:joined',
+      research_id: input.researchProjectId,
+      data: {
+        user_id: input.user.id,
+        email: input.user.email,
+        name: `${input.user.firstName || ''} ${input.user.lastName || ''}`.trim() || null,
+        role: input.role,
+        joined_at: new Date().toISOString(),
+      },
+      timestamp: new Date().toISOString(),
+    };
+
+    await createCollaborationOutboxEvent(prisma, {
+      idempotencyKey: `member-${input.researchProjectId}-${input.user.id}-joined-redis`,
+      aggregateType: 'team_member',
+      aggregateId: input.user.id,
+      payload: {
+        kind: 'redis.publish',
+        channel: `collaboration:${input.researchProjectId}`,
+        message,
+      },
+    });
   }
 }
