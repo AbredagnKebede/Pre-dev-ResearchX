@@ -1,4 +1,4 @@
-import { IsString, IsOptional, IsUUID, IsNotEmpty } from 'class-validator';
+import { IsString, IsUUID, IsNotEmpty } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
 
 export class AcceptInviteDto {
@@ -11,11 +11,10 @@ export class AcceptInviteDto {
   token!: string;
 
   @ApiProperty({
-    description: 'Invite ID (optional, helps with lookup)',
+    description: 'Invite ID from email link',
     example: 'uuid',
-    required: false,
   })
   @IsUUID()
-  @IsOptional()
-  invite_id?: string;
+  @IsNotEmpty()
+  invite_id!: string;
 }

@@ -1,13 +1,16 @@
-import { IsString, IsNotEmpty, IsOptional, IsUUID } from 'class-validator';
+import { IsString, IsNotEmpty, IsOptional, IsUUID, MaxLength } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
+import { Transform } from 'class-transformer';
 
 export class CreateCommentDto {
   @ApiProperty({
     description: 'Comment content',
     example: 'This section needs more detail on market size.',
   })
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   @IsString()
   @IsNotEmpty()
+  @MaxLength(5000)
   content!: string;
 
   @ApiProperty({
@@ -16,7 +19,9 @@ export class CreateCommentDto {
     required: false,
     nullable: true,
   })
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   @IsString()
+  @MaxLength(100)
   @IsOptional()
   section_name?: string | null;
 
