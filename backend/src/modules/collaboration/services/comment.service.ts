@@ -4,19 +4,18 @@ import {
   ForbiddenException,
 } from '@nestjs/common';
 import { PrismaService } from '../../../common/prisma/prisma.service';
-import { RedisService } from '../../../common/redis/redis.service';
-import { RbacService } from './rbac.service';
 import { ActivityLoggerService } from './activity-logger.service';
 import { NotificationsService } from './notifications.service';
+import { ResearchProjectAccessService } from '../../research-access/research-project-access.service';
+import { createCollaborationOutboxEvent } from '../../../common/outbox/outbox-events';
 
 @Injectable()
 export class CommentService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly redis: RedisService,
-    private readonly rbacService: RbacService,
     private readonly activityLogger: ActivityLoggerService,
     private readonly notifications: NotificationsService,
+    private readonly accessService: ResearchProjectAccessService,
   ) {}
 
   /**
@@ -29,7 +28,7 @@ export class CommentService {
     sectionName: string | null = null,
     parentCommentId: string | null = null,
   ) {
-    await this.rbacService.checkMinimumRole(researchProjectId, userId, 'commenter');
+    await this.accessService.assertCanCreateComment(researchProjectId, userId);
 
     if (parentCommentId) {
       const parentComment = await this.prisma.comment.findUnique({
@@ -102,13 +101,14 @@ export class CommentService {
     page: number = 1,
     limit: number = 50,
   ) {
-    await this.rbacService.checkMinimumRole(researchProjectId, userId, 'viewer');
+    await this.accessService.assertCanReadProject(researchProjectId, userId);
 
     const skip = (page - 1) * limit;
 
     const where: any = {
       researchProjectId,
       deletedAt: null,
+      parentCommentId: null,
     };
 
     if (sectionName) {
@@ -127,6 +127,24 @@ export class CommentService {
               lastName: true,
             },
           },
+          childComments: {
+            where: {
+              deletedAt: null,
+            },
+            include: {
+              user: {
+                select: {
+                  id: true,
+                  email: true,
+                  firstName: true,
+                  lastName: true,
+                },
+              },
+            },
+            orderBy: {
+              createdAt: 'asc',
+            },
+          },
         },
         orderBy: {
           createdAt: 'asc',
@@ -137,14 +155,11 @@ export class CommentService {
       this.prisma.comment.count({ where }),
     ]);
 
-    const commentMap = new Map();
-    const rootComments: any[] = [];
-
-    comments.forEach((comment) => {
-      const commentData = {
+    const toResponse = (comment: any): any => ({
         comment_id: comment.id,
         content: comment.content,
         section_name: comment.sectionName,
+        parent_comment_id: comment.parentCommentId,
         is_resolved: comment.isResolved,
         created_at: comment.createdAt.toISOString(),
         updated_at: comment.updatedAt.toISOString(),
@@ -153,25 +168,11 @@ export class CommentService {
           name: `${comment.user.firstName || ''} ${comment.user.lastName || ''}`.trim() || null,
           email: comment.user.email,
         },
-        childComments: [],
-      };
-
-      commentMap.set(comment.id, commentData);
-
-      if (!comment.parentCommentId) {
-        rootComments.push(commentData);
-      } else {
-        const parent = commentMap.get(comment.parentCommentId);
-        if (parent) {
-          parent.childComments.push(commentData);
-        } else {
-          rootComments.push(commentData);
-        }
-      }
-    });
+        childComments: (comment.childComments ?? []).map(toResponse),
+      });
 
     return {
-      data: rootComments,
+      data: comments.map(toResponse),
       pagination: {
         page,
         limit,
@@ -204,19 +205,12 @@ export class CommentService {
       throw new NotFoundException('Comment has been deleted');
     }
 
-    const userRole = await this.rbacService.getUserRole(
+    const access = await this.accessService.getAccessContext(
       comment.researchProjectId,
       userId,
     );
 
-    if (!userRole) {
-      throw new ForbiddenException('You do not have access to this project');
-    }
-
-    const isOwner = comment.userId === userId;
-    const canEdit = isOwner || userRole === 'owner' || userRole === 'editor';
-
-    if (!canEdit) {
+    if (!this.accessService.canUpdateComment(access, comment.userId)) {
       throw new ForbiddenException('You do not have permission to edit this comment');
     }
 
@@ -294,19 +288,12 @@ export class CommentService {
       throw new NotFoundException('Comment has already been deleted');
     }
 
-    const userRole = await this.rbacService.getUserRole(
+    const access = await this.accessService.getAccessContext(
       comment.researchProjectId,
       userId,
     );
 
-    if (!userRole) {
-      throw new ForbiddenException('You do not have access to this project');
-    }
-
-    const isOwner = comment.userId === userId;
-    const canDelete = isOwner || userRole === 'owner' || userRole === 'editor';
-
-    if (!canDelete) {
+    if (!this.accessService.canDeleteComment(access, comment.userId)) {
       throw new ForbiddenException('You do not have permission to delete this comment');
     }
 
@@ -357,8 +344,16 @@ export class CommentService {
         timestamp: new Date().toISOString(),
       };
 
-      const channel = `collaboration:${researchProjectId}`;
-      await this.redis.getClient().publish(channel, JSON.stringify(message));
+      await createCollaborationOutboxEvent(this.prisma as any, {
+        idempotencyKey: `comment-${comment.id}-created-redis`,
+        aggregateType: 'comment',
+        aggregateId: comment.id,
+        payload: {
+          kind: 'redis.publish',
+          channel: `collaboration:${researchProjectId}`,
+          message,
+        },
+      });
     } catch (error) {
       console.error('Failed to publish comment created event:', error);
     }
@@ -435,8 +430,16 @@ export class CommentService {
         timestamp: new Date().toISOString(),
       };
 
-      const channel = `collaboration:${researchProjectId}`;
-      await this.redis.getClient().publish(channel, JSON.stringify(message));
+      await createCollaborationOutboxEvent(this.prisma as any, {
+        idempotencyKey: `comment-${comment.id}-updated-${comment.updatedAt.getTime()}-redis`,
+        aggregateType: 'comment',
+        aggregateId: comment.id,
+        payload: {
+          kind: 'redis.publish',
+          channel: `collaboration:${researchProjectId}`,
+          message,
+        },
+      });
     } catch (error) {
       console.error('Failed to publish comment updated event:', error);
     }
@@ -456,8 +459,16 @@ export class CommentService {
         timestamp: new Date().toISOString(),
       };
 
-      const channel = `collaboration:${researchProjectId}`;
-      await this.redis.getClient().publish(channel, JSON.stringify(message));
+      await createCollaborationOutboxEvent(this.prisma as any, {
+        idempotencyKey: `comment-${commentId}-deleted-redis`,
+        aggregateType: 'comment',
+        aggregateId: commentId,
+        payload: {
+          kind: 'redis.publish',
+          channel: `collaboration:${researchProjectId}`,
+          message,
+        },
+      });
     } catch (error) {
       console.error('Failed to publish comment deleted event:', error);
     }
