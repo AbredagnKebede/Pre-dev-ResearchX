@@ -16,10 +16,15 @@ import { RbacService } from '../services/rbac.service';
 import { RedisPubSubService } from '../services/redis-pubsub.service';
 import { closeSocket } from '../utils/ws-close';
 import { AuthService, JwtPayload } from '../../auth/auth.service';
+import {
+  COLLABORATION_EVENT_NAMES,
+  SOCKET_IO_PATH,
+  toRealtimeEvent,
+} from '../websocket-event.schemas';
 
 @WebSocketGateway({
   namespace: /\/research\/[^/]+\/collaboration/,
-  path: '/ws',
+  path: SOCKET_IO_PATH,
   cors: {
     origin: process.env.FRONTEND_URL || 'http://localhost:5173',
     credentials: true,
@@ -82,7 +87,8 @@ export class CollaborationGateway implements OnGatewayConnection, OnGatewayDisco
 
       const channel = `collaboration:${researchId}`;
       const callback = (message: any) => {
-        this.server.to(room).emit(message?.type ?? 'collaboration_event', message);
+        const event = toRealtimeEvent(message, 'collaboration_event', COLLABORATION_EVENT_NAMES);
+        client.nsp.to(room).emit(event.eventName, event.payload);
       };
 
       if (!this.roomSubscriptions.has(channel)) {
@@ -104,7 +110,7 @@ export class CollaborationGateway implements OnGatewayConnection, OnGatewayDisco
       await client.leave(room);
 
       const channel = `collaboration:${researchId}`;
-      const subscribers = this.server?.sockets?.adapter?.rooms?.get(room);
+      const subscribers = client.nsp.adapter.rooms.get(room);
       if (!subscribers || subscribers.size === 0) {
         await this.redisPubSub.unsubscribe(channel);
         this.roomSubscriptions.delete(channel);
@@ -134,7 +140,8 @@ export class CollaborationGateway implements OnGatewayConnection, OnGatewayDisco
       const channel = `collaboration:${researchId}`;
       if (!this.roomSubscriptions.has(channel)) {
         const callback = (message: any) => {
-          this.server.to(room).emit(message?.type ?? 'collaboration_event', message);
+          const event = toRealtimeEvent(message, 'collaboration_event', COLLABORATION_EVENT_NAMES);
+          client.nsp.to(room).emit(event.eventName, event.payload);
         };
         await this.redisPubSub.subscribe(channel, callback);
         this.roomSubscriptions.set(channel, callback);
