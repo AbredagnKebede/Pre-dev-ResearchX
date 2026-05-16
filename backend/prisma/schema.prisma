@@ -46,6 +46,9 @@ model User {
   chatMessages            ChatMessage[]
   userApiKeys             UserApiKey[]
   llmTokenUsage           LLMTokenUsage[]
+  billingCustomer         BillingCustomer?
+  usageCounters           UsageCounter[]
+  billingAuditEvents      BillingAuditEvent[]
 
   @@index([email], name: "idx_users_email")
   @@map("users")
@@ -67,10 +70,70 @@ model Subscription {
 
   // Relations
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  billingAuditEvents BillingAuditEvent[]
 
   @@index([userId], name: "idx_subscriptions_user")
   @@index([stripeSubscriptionId], name: "idx_subscriptions_stripe")
   @@map("subscriptions")
+}
+
+model BillingCustomer {
+  id               String   @id @default(uuid()) @db.Uuid
+  userId           String   @unique @map("user_id") @db.Uuid
+  provider         String   @default("stripe") @db.VarChar(50)
+  stripeCustomerId String   @unique @map("stripe_customer_id") @db.VarChar(255)
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamp(6)
+  updatedAt        DateTime @updatedAt @map("updated_at") @db.Timestamp(6)
+
+  // Relations
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([provider], name: "idx_billing_customers_provider")
+  @@map("billing_customers")
+}
+
+model UsageCounter {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  resource  String   @db.VarChar(80) // researches_per_month, chat_messages_per_project
+  scopeKey  String   @map("scope_key") @db.VarChar(255) // global or research project ID
+  periodKey String   @map("period_key") @db.VarChar(32) // YYYY-MM or lifetime
+  used      Int      @default(0)
+  limit     Int      @map("limit_value")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamp(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamp(6)
+
+  // Relations
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, resource, scopeKey, periodKey], name: "ux_usage_counter_scope")
+  @@index([userId, resource], name: "idx_usage_counters_user_resource")
+  @@map("usage_counters")
+}
+
+model BillingAuditEvent {
+  id             String   @id @default(uuid()) @db.Uuid
+  userId         String   @map("user_id") @db.Uuid
+  actorUserId    String?  @map("actor_user_id") @db.Uuid
+  subscriptionId String?  @map("subscription_id") @db.Uuid
+  stripeEventId  String?  @map("stripe_event_id") @db.VarChar(255)
+  source         String   @db.VarChar(50) // user, webhook, scheduler, reconciliation
+  action         String   @db.VarChar(100)
+  oldTier        String?  @map("old_tier") @db.VarChar(50)
+  newTier        String?  @map("new_tier") @db.VarChar(50)
+  oldStatus      String?  @map("old_status") @db.VarChar(50)
+  newStatus      String?  @map("new_status") @db.VarChar(50)
+  metadata       Json?    @db.JsonB
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamp(6)
+
+  // Relations
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  subscription Subscription? @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt], name: "idx_billing_audit_user_created")
+  @@index([subscriptionId], name: "idx_billing_audit_subscription")
+  @@index([stripeEventId], name: "idx_billing_audit_stripe_event")
+  @@map("billing_audit_events")
 }
 
 // ============================================
@@ -528,11 +591,17 @@ model StripeEvent {
   stripeEventId   String    @unique @map("stripe_event_id") @db.VarChar(255)
   type            String    @db.VarChar(255)
   payload         Json      @db.JsonB
+  status          String    @default("received") @db.VarChar(30) // received, processing, processed, failed
   receivedAt      DateTime  @default(now()) @map("received_at") @db.Timestamp(6)
   processedAt     DateTime? @map("processed_at") @db.Timestamp(6)
   processingError String?   @map("processing_error") @db.Text
+  processingAttempts Int    @default(0) @map("processing_attempts")
+  lastAttemptAt   DateTime? @map("last_attempt_at") @db.Timestamp(6)
+  replayedAt      DateTime? @map("replayed_at") @db.Timestamp(6)
+  replayedBy      String?   @map("replayed_by") @db.Uuid
 
   @@index([type], name: "idx_stripe_events_type")
+  @@index([status, receivedAt], name: "idx_stripe_events_status_received")
   @@map("stripe_events")
 }
 
