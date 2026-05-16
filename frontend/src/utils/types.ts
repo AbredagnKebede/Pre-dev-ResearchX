@@ -27,6 +27,7 @@ export interface RegisterDto {
 
 export interface ResearchProject {
   id: string;
+  ownerId?: string;
   title: string;
   status: string;
   created_at: string | Date;
@@ -61,5 +62,58 @@ export interface ApiError {
   message: string;
   statusCode?: number;
   error?: string;
+}
+
+export type ProjectRole = 'owner' | 'editor' | 'viewer' | 'commenter';
+
+export interface TeamMember {
+  user_id: string;
+  email: string;
+  name: string | null;
+  role: ProjectRole;
+  joined_at: string;
+  invited_by: string | null;
+}
+
+export interface CommentUser {
+  id: string;
+  name: string | null;
+  email: string;
+}
+
+export interface ProjectComment {
+  comment_id: string;
+  content: string;
+  section_name: string | null;
+  parent_comment_id?: string | null;
+  is_resolved: boolean;
+  created_at: string;
+  updated_at: string;
+  user: CommentUser;
+  childComments: ProjectComment[];
+}
+
+export interface ActivityItem {
+  id: string;
+  action: string;
+  details: Record<string, unknown> | null;
+  created_at: string;
+  user: CommentUser | null;
+}
+
+export interface PaginatedResponse<T> {
+  data: T[];
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+  };
+}
+
+export interface InviteResponse {
+  invite_id: string;
+  email: string;
+  role: Exclude<ProjectRole, 'owner'>;
+  expires_at: string;
 }
 
