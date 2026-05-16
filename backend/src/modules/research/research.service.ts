@@ -31,6 +31,7 @@ import {
   createQueueOutboxEvent,
 } from '../../common/outbox/outbox-events';
 import { ResearchProjectAccessService } from '../research-access/research-project-access.service';
+import { UsageCounterService } from '../billing/services/usage-counter.service';
 
 const PDF_JOB_ATTEMPTS = parseInt(process.env.PDF_JOB_ATTEMPTS || '3', 10);
 const PDF_JOB_BACKOFF_DELAY_MS = parseInt(process.env.PDF_JOB_BACKOFF_DELAY_MS || '10000', 10);
@@ -59,6 +60,7 @@ export class ResearchService {
     private retryRateLimiter: RetryRateLimiter,
     private safetyService: SafetyService,
     private accessService: ResearchProjectAccessService,
+    private usageCounterService: UsageCounterService,
   ) {
     void this.researchQueue;
   }
@@ -80,6 +82,8 @@ export class ResearchService {
 
     const submissionJobId = uuidv4();
     const researchProject = await this.prisma.$transaction(async (tx) => {
+      await this.usageCounterService.claimResearchSubmission(userId, tx);
+
       const project = await tx.researchProject.create({
         data: {
           ownerId: userId,

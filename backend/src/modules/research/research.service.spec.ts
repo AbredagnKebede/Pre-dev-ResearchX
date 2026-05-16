@@ -25,6 +25,10 @@ const makeAccessService = (overrides: Record<string, jest.Mock> = {}) => ({
   ...overrides,
 });
 
+const makeUsageCounterService = () => ({
+  claimResearchSubmission: jest.fn().mockResolvedValue(undefined),
+});
+
 const makeActivityLog = () => ({
   create: jest.fn(({ data }) =>
     Promise.resolve({
@@ -76,6 +80,7 @@ describe('ResearchService - deleteResearchProject', () => {
       { tryAcquire: jest.fn() } as any,
       makeSafetyService() as any,
       accessService as any,
+      makeUsageCounterService() as any,
     );
   });
 
@@ -167,6 +172,7 @@ describe('ResearchService - getResearchById', () => {
       { tryAcquire: jest.fn() } as any,
       makeSafetyService() as any,
       makeAccessService() as any,
+      makeUsageCounterService() as any,
     );
 
     await service.getResearchById('project-1', 'user-1');
@@ -228,6 +234,7 @@ describe('ResearchService - submitResearch', () => {
       { tryAcquire: jest.fn() } as any,
       new SafetyService(),
       makeAccessService() as any,
+      makeUsageCounterService() as any,
     );
   });
 
@@ -325,6 +332,7 @@ describe('ResearchService - getResearchStatus', () => {
       { tryAcquire: jest.fn() } as any,
       makeSafetyService() as any,
       makeAccessService() as any,
+      makeUsageCounterService() as any,
     );
   });
 
@@ -418,6 +426,7 @@ describe('ResearchService - refineResearch', () => {
       { tryAcquire: jest.fn() } as any,
       safetyService as any,
       makeAccessService() as any,
+      makeUsageCounterService() as any,
     );
 
     prisma.researchProject.findUnique.mockResolvedValue({
@@ -562,6 +571,7 @@ describe('ResearchService - retryPdfGeneration', () => {
       { tryAcquire: jest.fn() } as any,
       makeSafetyService() as any,
       accessService as any,
+      makeUsageCounterService() as any,
     );
   });
 

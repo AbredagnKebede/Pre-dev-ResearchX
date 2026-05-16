@@ -117,6 +117,7 @@ async function buildService(opts: {
       assertCanReadProject: jest.fn().mockResolvedValue({}),
       ...accessService,
     } as any,
+    { claimResearchSubmission: jest.fn().mockResolvedValue(undefined) } as any,
   );
   return { service, prisma, queues, rateLimiter };
 }
