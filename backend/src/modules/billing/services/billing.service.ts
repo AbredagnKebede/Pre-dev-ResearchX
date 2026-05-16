@@ -6,6 +6,7 @@ import {
   ConflictException,
   BadRequestException,
 } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../common/prisma/prisma.service';
 import { RedisService } from '../../../common/redis/redis.service';
 import { AuthService } from '../../auth/auth.service';
@@ -19,6 +20,12 @@ import {
   TierLimits,
   VALID_PAID_TIERS,
 } from '../constants/tier-limits';
+import {
+  CURRENT_SUBSCRIPTION_STATUSES,
+  ENTITLEMENT_STATUSES,
+  limitsForTier,
+  normalizeSubscriptionStatus,
+} from '../constants/billing-policy';
 
 const TIER_CACHE_TTL_SECONDS = 3600; // 1 hour
 
@@ -37,15 +44,22 @@ export class BillingService {
   async subscribe(userId: string, tier: string) {
     this.validatePaidTier(tier);
 
-    // Prevent duplicate active subscriptions for the same tier
-    const existing = await this.findActiveSubscription(userId);
-    if (existing && existing.tier === tier && existing.status === 'active') {
+    const existing = await this.findCurrentSubscription(userId);
+    if (
+      existing &&
+      existing.tier !== 'free' &&
+      (ENTITLEMENT_STATUSES as readonly string[]).includes(existing.status)
+    ) {
       throw new ConflictException(
-        `You already have an active ${tier} subscription`
+        'You already have an active paid subscription. Use the update endpoint to change tiers.'
       );
     }
 
-    const result = await this.billingProvider.createSubscription(userId, tier);
+    const customerId = await this.getExistingCustomerId(userId);
+    const result = await this.billingProvider.createSubscription(userId, tier, {
+      customerId,
+    });
+    await this.upsertBillingCustomer(userId, result.customerId);
 
     if (this.isStripeProvider() && result.requiresConfirmation) {
       if (!result.checkoutUrl) {
@@ -81,6 +95,21 @@ export class BillingService {
             },
           });
 
+      await this.logBillingAudit({
+        userId,
+        actorUserId: userId,
+        subscriptionId: pendingSubscription.id,
+        source: 'user',
+        action: 'checkout_started',
+        oldTier: pending?.tier,
+        newTier: tier,
+        oldStatus: pending?.status,
+        newStatus: 'checkout_pending',
+        metadata: {
+          checkout_session_id: result.checkoutSessionId || result.providerId,
+        },
+      });
+
       return {
         requires_confirmation: true,
         subscription_id: pendingSubscription.id,
@@ -115,6 +144,17 @@ export class BillingService {
     });
 
     await this.onTierChange(userId);
+    await this.logBillingAudit({
+      userId,
+      actorUserId: userId,
+      subscriptionId: subscription.id,
+      source: 'user',
+      action: 'subscription_created',
+      oldTier: existing?.tier,
+      newTier: tier,
+      oldStatus: existing?.status,
+      newStatus: 'active',
+    });
 
     this.logger.log(`Subscription created: user=${userId}, tier=${tier}`);
 
@@ -124,17 +164,10 @@ export class BillingService {
   async updateSubscription(userId: string, newTier: string) {
     this.validatePaidTier(newTier);
 
-    const subscription = await this.requireActiveSubscription(userId);
+    const subscription = await this.requireEntitledSubscription(userId);
 
     if (subscription.tier === newTier) {
       throw new ConflictException(`You are already on the ${newTier} tier`);
-    }
-
-    // Cannot downgrade to free through this endpoint
-    if (newTier === 'free') {
-      throw new BadRequestException(
-        'Use the cancel endpoint to revert to the free tier'
-      );
     }
 
     const result = await this.billingProvider.updateSubscription(
@@ -169,6 +202,17 @@ export class BillingService {
     });
 
     await this.onTierChange(userId);
+    await this.logBillingAudit({
+      userId,
+      actorUserId: userId,
+      subscriptionId: updated.id,
+      source: 'user',
+      action: 'subscription_updated',
+      oldTier: subscription.tier,
+      newTier,
+      oldStatus: subscription.status,
+      newStatus: result.status,
+    });
 
     this.logger.log(
       `Subscription updated: user=${userId}, ${subscription.tier} → ${newTier}`
@@ -178,7 +222,7 @@ export class BillingService {
   }
 
   async cancelSubscription(userId: string) {
-    const subscription = await this.requireActiveSubscription(userId);
+    const subscription = await this.requireEntitledSubscription(userId);
 
     const result = await this.billingProvider.cancelSubscription(
       subscription.stripeSubscriptionId!,
@@ -188,6 +232,22 @@ export class BillingService {
     await this.prisma.subscription.update({
       where: { id: subscription.id },
       data: { cancelAtPeriodEnd: true },
+    });
+    await this.logBillingAudit({
+      userId,
+      actorUserId: userId,
+      subscriptionId: subscription.id,
+      source: 'user',
+      action: 'subscription_cancel_scheduled',
+      oldTier: subscription.tier,
+      newTier: subscription.tier,
+      oldStatus: subscription.status,
+      newStatus: subscription.status,
+      metadata: {
+        effective_date:
+          result.cancelAt?.toISOString() ||
+          subscription.currentPeriodEnd?.toISOString(),
+      },
     });
 
     this.logger.log(
@@ -204,7 +264,7 @@ export class BillingService {
   }
 
   async getSubscription(userId: string) {
-    const subscription = await this.findActiveSubscription(userId);
+    const subscription = await this.findCurrentSubscription(userId);
 
     if (!subscription) {
       const limits = TIER_LIMITS['free']!;
@@ -220,12 +280,12 @@ export class BillingService {
 
     return {
       ...this.formatSubscriptionResponse(subscription),
-      limits: TIER_LIMITS[subscription.tier] || TIER_LIMITS['free']!,
+      limits: limitsForTier(subscription.tier),
     };
   }
 
   async getInvoices(userId: string, limit?: number): Promise<Invoice[]> {
-    const subscription = await this.findActiveSubscription(userId);
+    const subscription = await this.findCurrentSubscription(userId);
 
     if (!subscription?.stripeCustomerId) {
       return [];
@@ -251,18 +311,18 @@ export class BillingService {
       const tier = cached;
       return {
         tier,
-        limits: TIER_LIMITS[tier] || TIER_LIMITS['free']!,
+        limits: limitsForTier(tier),
       };
     }
 
-    const subscription = await this.findActiveSubscription(userId);
+    const subscription = await this.findEntitledSubscription(userId);
     const tier = subscription?.tier || 'free';
 
     await this.redisService.set(cacheKey, tier, TIER_CACHE_TTL_SECONDS);
 
     return {
       tier,
-      limits: TIER_LIMITS[tier] || TIER_LIMITS['free']!,
+      limits: limitsForTier(tier),
     };
   }
 
@@ -278,32 +338,59 @@ export class BillingService {
   ) {
     const providerDetails =
       await this.getProviderSubscriptionSafe(stripeSubscriptionId);
-    const resolvedTier = newTier || providerDetails?.tier || 'basic';
-    const resolvedStatus = newStatus || providerDetails?.status || 'active';
+    const resolvedTier = newTier || providerDetails?.tier;
+    if (!resolvedTier) {
+      throw new Error(
+        `Unable to resolve subscription tier for ${stripeSubscriptionId}`
+      );
+    }
+    const resolvedStatus = normalizeSubscriptionStatus(
+      newStatus || providerDetails?.status || 'active'
+    );
     const resolvedCustomerId =
       context?.customerId || providerDetails?.customerId || null;
     const resolvedPeriodStart = providerDetails?.currentPeriodStart || null;
     const resolvedPeriodEnd = providerDetails?.currentPeriodEnd || null;
 
     const subscription = await this.prisma.subscription.findFirst({
-      where: { stripeSubscriptionId },
+      where: {
+        OR: [
+          { stripeSubscriptionId },
+          ...(resolvedCustomerId
+            ? [{ stripeCustomerId: resolvedCustomerId, status: 'checkout_pending' }]
+            : []),
+        ],
+      },
     });
 
     if (subscription) {
-      await this.prisma.subscription.update({
+      const updated = await this.prisma.subscription.update({
         where: { id: subscription.id },
         data: {
           tier: resolvedTier,
           status: resolvedStatus,
           stripeCustomerId: resolvedCustomerId || subscription.stripeCustomerId,
+          stripeSubscriptionId,
           currentPeriodStart:
             resolvedPeriodStart || subscription.currentPeriodStart,
           currentPeriodEnd: resolvedPeriodEnd || subscription.currentPeriodEnd,
           cancelAtPeriodEnd: false,
         },
       });
+      await this.upsertBillingCustomer(updated.userId, updated.stripeCustomerId);
 
       await this.onTierChange(subscription.userId);
+      await this.logBillingAudit({
+        userId: subscription.userId,
+        subscriptionId: subscription.id,
+        source: 'webhook',
+        action: 'subscription_updated',
+        oldTier: subscription.tier,
+        newTier: resolvedTier,
+        oldStatus: subscription.status,
+        newStatus: resolvedStatus,
+        metadata: { stripe_subscription_id: stripeSubscriptionId },
+      });
       return;
     }
 
@@ -321,7 +408,7 @@ export class BillingService {
     });
 
     if (userSubscription) {
-      await this.prisma.subscription.update({
+      const updated = await this.prisma.subscription.update({
         where: { id: userSubscription.id },
         data: {
           tier: resolvedTier,
@@ -336,8 +423,9 @@ export class BillingService {
           cancelAtPeriodEnd: false,
         },
       });
+      await this.upsertBillingCustomer(targetUserId, updated.stripeCustomerId);
     } else {
-      await this.prisma.subscription.create({
+      const created = await this.prisma.subscription.create({
         data: {
           userId: targetUserId,
           tier: resolvedTier,
@@ -348,9 +436,20 @@ export class BillingService {
           currentPeriodEnd: resolvedPeriodEnd,
         },
       });
+      await this.upsertBillingCustomer(targetUserId, created.stripeCustomerId);
     }
 
     await this.onTierChange(targetUserId);
+    await this.logBillingAudit({
+      userId: targetUserId,
+      source: 'webhook',
+      action: 'subscription_upserted',
+      oldTier: userSubscription?.tier,
+      newTier: resolvedTier,
+      oldStatus: userSubscription?.status,
+      newStatus: resolvedStatus,
+      metadata: { stripe_subscription_id: stripeSubscriptionId },
+    });
   }
 
   /**
@@ -369,12 +468,23 @@ export class BillingService {
       return;
     }
 
-    await this.prisma.subscription.update({
+    const updated = await this.prisma.subscription.update({
       where: { id: subscription.id },
       data: { tier: 'free', status: 'cancelled' },
     });
 
     await this.onTierChange(subscription.userId);
+    await this.logBillingAudit({
+      userId: subscription.userId,
+      subscriptionId: updated.id,
+      source: 'webhook',
+      action: 'subscription_deleted',
+      oldTier: subscription.tier,
+      newTier: 'free',
+      oldStatus: subscription.status,
+      newStatus: 'cancelled',
+      metadata: { stripe_subscription_id: stripeSubscriptionId },
+    });
   }
 
   /**
@@ -393,9 +503,21 @@ export class BillingService {
       return null;
     }
 
-    await this.prisma.subscription.update({
+    const updated = await this.prisma.subscription.update({
       where: { id: subscription.id },
       data: { status: 'past_due' },
+    });
+    await this.onTierChange(subscription.user.id);
+    await this.logBillingAudit({
+      userId: subscription.user.id,
+      subscriptionId: updated.id,
+      source: 'webhook',
+      action: 'payment_failed',
+      oldTier: subscription.tier,
+      newTier: subscription.tier,
+      oldStatus: subscription.status,
+      newStatus: 'past_due',
+      metadata: { stripe_subscription_id: stripeSubscriptionId },
     });
 
     return {
@@ -414,24 +536,93 @@ export class BillingService {
     }
   }
 
-  private async findActiveSubscription(userId: string) {
+  private async findEntitledSubscription(userId: string) {
     return this.prisma.subscription.findFirst({
       where: {
         userId,
-        status: { in: ['active', 'past_due', 'trial'] },
+        status: { in: [...ENTITLEMENT_STATUSES] },
       },
       orderBy: { createdAt: 'desc' },
     });
   }
 
-  private async requireActiveSubscription(userId: string) {
-    const subscription = await this.findActiveSubscription(userId);
+  private async findCurrentSubscription(userId: string) {
+    return this.prisma.subscription.findFirst({
+      where: {
+        userId,
+        status: { in: [...CURRENT_SUBSCRIPTION_STATUSES] },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+  }
+
+  private async requireEntitledSubscription(userId: string) {
+    const subscription = await this.findEntitledSubscription(userId);
     if (!subscription || !subscription.stripeSubscriptionId) {
       throw new NotFoundException(
         'No active subscription found. Subscribe first.'
       );
     }
     return subscription;
+  }
+
+  private async getExistingCustomerId(userId: string): Promise<string | undefined> {
+    const customer = await this.prisma.billingCustomer.findUnique({
+      where: { userId },
+      select: { stripeCustomerId: true },
+    });
+
+    return customer?.stripeCustomerId;
+  }
+
+  private async upsertBillingCustomer(
+    userId: string,
+    stripeCustomerId: string | null
+  ): Promise<void> {
+    if (!stripeCustomerId) return;
+
+    await this.prisma.billingCustomer.upsert({
+      where: { userId },
+      create: {
+        userId,
+        stripeCustomerId,
+        provider: this.isStripeProvider() ? 'stripe' : 'fake',
+      },
+      update: {
+        stripeCustomerId,
+        provider: this.isStripeProvider() ? 'stripe' : 'fake',
+      },
+    });
+  }
+
+  private async logBillingAudit(input: {
+    userId: string;
+    actorUserId?: string;
+    subscriptionId?: string;
+    stripeEventId?: string;
+    source: string;
+    action: string;
+    oldTier?: string | null;
+    newTier?: string | null;
+    oldStatus?: string | null;
+    newStatus?: string | null;
+    metadata?: Prisma.InputJsonValue;
+  }): Promise<void> {
+    await this.prisma.billingAuditEvent.create({
+      data: {
+        userId: input.userId,
+        actorUserId: input.actorUserId,
+        subscriptionId: input.subscriptionId,
+        stripeEventId: input.stripeEventId,
+        source: input.source,
+        action: input.action,
+        oldTier: input.oldTier,
+        newTier: input.newTier,
+        oldStatus: input.oldStatus,
+        newStatus: input.newStatus,
+        metadata: input.metadata,
+      },
+    });
   }
 
   /**
