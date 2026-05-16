@@ -5,6 +5,7 @@ import api from '../utils/api';
 import { ResearchProject, DownloadResponse } from '../utils/types';
 import { LoadingSpinner } from '../components/LoadingSpinner';
 import { ErrorMessage } from '../components/ErrorMessage';
+import { CollaborationPanel } from '../components/CollaborationPanel';
 
 export function ProjectDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -41,7 +42,8 @@ export function ProjectDetailPage() {
   const hasReadyReport =
     project?.reportVersions &&
     project.reportVersions.length > 0 &&
-    project.reportVersions[0]?.status === 'ready' &&
+    !!project.reportVersions[0]?.status &&
+    ['ready', 'degraded'].includes(project.reportVersions[0].status) &&
     project.reportVersions[0]?.mrpPdfAttachment;
 
   const formatDate = (date: string | Date) => {
@@ -237,6 +239,7 @@ export function ProjectDetailPage() {
               )}
             </div>
           </div>
+          <CollaborationPanel projectId={project.id} ownerId={project.ownerId} />
         </div>
       </main>
     </div>
