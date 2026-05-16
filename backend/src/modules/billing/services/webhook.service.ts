@@ -5,6 +5,7 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { PrismaClientKnownRequestError } from '@prisma/client/runtime/library';
 import { PrismaService } from '../../../common/prisma/prisma.service';
 import { NotificationQueue } from '../../../common/queues/notification.queue';
 import {
@@ -59,6 +60,28 @@ export class WebhookService {
     await this.processEvent(eventId, type, data);
   }
 
+  async replayEvent(stripeEventId: string, replayedBy: string): Promise<void> {
+    const event = await this.prisma.stripeEvent.findUnique({
+      where: { stripeEventId },
+    });
+
+    if (!event) {
+      throw new BadRequestException(`Stripe event ${stripeEventId} not found`);
+    }
+
+    await this.prisma.stripeEvent.update({
+      where: { stripeEventId },
+      data: {
+        status: 'received',
+        processingError: null,
+        replayedAt: new Date(),
+        replayedBy,
+      },
+    });
+
+    await this.processEvent(event.stripeEventId, event.type, event.payload as WebhookPayload);
+  }
+
   /**
    * Core event processing with idempotency guarantee.
    *
@@ -73,35 +96,35 @@ export class WebhookService {
     type: string,
     data: WebhookPayload
   ): Promise<void> {
-    // Step 1: Idempotency check
-    const existingEvent = await this.prisma.stripeEvent.findUnique({
-      where: { stripeEventId: eventId },
-    });
+    const existingEvent = await this.claimEvent(eventId, type, data);
 
     if (existingEvent?.processedAt) {
       this.logger.log(`Event ${eventId} already processed, skipping`);
       return;
     }
-
-    // Step 2: Record event (upsert handles retries for partially-processed events)
-    if (!existingEvent) {
-      await this.prisma.stripeEvent.create({
-        data: {
-          stripeEventId: eventId,
-          type,
-          payload: data as Prisma.InputJsonValue,
-        },
-      });
+    if (existingEvent?.status === 'processing') {
+      this.logger.log(`Event ${eventId} is already being processed, skipping duplicate delivery`);
+      return;
     }
 
-    // Step 3: Dispatch by event type
     try {
+      if (existingEvent) {
+        await this.prisma.stripeEvent.update({
+          where: { stripeEventId: eventId },
+          data: {
+            status: 'processing',
+            processingAttempts: { increment: 1 },
+            lastAttemptAt: new Date(),
+          },
+        });
+      }
+
       await this.dispatch(type, data);
 
-      // Step 4a: Mark processed
       await this.prisma.stripeEvent.update({
         where: { stripeEventId: eventId },
         data: {
+          status: 'processed',
           processedAt: new Date(),
           processingError: null,
         },
@@ -111,11 +134,9 @@ export class WebhookService {
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
 
-      // Step 4b: Record error but return 200 to prevent Stripe retries
-      // for permanent failures. Transient errors should be re-thrown.
       await this.prisma.stripeEvent.update({
         where: { stripeEventId: eventId },
-        data: { processingError: message },
+        data: { status: 'failed', processingError: message },
       });
 
       this.logger.error(
@@ -125,6 +146,38 @@ export class WebhookService {
       if (this.isTransientError(error)) {
         throw error;
       }
+    }
+  }
+
+  private async claimEvent(
+    eventId: string,
+    type: string,
+    data: WebhookPayload
+  ) {
+    try {
+      await this.prisma.stripeEvent.create({
+        data: {
+          stripeEventId: eventId,
+          type,
+          payload: data as Prisma.InputJsonValue,
+          status: 'processing',
+          processingAttempts: 1,
+          lastAttemptAt: new Date(),
+        },
+      });
+      return null;
+    } catch (error) {
+      if (
+        ((error instanceof PrismaClientKnownRequestError && error.code === 'P2002') ||
+          (typeof error === 'object' &&
+            error !== null &&
+            (error as { code?: unknown }).code === 'P2002'))
+      ) {
+        return this.prisma.stripeEvent.findUnique({
+          where: { stripeEventId: eventId },
+        });
+      }
+      throw error;
     }
   }
 
@@ -168,14 +221,12 @@ export class WebhookService {
 
     // The subscription record should already exist from the subscribe() call.
     // This webhook is the source of truth for activating Stripe subscriptions.
-    if (tier) {
-      await this.billingService.handleSubscriptionUpdate(
-        subscriptionId,
-        tier,
-        'active',
-        { userId, customerId }
-      );
-    }
+    await this.billingService.handleSubscriptionUpdate(
+      subscriptionId,
+      tier || '',
+      'active',
+      { userId, customerId }
+    );
   }
 
   private async handleSubscriptionUpdated(data: WebhookPayload): Promise<void> {
