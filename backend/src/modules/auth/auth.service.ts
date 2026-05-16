@@ -149,7 +149,7 @@ export class AuthService {
       where: { email: loginDto.email },
       include: {
         subscriptions: {
-          where: { status: 'active' },
+          where: { status: { in: ['active', 'trialing', 'trial'] } },
           orderBy: { createdAt: 'desc' },
           take: 1,
         },
@@ -250,7 +250,7 @@ export class AuthService {
         user: {
           include: {
             subscriptions: {
-              where: { status: 'active' },
+              where: { status: { in: ['active', 'trialing', 'trial'] } },
               orderBy: { createdAt: 'desc' },
               take: 1,
             },
@@ -340,7 +340,7 @@ export class AuthService {
       where: { id: payload.sub },
       include: {
         subscriptions: {
-          where: { status: 'active' },
+          where: { status: { in: ['active', 'trialing', 'trial'] } },
           orderBy: { createdAt: 'desc' },
           take: 1,
         },
@@ -362,7 +362,7 @@ export class AuthService {
       where: { id: userId },
       include: {
         subscriptions: {
-          where: { status: 'active' },
+          where: { status: { in: ['active', 'trialing', 'trial'] } },
           orderBy: { createdAt: 'desc' },
           take: 1,
         },
@@ -471,7 +471,7 @@ export class AuthService {
         user: {
           include: {
             subscriptions: {
-              where: { status: 'active' },
+              where: { status: { in: ['active', 'trialing', 'trial'] } },
               orderBy: { createdAt: 'desc' },
               take: 1,
             },
@@ -502,7 +502,7 @@ export class AuthService {
       where: { email: profile.email },
       include: {
         subscriptions: {
-          where: { status: 'active' },
+          where: { status: { in: ['active', 'trialing', 'trial'] } },
           orderBy: { createdAt: 'desc' },
           take: 1,
         },
