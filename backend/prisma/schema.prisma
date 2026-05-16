@@ -249,6 +249,8 @@ model ResearchProject {
   activityLogs      ActivityLog[]
   monitoringConfigs MonitoringConfig[]
   monitoringAlerts  MonitoringAlert[]
+  monitoringTargets MonitoringTarget[]
+  notifications      Notification[]
   chatMessages      ChatMessage[]
   mrpChunks         MrpChunk[]
   workflow          ResearchWorkflow?
@@ -521,11 +523,40 @@ model MonitoringConfig {
   updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamp(6)
 
   // Relations
-  researchProject ResearchProject @relation(fields: [researchProjectId], references: [id], onDelete: Cascade)
+  researchProject ResearchProject    @relation(fields: [researchProjectId], references: [id], onDelete: Cascade)
+  targets         MonitoringTarget[]
 
   @@unique([researchProjectId])
   @@index([researchProjectId], name: "idx_monitoring_configs_project")
   @@map("monitoring_configs")
+}
+
+model MonitoringTarget {
+  id                 String    @id @default(uuid()) @db.Uuid
+  monitoringConfigId String    @map("monitoring_config_id") @db.Uuid
+  researchProjectId  String    @map("research_project_id") @db.Uuid
+  type               String    @db.VarChar(50) // competitor, news_keyword, regulatory_jurisdiction
+  value              String    @db.Text
+  normalizedValue    String    @map("normalized_value") @db.VarChar(500)
+  enabled            Boolean   @default(true)
+  lastScrapeAt       DateTime? @map("last_scrape_at") @db.Timestamp(6)
+  lastSuccessAt      DateTime? @map("last_success_at") @db.Timestamp(6)
+  lastFailureAt      DateTime? @map("last_failure_at") @db.Timestamp(6)
+  failureCount       Int       @default(0) @map("failure_count")
+  lastError          String?   @map("last_error") @db.Text
+  lastContentHash    String?   @map("last_content_hash") @db.VarChar(64)
+  metadata           Json      @default("{}") @db.JsonB
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
+  updatedAt          DateTime  @updatedAt @map("updated_at") @db.Timestamp(6)
+
+  // Relations
+  monitoringConfig MonitoringConfig @relation(fields: [monitoringConfigId], references: [id], onDelete: Cascade)
+  researchProject  ResearchProject  @relation(fields: [researchProjectId], references: [id], onDelete: Cascade)
+
+  @@unique([monitoringConfigId, type, normalizedValue], name: "ux_monitoring_target_config_type_value")
+  @@index([researchProjectId, type], name: "idx_monitoring_targets_project_type")
+  @@index([enabled], name: "idx_monitoring_targets_enabled")
+  @@map("monitoring_targets")
 }
 
 model MonitoringAlert {
@@ -536,6 +567,8 @@ model MonitoringAlert {
   description       String?  @db.Text
   sourceUrl         String?  @map("source_url") @db.Text
   severity          String   @default("medium") @db.VarChar(20) // low, medium, high, critical
+  fingerprint       String?  @db.VarChar(64)
+  metadata          Json     @default("{}") @db.JsonB
   isRead            Boolean  @default(false) @map("is_read")
   createdAt         DateTime @default(now()) @map("created_at") @db.Timestamp(6)
 
@@ -544,6 +577,7 @@ model MonitoringAlert {
 
   @@index([researchProjectId], name: "idx_alerts_project")
   @@index([researchProjectId, isRead], name: "idx_alerts_unread")
+  @@unique([researchProjectId, fingerprint], name: "ux_monitoring_alert_project_fingerprint")
   @@map("monitoring_alerts")
 }
 
@@ -552,20 +586,23 @@ model MonitoringAlert {
 // ============================================
 
 model Notification {
-  id        String   @id @default(uuid()) @db.Uuid
-  userId    String   @map("user_id") @db.Uuid
-  type      String   @db.VarChar(100) // invite, report_ready, monitoring_alert, billing, system
-  title     String   @db.VarChar(500)
-  body      String?  @db.Text
-  data      Json     @default("{}") @db.JsonB
-  isRead    Boolean  @default(false) @map("is_read")
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamp(6)
+  id                String   @id @default(uuid()) @db.Uuid
+  userId            String   @map("user_id") @db.Uuid
+  researchProjectId String?  @map("research_project_id") @db.Uuid
+  type              String   @db.VarChar(100) // invite, report_ready, monitoring_alert, billing, system
+  title             String   @db.VarChar(500)
+  body              String?  @db.Text
+  data              Json     @default("{}") @db.JsonB
+  isRead            Boolean  @default(false) @map("is_read")
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamp(6)
 
   // Relations
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user            User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  researchProject ResearchProject? @relation(fields: [researchProjectId], references: [id], onDelete: Cascade)
 
   @@index([userId], name: "idx_notifications_user")
   @@index([userId, isRead], name: "idx_notifications_unread")
+  @@index([researchProjectId], name: "idx_notifications_project")
   @@map("notifications")
 }
 
