@@ -73,9 +73,49 @@ export const EmbeddingsJobPayloadSchema = z.object({
   reportVersionId: z.string().uuid(),
 });
 
+export const MonitoringFrequencySchema = z.enum(['daily', 'weekly', 'monthly']);
+export const MonitoringSeveritySchema = z.enum(['low', 'medium', 'high', 'critical']);
+
+export const MonitoringScrapeJobPayloadSchema = z.object({
+  job_id: z.string().optional(),
+  correlation_id: z.string().uuid().optional(),
+  researchProjectId: z.string().uuid(),
+  monitoringConfigId: z.string().uuid(),
+  traceparent: traceparentField,
+});
+
+export const WeeklyDigestJobPayloadSchema = z.object({
+  job_id: z.string().optional(),
+  correlation_id: z.string().uuid().optional(),
+  userId: z.string().uuid().nullable().optional(),
+  traceparent: traceparentField,
+});
+
+export const EmailJobPayloadSchema = z.object({
+  job_id: z.string().optional(),
+  correlation_id: z.string().uuid().optional(),
+  type: z.enum([
+    'email_verification',
+    'password_reset',
+    'invite',
+    'payment_failed',
+    'monitoring_alert',
+    'weekly_digest',
+  ]),
+  userId: z.string().uuid().optional(),
+  email: z.string().email(),
+  token: z.string().optional(),
+  idempotencyKey: z.string().optional(),
+  data: z.record(z.unknown()).optional().default({}),
+  traceparent: traceparentField,
+});
+
 export type SubmissionJobPayload = z.infer<typeof SubmissionJobPayloadSchema>;
 export type TaskJobPayload = z.infer<typeof TaskJobPayloadSchema>;
 export type SynthesisJobPayload = z.infer<typeof SynthesisJobPayloadSchema>;
 export type RefinementJobPayload = z.infer<typeof RefinementJobPayloadSchema>;
 export type PdfJobPayload = z.infer<typeof PdfJobPayloadSchema>;
 export type EmbeddingsJobPayload = z.infer<typeof EmbeddingsJobPayloadSchema>;
+export type MonitoringScrapeJobPayload = z.infer<typeof MonitoringScrapeJobPayloadSchema>;
+export type WeeklyDigestJobPayload = z.infer<typeof WeeklyDigestJobPayloadSchema>;
+export type EmailJobPayload = z.infer<typeof EmailJobPayloadSchema>;

@@ -5,6 +5,9 @@ import {
   RefinementJobPayloadSchema,
   PdfJobPayloadSchema,
   EmbeddingsJobPayloadSchema,
+  EmailJobPayloadSchema,
+  MonitoringScrapeJobPayloadSchema,
+  WeeklyDigestJobPayloadSchema,
 } from './job-payload.schemas';
 
 const VALID_UUID = 'a1b2c3d4-e5f6-7890-abcd-ef1234567890';
@@ -556,5 +559,59 @@ describe('EmbeddingsJobPayloadSchema', () => {
     });
     expect(result.success).toBe(true);
     expect(result.data).not.toHaveProperty('model');
+  });
+});
+
+describe('Step 18 worker payload schemas', () => {
+  it('accepts a monitoring scrape job with config and project identifiers only', () => {
+    const result = MonitoringScrapeJobPayloadSchema.safeParse({
+      researchProjectId: VALID_UUID,
+      monitoringConfigId: VALID_UUID_2,
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.data).toEqual({
+      researchProjectId: VALID_UUID,
+      monitoringConfigId: VALID_UUID_2,
+    });
+  });
+
+  it('rejects stale monitoring jobs that embed full config instead of IDs', () => {
+    const result = MonitoringScrapeJobPayloadSchema.safeParse({
+      researchProjectId: VALID_UUID,
+      monitoringConfig: { frequency: 'daily' },
+    });
+
+    expect(result.success).toBe(false);
+  });
+
+  it('accepts the global weekly digest job', () => {
+    const result = WeeklyDigestJobPayloadSchema.safeParse({ userId: null });
+
+    expect(result.success).toBe(true);
+    expect(result.data).toEqual({ userId: null });
+  });
+
+  it('accepts monitoring alert email template jobs', () => {
+    const result = EmailJobPayloadSchema.safeParse({
+      type: 'monitoring_alert',
+      userId: VALID_UUID,
+      email: 'owner@example.com',
+      idempotencyKey: 'monitoring-alert-1',
+      data: { alertId: VALID_UUID_2 },
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.data!.data).toMatchObject({ alertId: VALID_UUID_2 });
+  });
+
+  it('rejects email jobs without a real recipient address', () => {
+    const result = EmailJobPayloadSchema.safeParse({
+      type: 'weekly_digest',
+      email: 'not-an-email',
+      data: {},
+    });
+
+    expect(result.success).toBe(false);
   });
 });
