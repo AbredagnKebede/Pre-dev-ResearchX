@@ -23,7 +23,7 @@ export class FakeBillingProvider implements BillingProvider {
   async createSubscription(
     userId: string,
     tier: string,
-    options?: { trialDays?: number }
+    options?: { trialDays?: number; customerId?: string }
   ): Promise<SubscriptionResult> {
     this.logger.log(`Creating subscription: user=${userId}, tier=${tier}`);
     this.simulateFailure('createSubscription');
@@ -39,7 +39,7 @@ export class FakeBillingProvider implements BillingProvider {
 
     return {
       providerId: `fake_sub_${uuidv4()}`,
-      customerId: `fake_cust_${uuidv4()}`,
+      customerId: options?.customerId || `fake_cust_${uuidv4()}`,
       tier,
       status: 'active',
       currentPeriodStart: now,
@@ -59,7 +59,7 @@ export class FakeBillingProvider implements BillingProvider {
     const now = new Date();
     return {
       providerId: subscriptionId,
-      customerId: `fake_cust_${uuidv4()}`,
+      customerId: `fake_cust_${subscriptionId}`,
       tier: newTier,
       status: 'active',
       currentPeriodStart: now,
