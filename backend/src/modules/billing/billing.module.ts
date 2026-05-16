@@ -12,6 +12,7 @@ import { StripeBillingProvider } from './providers/stripe-billing.provider';
 import { BillingService } from './services/billing.service';
 import { WebhookService } from './services/webhook.service';
 import { BillingSchedulerService } from './services/billing-scheduler.service';
+import { UsageCounterService } from './services/usage-counter.service';
 import { BillingController } from './billing.controller';
 import { TierEnforcementGuard } from './guards/tier-enforcement.guard';
 import { UsageLimitGuard } from './guards/usage-limit.guard';
@@ -20,34 +21,48 @@ import { NotificationQueue } from '../../common/queues/notification.queue';
 
 const logger = new Logger('BillingModule');
 
+export function createBillingProviderFromEnv() {
+  const provider = process.env.BILLING_PROVIDER || 'fake';
+
+  if (provider === 'stripe') {
+    logger.log('Using StripeBillingProvider');
+    return new StripeBillingProvider();
+  }
+
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error(
+      'BILLING_PROVIDER=stripe is required in production. Refusing to boot with fake billing.'
+    );
+  }
+
+  logger.log(
+    'Using FakeBillingProvider (set BILLING_PROVIDER=stripe for production)'
+  );
+  return new FakeBillingProvider();
+}
+
 @Module({
   imports: [AuthModule, QueuesModule],
   controllers: [BillingController],
   providers: [
     {
       provide: BILLING_PROVIDER,
-      useFactory: () => {
-        const provider = process.env.BILLING_PROVIDER || 'fake';
-
-        if (provider === 'stripe') {
-          logger.log('Using StripeBillingProvider');
-          return new StripeBillingProvider();
-        }
-
-        logger.log(
-          'Using FakeBillingProvider (set BILLING_PROVIDER=stripe for production)'
-        );
-        return new FakeBillingProvider();
-      },
+      useFactory: createBillingProviderFromEnv,
     },
     BillingService,
     WebhookService,
     BillingSchedulerService,
+    UsageCounterService,
     TierEnforcementGuard,
     UsageLimitGuard,
     NotificationQueue,
   ],
-  exports: [BillingService, TierEnforcementGuard, UsageLimitGuard],
+  exports: [
+    BillingService,
+    UsageCounterService,
+    TierEnforcementGuard,
+    UsageLimitGuard,
+  ],
 })
 export class BillingModule {
   configure(consumer: MiddlewareConsumer) {
