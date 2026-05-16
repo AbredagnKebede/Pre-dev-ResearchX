@@ -83,6 +83,14 @@ researchx/
 - [ ] In Progress
 - [x] Done
 
+**Second Remediation Notes (2026-05-16):**
+- Collaboration side-effect outbox dispatch now claims both BullMQ queue events and collaboration side-effect events.
+- Notification side effects are idempotent across DB success followed by Redis publish retry.
+- Invite create/accept flows now write practical domain mutations, activity, email/realtime outbox records, and member-joined side effects transactionally.
+- Invite login redirects, frontend role-based action visibility, and degraded-report downloads were hardened.
+- Backend verification is green: workspace typechecks, backend tests, backend coverage, full workspace tests, and changed-file lint diagnostics.
+- Latest collaboration coverage evidence: services above 80% statements/lines/functions, controllers near 90% statements/lines, WebSocket guard and Redis Pub/Sub above 80% statements/lines.
+
 ---
 
 ### Step 2. Create `ResearchX_PRD.md` and `ResearchX_PDR.md` from the idea
@@ -130,6 +138,14 @@ Input Idea.md:
 - [ ] To-Do
 - [ ] In Progress
 - [x] Done
+
+**Second Remediation Notes (2026-05-16):**
+- Collaboration side-effect outbox dispatch now claims both BullMQ queue events and collaboration side-effect events.
+- Notification side effects are idempotent across DB success followed by Redis publish retry.
+- Invite create/accept flows now write practical domain mutations, activity, email/realtime outbox records, and member-joined side effects transactionally.
+- Invite login redirects, frontend role-based action visibility, and degraded-report downloads were hardened.
+- Backend verification is green: workspace typechecks, backend tests, backend coverage, full workspace tests, and changed-file lint diagnostics.
+- Latest collaboration coverage evidence: services above 80% statements/lines/functions, controllers near 90% statements/lines, WebSocket guard and Redis Pub/Sub above 80% statements/lines.
 
 ---
 
@@ -1020,9 +1036,10 @@ GET    /api/v1/research/{id}/activity
 
 **WebSocket Endpoints to Implement:**
 ```
-WS /ws/research/{id}/progress        # Real-time progress updates
-WS /ws/research/{id}/collaboration   # Live collaboration events
-WS /ws/notifications                 # User notifications
+Socket.io path: /ws
+Namespace: /research/{id}/progress        # Real-time progress updates
+Namespace: /research/{id}/collaboration   # Live collaboration events
+Namespace: /notifications                 # User notifications
 ```
 
 **WebSocket Events:**
@@ -1041,11 +1058,12 @@ WS /ws/notifications                 # User notifications
 3. Implement comments system with threading (`parent_comment_id`), soft delete (`deleted_at`), resolve status.
 4. Implement activity logging service that logs all significant actions (invite, accept, role change, comment CRUD, member remove).
 5. **WebSocket Implementation (Socket.io + Redis Pub/Sub):**
-   - Client MUST pass JWT as query parameter: `/ws/research/{id}/progress?token=<jwt>`
-   - Server validates JWT and checks user has `viewer` or higher role on project
-   - Invalid/expired token: close connection with code `4001` (Unauthorized)
-   - Unauthorized project access: close connection with code `4003` (Forbidden)
-   - Room naming: `research:{project_id}:progress`, `research:{project_id}:collaboration`, `user:{user_id}:notifications`
+   - Client MUST connect with Socket.io `path: '/ws'` and namespace `/research/{id}/progress`, `/research/{id}/collaboration`, or `/notifications`.
+   - Client passes JWT in Socket.io `auth.token` or query `token`.
+   - Server validates JWT and checks project read capability for project namespaces.
+   - Invalid/expired token: structured `connect_error` `{ code: 4001, message: 'Unauthorized' }`.
+   - Unauthorized project access: structured `connect_error` `{ code: 4003, message: 'Forbidden' }`.
+   - Room naming: `research:{project_id}` for project namespaces and `user:{user_id}:notifications` for notifications
    - Use Redis Pub/Sub for cross-server WebSocket distribution:
      * Publish events to Redis channels: `collaboration:{research_project_id}`, `progress:{research_project_id}`, `notifications:{user_id}`
      * WebSocket gateway subscribes to Redis channels and broadcasts to Socket.io rooms
