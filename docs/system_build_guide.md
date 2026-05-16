@@ -43,6 +43,7 @@ This section is the **canonical source of truth** for implementation. If anythin
 
 - **API base prefix**: `/api/v1`
 - **WebSocket base**: `/ws`
+- **Socket.io contract**: clients use `path: '/ws'` and connect to namespaces such as `/research/{id}/collaboration`, `/research/{id}/progress`, and `/notifications`.
 - **IDs**: UUIDs for DB entities; external-facing IDs can be UUIDs (no dual-id scheme in MVP)
 
 **RBAC roles (project-level):** `owner`, `editor`, `viewer`, `commenter`
@@ -463,6 +464,8 @@ ResearchX employs a **hierarchical multi-agent AI orchestration system**:
 | **Editor** | Read, write, invite (viewer/commenter only), request refinements |
 | **Viewer** | Read-only: view report, download PDF |
 | **Commenter** | Read + add comments, no edits |
+
+**Collaboration billing policy:** the project owner's tier unlocks collaboration for invited users. Invitees do not need their own Premium tier to accept or use a shared project.
 
 **Permission Checks:**
 - Middleware validates permissions on every request
@@ -1554,16 +1557,17 @@ GET    /api/v1/metrics
 ### 7.2 WebSocket Endpoints
 
 ```
-WS /ws/research/{id}/progress        # Real-time progress updates
-WS /ws/research/{id}/collaboration   # Live collaboration events
-WS /ws/notifications                 # User notifications
+Socket.io path: /ws
+Namespace /research/{id}/progress        # Real-time progress updates
+Namespace /research/{id}/collaboration   # Live collaboration events
+Namespace /notifications                 # User notifications
 ```
 
 **WebSocket Authentication (MVP):**
-- Client MUST pass JWT as query parameter: `/ws/research/{id}/progress?token=<jwt>`
-- Server validates JWT and checks user has `viewer` or higher role on project
-- Invalid/expired token: close connection with code `4001` (Unauthorized)
-- Unauthorized project access: close connection with code `4003` (Forbidden)
+- Client MUST pass JWT as Socket.io `auth.token` or query `token`
+- Server validates JWT and checks project read capability on project namespaces
+- Invalid/expired token: structured `connect_error` `{ "code": 4001, "message": "Unauthorized" }`
+- Unauthorized project access: structured `connect_error` `{ "code": 4003, "message": "Forbidden" }`
 - On token expiry during session: client must reconnect with fresh token
 - Room naming: `research:{project_id}` for scoped broadcasts
 
