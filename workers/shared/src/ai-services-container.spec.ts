@@ -24,6 +24,7 @@ const llmAdapterInstances: Array<{
   setBudgetService: jest.Mock<void, [unknown]>;
   setResponseCacheService: jest.Mock<void, [unknown]>;
   setMetrics: jest.Mock<void, [unknown]>;
+  setSkipLegacyRateLimit: jest.Mock<void, [boolean]>;
 }> = [];
 let agentInitializeCalls = 0;
 let agentInitFailNext = false;
@@ -39,6 +40,7 @@ jest.mock('@backend/common/prisma/prisma.service', () => ({
 jest.mock('@backend/common/redis/redis.service', () => ({
   RedisService: jest.fn().mockImplementation(() => ({
     onModuleInit: jest.fn().mockResolvedValue(undefined),
+    getClient: jest.fn(() => ({})),
   })),
 }));
 
@@ -59,7 +61,9 @@ jest.mock('@backend/modules/ai/llm/providers/openrouter.provider', () => ({
 }));
 
 jest.mock('@backend/modules/ai/llm/services/rate-limiter.service', () => ({
-  RateLimiterService: jest.fn().mockImplementation(() => ({})),
+  RateLimiterService: jest.fn().mockImplementation(() => ({
+    setMetrics: jest.fn(),
+  })),
 }));
 
 jest.mock('@backend/modules/ai/llm/services/model-selector.service', () => ({
@@ -73,6 +77,7 @@ jest.mock('@backend/modules/ai/llm/services/llm-adapter.service', () => ({
       setBudgetService: jest.fn(),
       setResponseCacheService: jest.fn(),
       setMetrics: jest.fn(),
+      setSkipLegacyRateLimit: jest.fn(),
     };
     llmAdapterInstances.push(inst);
     return inst;
