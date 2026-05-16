@@ -24,6 +24,8 @@ import {
 } from '@nestjs/swagger';
 import { Request } from 'express';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { RolesGuard } from '../auth/guards/roles.guard';
+import { Roles } from '../auth/decorators/roles.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { User } from '@prisma/client';
 import { BillingService } from './services/billing.service';
@@ -130,6 +132,20 @@ export class BillingController {
 
     await this.webhookService.handleWebhook(rawBody, signature || '');
     return { received: true };
+  }
+
+  @Post('webhooks/stripe/replay')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('enterprise')
+  @HttpCode(HttpStatus.OK)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Replay a failed Stripe webhook event' })
+  async replayStripeWebhook(
+    @CurrentUser() user: User,
+    @Body('stripe_event_id') stripeEventId: string
+  ) {
+    await this.webhookService.replayEvent(stripeEventId, user.id);
+    return { replayed: true };
   }
 
   @Post('webhooks/simulate')
