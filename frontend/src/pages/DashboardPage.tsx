@@ -53,6 +53,12 @@ export function DashboardPage() {
               <h1 className="text-xl font-bold text-gray-900">ResearchX</h1>
             </div>
             <div className="flex items-center space-x-4">
+              <Link
+                to="/billing"
+                className="text-sm font-medium text-indigo-600 hover:text-indigo-500"
+              >
+                {user?.tier ? `${user.tier} plan` : 'Billing'}
+              </Link>
               <span className="text-sm text-gray-700">{user?.email}</span>
               <button
                 onClick={logout}
