@@ -75,7 +75,7 @@ export type RetentionResult =
 
 const RETENTION_DAYS: Record<SupportedTier, number> = {
   free: 7,
-  basic: 182,
+  basic: 180,
   premium: 730,
 };
 

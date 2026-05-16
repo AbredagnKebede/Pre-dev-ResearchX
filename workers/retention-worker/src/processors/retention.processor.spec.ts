@@ -365,7 +365,7 @@ describe('processUserDeletion - hard delete eligibility', () => {
 });
 
 describe('processBatchCleanup - tier filtering & cutoff', () => {
-  const RETENTION_DAYS: Record<string, number> = { free: 7, basic: 182, premium: 730 };
+  const RETENTION_DAYS: Record<string, number> = { free: 7, basic: 180, premium: 730 };
 
   it.each(['free', 'basic', 'premium'] as const)(
     'uses correct retention cutoff for tier %s',
