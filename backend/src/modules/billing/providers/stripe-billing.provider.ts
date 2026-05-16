@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import Stripe from 'stripe';
 import {
   BillingProvider,
@@ -18,8 +18,17 @@ const TIER_PRICE_MAP: Record<string, string> = {
 
 type StripeClient = InstanceType<typeof Stripe>;
 type StripeSubscriptionWithPeriods = {
+  id: string;
+  customer: string | unknown;
+  metadata: Record<string, string>;
+  status: string;
+  cancel_at_period_end: boolean;
   items: {
     data: Array<{
+      id?: string;
+      price: {
+        id: string;
+      };
       current_period_start?: number;
       current_period_end?: number;
     }>;
@@ -29,7 +38,6 @@ type StripeSubscriptionWithPeriods = {
 
 @Injectable()
 export class StripeBillingProvider implements BillingProvider {
-  private readonly logger = new Logger(StripeBillingProvider.name);
   private readonly stripe: StripeClient;
   private readonly webhookSecret: string;
 
@@ -43,10 +51,15 @@ export class StripeBillingProvider implements BillingProvider {
 
     this.webhookSecret = process.env.STRIPE_WEBHOOK_SECRET || '';
     if (!this.webhookSecret) {
-      this.logger.warn(
-        'STRIPE_WEBHOOK_SECRET is not set. Webhook signature verification will fail.'
+      throw new Error(
+        'STRIPE_WEBHOOK_SECRET is required when BILLING_PROVIDER=stripe. Set it in your .env file.'
       );
     }
+
+    for (const tier of Object.keys(TIER_PRICE_MAP)) {
+      this.getPriceId(tier);
+    }
+    this.getFrontendUrl();
 
     this.stripe = new Stripe(secretKey);
   }
@@ -54,18 +67,17 @@ export class StripeBillingProvider implements BillingProvider {
   async createSubscription(
     userId: string,
     tier: string,
-    options?: { trialDays?: number }
+    options?: { trialDays?: number; customerId?: string }
   ): Promise<SubscriptionResult> {
     const priceId = this.getPriceId(tier);
-    const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
+    const frontendUrl = this.getFrontendUrl();
 
-    const customer = await this.stripe.customers.create({
-      metadata: { userId },
-    });
+    const customerId =
+      options?.customerId || (await this.createCustomerForUser(userId));
 
     const checkoutSession = await this.stripe.checkout.sessions.create({
       mode: 'subscription',
-      customer: customer.id,
+      customer: customerId,
       line_items: [{ price: priceId, quantity: 1 }],
       success_url: `${frontendUrl}/billing/success?session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: `${frontendUrl}/billing/cancel`,
@@ -79,7 +91,7 @@ export class StripeBillingProvider implements BillingProvider {
 
     return {
       providerId: checkoutSession.id,
-      customerId: customer.id,
+      customerId,
       tier,
       status: 'checkout_pending',
       currentPeriodStart: null,
@@ -108,7 +120,7 @@ export class StripeBillingProvider implements BillingProvider {
 
     const updated = await this.stripe.subscriptions.update(subscriptionId, {
       items: [{ id: itemId, price: priceId }],
-      metadata: { tier: newTier },
+      metadata: { ...subscription.metadata, tier: newTier },
       proration_behavior: 'create_prorations',
     });
 
@@ -159,7 +171,7 @@ export class StripeBillingProvider implements BillingProvider {
     return {
       providerId: subscription.id,
       customerId: subscription.customer as string,
-      tier: (subscription.metadata.tier as string) || 'basic',
+      tier: this.resolveTier(subscription),
       status: subscription.status,
       currentPeriodStart: periodStart,
       currentPeriodEnd: periodEnd,
@@ -230,5 +242,39 @@ export class StripeBillingProvider implements BillingProvider {
     }
 
     return priceId;
+  }
+
+  private async createCustomerForUser(userId: string): Promise<string> {
+    const customer = await this.stripe.customers.create({
+      metadata: { userId },
+    });
+    return customer.id;
+  }
+
+  private resolveTier(subscription: StripeSubscriptionWithPeriods): string {
+    const metadataTier = subscription.metadata.tier;
+    if (metadataTier) return metadataTier;
+
+    const priceId = subscription.items.data[0]?.price.id;
+    const tier = Object.entries(TIER_PRICE_MAP).find(
+      ([, envKey]) => process.env[envKey] === priceId
+    )?.[0];
+
+    if (!tier) {
+      throw new Error(
+        `Unable to resolve tier for Stripe subscription ${subscription.id}`
+      );
+    }
+    return tier;
+  }
+
+  private getFrontendUrl(): string {
+    const frontendUrl = process.env.FRONTEND_URL;
+    if (!frontendUrl) {
+      throw new Error(
+        'FRONTEND_URL is required when BILLING_PROVIDER=stripe so checkout redirects are production-safe.'
+      );
+    }
+    return frontendUrl.replace(/\/$/, '');
   }
 }
