@@ -62,6 +62,63 @@ export interface ApiError {
   message: string;
   statusCode?: number;
   error?: string;
+  current_tier?: string;
+  required_tier?: string;
+  resource?: string;
+  usage?: {
+    current?: number;
+    limit: number;
+  };
+  upgrade_url?: string;
+}
+
+export interface TierLimits {
+  researches_per_month: number;
+  chat_messages_per_project: number;
+  retention_days: number;
+  collaboration: boolean;
+  monitoring: boolean;
+}
+
+export interface BillingSubscription {
+  subscription_id?: string;
+  tier: string;
+  status: string;
+  current_period_start: string | null;
+  current_period_end: string | null;
+  cancel_at_period_end: boolean;
+  limits: TierLimits;
+}
+
+export interface BillingInvoice {
+  id: string;
+  amount: number;
+  currency: string;
+  status: string;
+  createdAt: string;
+  pdfUrl?: string;
+}
+
+export interface BillingSubscribeResponse {
+  requires_confirmation?: boolean;
+  subscription_id?: string;
+  checkout_session_id?: string;
+  checkout_url?: string;
+  tier_pending?: string;
+  tier?: string;
+  status?: string;
+  message?: string;
+}
+
+export interface BillingMutationResponse {
+  requires_confirmation?: boolean;
+  current_tier?: string;
+  requested_tier?: string;
+  status?: string;
+  message?: string;
+  success?: boolean;
+  cancel_at_period_end?: boolean;
+  effective_date?: string;
 }
 
 export type ProjectRole = 'owner' | 'editor' | 'viewer' | 'commenter';
