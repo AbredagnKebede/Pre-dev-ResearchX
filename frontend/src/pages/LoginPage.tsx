@@ -1,4 +1,5 @@
 import { useState, FormEvent } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { ErrorMessage } from '../components/ErrorMessage';
 import { LoginDto, RegisterDto } from '../utils/types';
@@ -11,8 +12,10 @@ export function LoginPage() {
   const [lastName, setLastName] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [searchParams] = useSearchParams();
 
   const { login, register } = useAuth();
+  const redirectTo = searchParams.get('redirect') || '/dashboard';
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -22,7 +25,7 @@ export function LoginPage() {
     try {
       if (isLogin) {
         const credentials: LoginDto = { email, password };
-        await login(credentials);
+        await login(credentials, redirectTo);
       } else {
         const data: RegisterDto = {
           email,
@@ -30,7 +33,7 @@ export function LoginPage() {
           firstName: firstName || undefined,
           lastName: lastName || undefined,
         };
-        await register(data);
+        await register(data, redirectTo);
       }
     } catch (err: any) {
       const errorMessage =

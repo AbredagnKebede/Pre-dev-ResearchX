@@ -1,8 +1,9 @@
 import React from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useSearchParams } from 'react-router-dom';
 import { LoginPage } from './pages/LoginPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { ProjectDetailPage } from './pages/ProjectDetailPage';
+import { AcceptInvitePage } from './pages/AcceptInvitePage';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { useAuth } from './hooks/useAuth';
 
@@ -34,6 +35,14 @@ function App() {
             </ProtectedRoute>
           }
         />
+        <Route
+          path="/invites/accept"
+          element={
+            <ProtectedRoute>
+              <AcceptInvitePage />
+            </ProtectedRoute>
+          }
+        />
         <Route path="/" element={<Navigate to="/dashboard" replace />} />
         <Route path="*" element={<Navigate to="/dashboard" replace />} />
       </Routes>
@@ -44,6 +53,7 @@ function App() {
 // Redirect to dashboard if already authenticated
 function LoginRoute({ children }: { children: React.ReactNode }) {
   const { isAuthenticated, isLoading } = useAuth();
+  const [searchParams] = useSearchParams();
 
   if (isLoading) {
     return (
@@ -54,7 +64,7 @@ function LoginRoute({ children }: { children: React.ReactNode }) {
   }
 
   if (isAuthenticated) {
-    return <Navigate to="/dashboard" replace />;
+    return <Navigate to={searchParams.get('redirect') || '/dashboard'} replace />;
   }
 
   return <>{children}</>;

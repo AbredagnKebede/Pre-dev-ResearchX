@@ -8,8 +8,8 @@ interface UseAuthReturn {
   user: User | null;
   isLoading: boolean;
   isAuthenticated: boolean;
-  login: (credentials: LoginDto) => Promise<void>;
-  register: (data: RegisterDto) => Promise<void>;
+  login: (credentials: LoginDto, redirectTo?: string) => Promise<void>;
+  register: (data: RegisterDto, redirectTo?: string) => Promise<void>;
   logout: () => void;
 }
 
@@ -40,18 +40,18 @@ export function useAuth(): UseAuthReturn {
     checkAuth();
   }, []);
 
-  const login = async (credentials: LoginDto) => {
+  const login = async (credentials: LoginDto, redirectTo: string = '/dashboard') => {
     const response = await api.post<AuthResponse>('/auth/login', credentials);
     authStorage.setToken(response.data.access_token);
     setUser(response.data.user);
-    navigate('/dashboard');
+    navigate(redirectTo);
   };
 
-  const register = async (data: RegisterDto) => {
+  const register = async (data: RegisterDto, redirectTo: string = '/dashboard') => {
     const response = await api.post<AuthResponse>('/auth/register', data);
     authStorage.setToken(response.data.access_token);
     setUser(response.data.user);
-    navigate('/dashboard');
+    navigate(redirectTo);
   };
 
   const logout = () => {
