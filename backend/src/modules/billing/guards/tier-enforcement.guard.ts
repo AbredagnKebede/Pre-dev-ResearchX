@@ -69,7 +69,7 @@ export class TierEnforcementGuard implements CanActivate {
           error: 'Tier Limit Exceeded',
           current_tier: userTier,
           required_tier: lowestRequired,
-          upgrade_url: '/billing/subscribe',
+          upgrade_url: '/billing',
         });
       }
     }
@@ -88,7 +88,7 @@ export class TierEnforcementGuard implements CanActivate {
             error: 'Feature Not Available',
             current_tier: userTier,
             required_tier: minTierForFeature,
-            upgrade_url: '/billing/subscribe',
+            upgrade_url: '/billing',
           });
         }
       }
