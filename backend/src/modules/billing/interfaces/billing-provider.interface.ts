@@ -45,7 +45,7 @@ export interface BillingProvider {
   createSubscription(
     userId: string,
     tier: string,
-    options?: { trialDays?: number }
+    options?: { trialDays?: number; customerId?: string }
   ): Promise<SubscriptionResult>;
 
   updateSubscription(
