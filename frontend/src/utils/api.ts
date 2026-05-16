@@ -35,6 +35,16 @@ api.interceptors.response.use(
         window.location.href = '/login';
       }
     }
+    if (
+      error.response?.status === 403 &&
+      (error.response.data?.upgrade_url || error.response.data?.current_tier)
+    ) {
+      window.dispatchEvent(
+        new CustomEvent('billing-upgrade-required', {
+          detail: error.response.data,
+        }),
+      );
+    }
     return Promise.reject(error);
   }
 );
