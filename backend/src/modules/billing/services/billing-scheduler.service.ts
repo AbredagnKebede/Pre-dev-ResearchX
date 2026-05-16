@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../../../common/prisma/prisma.service';
 import { RedisService } from '../../../common/redis/redis.service';
+import { AuthService } from '../../auth/auth.service';
 
 /**
  * Handles periodic billing-specific tasks (NOT retention — that's in SchedulersModule).
@@ -31,7 +32,8 @@ export class BillingSchedulerService implements OnModuleInit, OnModuleDestroy {
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly redisService: RedisService
+    private readonly redisService: RedisService,
+    private readonly authService: AuthService
   ) {}
 
   async onModuleInit() {
@@ -59,13 +61,13 @@ export class BillingSchedulerService implements OnModuleInit, OnModuleDestroy {
           status: { in: ['active', 'past_due'] },
           currentPeriodEnd: { lte: now },
         },
-        select: { id: true, userId: true },
+        select: { id: true, userId: true, tier: true, status: true },
       });
 
       if (expired.length === 0) return;
 
       for (const sub of expired) {
-        await this.prisma.subscription.update({
+        const updated = await this.prisma.subscription.update({
           where: { id: sub.id },
           data: {
             tier: 'free',
@@ -74,8 +76,20 @@ export class BillingSchedulerService implements OnModuleInit, OnModuleDestroy {
           },
         });
 
-        // Invalidate tier cache so guards pick up the downgrade
+        await this.authService.revokeAllRefreshTokens(sub.userId);
         await this.redisService.delete(`user:${sub.userId}:tier`);
+        await this.prisma.billingAuditEvent.create({
+          data: {
+            userId: sub.userId,
+            subscriptionId: updated.id,
+            source: 'scheduler',
+            action: 'period_end_downgrade',
+            oldTier: sub.tier,
+            newTier: 'free',
+            oldStatus: sub.status,
+            newStatus: 'cancelled',
+          },
+        });
       }
 
       this.logger.log(
