@@ -2,24 +2,18 @@ import {
   Injectable,
   NotFoundException,
   BadRequestException,
-  ForbiddenException,
 } from '@nestjs/common';
 import { PrismaService } from '../../../common/prisma/prisma.service';
 import { LLMAdapterService } from '../../ai/llm/services/llm-adapter.service';
 import { PineconeService } from '../../../common/pinecone/pinecone.service';
 import { RbacService } from '../../collaboration/services/rbac.service';
+import { BillingService } from '../../billing/services/billing.service';
+import { UsageCounterService } from '../../billing/services/usage-counter.service';
 import {
   SendChatMessageDto,
   ChatResponseDto,
   PaginatedChatHistoryDto,
 } from '../dto/chat-message.dto';
-
-const TIER_CHAT_LIMITS: Record<string, number> = {
-  free: 50,
-  basic: 500,
-  premium: 5000,
-  enterprise: Infinity,
-};
 
 @Injectable()
 export class ChatService {
@@ -28,6 +22,8 @@ export class ChatService {
     private readonly llmAdapter: LLMAdapterService,
     private readonly pineconeService: PineconeService,
     private readonly rbacService: RbacService,
+    private readonly billingService: BillingService,
+    private readonly usageCounterService: UsageCounterService,
   ) {}
 
   async sendMessage(
@@ -39,38 +35,14 @@ export class ChatService {
 
     const project = await this.prisma.researchProject.findUnique({
       where: { id: researchProjectId },
-      include: {
-        owner: {
-          include: {
-            subscriptions: {
-              where: { status: 'active' },
-              orderBy: { createdAt: 'desc' },
-              take: 1,
-            },
-          },
-        },
-      },
+      select: { id: true, ownerId: true },
     });
 
     if (!project) {
       throw new NotFoundException('Research project not found');
     }
 
-    const tier = project.owner.subscriptions[0]?.tier || 'free';
-    const chatLimit = TIER_CHAT_LIMITS[tier] || 50;
-
-    const messageCount = await this.prisma.chatMessage.count({
-      where: {
-        researchProjectId,
-        userId,
-      },
-    });
-
-    if (messageCount >= chatLimit) {
-      throw new ForbiddenException(
-        `Chat message limit reached for ${tier} tier (${chatLimit} messages per project)`,
-      );
-    }
+    const { tier } = await this.billingService.getUserTier(project.ownerId);
 
     const chunks = await this.prisma.mrpChunk.findFirst({
       where: { researchProjectId },
@@ -138,22 +110,30 @@ export class ChatService {
 
     const assistantContent = chatResponse.content;
 
-    await this.prisma.chatMessage.createMany({
-      data: [
-        {
-          researchProjectId,
-          userId,
-          role: 'user',
-          content: dto.message,
-        },
-        {
-          researchProjectId,
-          userId,
-          role: 'assistant',
-          content: assistantContent,
-          tokensUsed: chatResponse.usage.total_tokens,
-        },
-      ],
+    await this.prisma.$transaction(async (tx) => {
+      await this.usageCounterService.claimChatMessage(
+        userId,
+        researchProjectId,
+        tx,
+      );
+
+      await tx.chatMessage.createMany({
+        data: [
+          {
+            researchProjectId,
+            userId,
+            role: 'user',
+            content: dto.message,
+          },
+          {
+            researchProjectId,
+            userId,
+            role: 'assistant',
+            content: assistantContent,
+            tokensUsed: chatResponse.usage.total_tokens,
+          },
+        ],
+      });
     });
 
     const citations = this.extractCitations(assistantContent, relevantChunks);
