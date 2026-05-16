@@ -54,6 +54,7 @@ export class UsageLimitGuard implements CanActivate {
       const projectId =
         request.params?.researchProjectId ||
         request.params?.projectId ||
+        request.params?.id ||
         request.body?.research_project_id;
 
       if (projectId) {
@@ -95,7 +96,7 @@ export class UsageLimitGuard implements CanActivate {
         current_tier: tier,
         usage: { current: count, limit },
         resource: 'researches_per_month',
-        upgrade_url: '/billing/subscribe',
+        upgrade_url: '/billing',
       });
     }
   }
@@ -112,6 +113,7 @@ export class UsageLimitGuard implements CanActivate {
       where: {
         userId,
         researchProjectId: projectId,
+        role: 'user',
       },
     });
 
@@ -123,7 +125,7 @@ export class UsageLimitGuard implements CanActivate {
         current_tier: tier,
         usage: { current: count, limit },
         resource: 'chat_messages_per_project',
-        upgrade_url: '/billing/subscribe',
+        upgrade_url: '/billing',
       });
     }
   }
