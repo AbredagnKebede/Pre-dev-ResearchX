@@ -731,7 +731,7 @@ DELETE /api/v1/users/me
 6. Implement password change (PUT /auth/password) with current password verification
 7. Implement account deletion (DELETE /users/me):
    - Soft-delete: set `users.status = 'deleted'`, anonymize PII
-   - Trigger `retention:cleanup` job with `mode: "user"`, `hard_delete: false`
+   - Trigger `retention-cleanup` job with `mode: "user"`, `hard_delete: false`
    - 30-day grace period for recovery
    - After 30 days: hard-delete all user data, research projects, S3 artifacts
 
@@ -1146,7 +1146,7 @@ POST   /api/v1/billing/webhooks/stripe
    - Update JWT claims with new tier on next login
 8. **Retention Policy:**
    - Track retention period per tier
-   - Schedule `retention:cleanup` job daily (see Step 19.5)
+   - Schedule `retention-cleanup` job daily (see Step 19.5)
 
 **Verification Checklist:**
 - [x] Stripe checkout creates subscription
@@ -1272,7 +1272,7 @@ PUT    /api/v1/research/{id}/monitoring/alerts/{alertId}/read
 - Clean up expired research projects and S3 artifacts
 
 **Inputs:**
-- `system_build_guide.md` Section 8.3.2 (Data Retention Policy), Section 7.3.4 (Job Payloads - retention:cleanup)
+- `system_build_guide.md` Section 8.3.2 (Data Retention Policy), Section 7.3.4 (Job Payloads - retention-cleanup)
 
 **Outputs:**
 - Retention cleanup worker
@@ -1282,7 +1282,7 @@ PUT    /api/v1/research/{id}/monitoring/alerts/{alertId}/read
 **Build Guide Reference:** Section 8.3.2 (Data Retention Policy), Section 7.3.4 (Job Payloads)
 
 **Job Queue to Implement:**
-- `retention:cleanup` - Data retention enforcement
+- `retention-cleanup` - Data retention enforcement
 
 **How to Build:**
 1. Use BullMQ Worker Template for retention cleanup worker
@@ -1292,7 +1292,8 @@ PUT    /api/v1/research/{id}/monitoring/alerts/{alertId}/read
 3. **Mode 2: Batch cleanup** (daily cron, one job per tier):
    - Query expired `research_projects` by tier and `created_at`
    - Process in batches (default batch_size: 100)
-   - Delete expired projects and associated data:
+   - Persist a `RetentionCleanupRun` ledger row per cleanup subject using `job_id` plus subject as the idempotency key.
+   - Delete expired projects and associated data only after required S3 and Pinecone cleanup succeeds or is explicitly not applicable:
      - `research_projects` rows
      - `research_tasks` rows
      - `report_versions` rows
@@ -2159,7 +2160,7 @@ Track implementation status of all BullMQ queues.
 - [ ] `monitoring:scrape` - Web scraping tasks
 - [ ] `digests:weekly` - Weekly alert digests
 - [ ] `notifications:email` - Email delivery
-- [ ] `retention:cleanup` - Data retention enforcement
+- [x] `retention-cleanup` - Data retention enforcement
 
 ---
 
