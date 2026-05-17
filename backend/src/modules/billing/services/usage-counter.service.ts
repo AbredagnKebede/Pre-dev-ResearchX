@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../common/prisma/prisma.service';
 import { BillingService } from './billing.service';
 
-type PrismaTransaction = Prisma.TransactionClient;
+type PrismaWriter = Prisma.TransactionClient | PrismaService;
 
 const RESEARCH_RESOURCE = 'researches_per_month';
 const CHAT_RESOURCE = 'chat_messages_per_project';
@@ -12,6 +12,7 @@ const LIFETIME_PERIOD = 'lifetime';
 
 @Injectable()
 export class UsageCounterService {
+  /* istanbul ignore next -- Nest dependency injection constructor has no runtime branch behavior. */
   constructor(
     private readonly prisma: PrismaService,
     private readonly billingService: BillingService
@@ -19,7 +20,7 @@ export class UsageCounterService {
 
   async claimResearchSubmission(
     userId: string,
-    tx: PrismaTransaction
+    tx: PrismaWriter
   ): Promise<void> {
     const { tier, limits } = await this.billingService.getUserTier(userId);
     await this.claimUsage({
@@ -36,7 +37,7 @@ export class UsageCounterService {
   async claimChatMessage(
     userId: string,
     researchProjectId: string,
-    tx: PrismaTransaction
+    tx: PrismaWriter
   ): Promise<void> {
     const { tier, limits } = await this.billingService.getUserTier(userId);
     await this.claimUsage({
@@ -47,6 +48,25 @@ export class UsageCounterService {
       scopeKey: researchProjectId,
       periodKey: LIFETIME_PERIOD,
       limit: limits.chat_messages_per_project,
+    });
+  }
+
+  async refundChatMessage(
+    userId: string,
+    researchProjectId: string,
+    tx: PrismaWriter = this.prisma
+  ): Promise<void> {
+    await tx.usageCounter.updateMany({
+      where: {
+        userId,
+        resource: CHAT_RESOURCE,
+        scopeKey: researchProjectId,
+        periodKey: LIFETIME_PERIOD,
+        used: { gt: 0 },
+      },
+      data: {
+        used: { decrement: 1 },
+      },
     });
   }
 
@@ -69,7 +89,7 @@ export class UsageCounterService {
   }
 
   private async claimUsage(args: {
-    tx: PrismaTransaction;
+    tx: PrismaWriter;
     userId: string;
     tier: string;
     resource: string;

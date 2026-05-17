@@ -6,7 +6,7 @@ import { BillingService } from './billing.service';
 describe('UsageCounterService', () => {
   let service: UsageCounterService;
   let billingService: { getUserTier: jest.Mock };
-  let prisma: { usageCounter: { findUnique: jest.Mock } };
+  let prisma: { usageCounter: { findUnique: jest.Mock; updateMany: jest.Mock } };
   let tx: { $queryRaw: jest.Mock };
 
   beforeEach(() => {
@@ -25,6 +25,7 @@ describe('UsageCounterService', () => {
     prisma = {
       usageCounter: {
         findUnique: jest.fn(),
+        updateMany: jest.fn(),
       },
     };
     tx = {
@@ -97,5 +98,25 @@ describe('UsageCounterService', () => {
     );
 
     expect(prisma.usageCounter.findUnique).toHaveBeenCalledTimes(2);
+  });
+
+  it('refunds a reserved chat message without decrementing below zero', async () => {
+    await service.refundChatMessage(
+      '00000000-0000-0000-0000-000000000001',
+      '00000000-0000-0000-0000-000000000002',
+    );
+
+    expect(prisma.usageCounter.updateMany).toHaveBeenCalledWith({
+      where: {
+        userId: '00000000-0000-0000-0000-000000000001',
+        resource: 'chat_messages_per_project',
+        scopeKey: '00000000-0000-0000-0000-000000000002',
+        periodKey: 'lifetime',
+        used: { gt: 0 },
+      },
+      data: {
+        used: { decrement: 1 },
+      },
+    });
   });
 });
