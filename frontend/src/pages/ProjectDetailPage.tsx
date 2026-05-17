@@ -6,6 +6,8 @@ import { ResearchProject, DownloadResponse } from '../utils/types';
 import { LoadingSpinner } from '../components/LoadingSpinner';
 import { ErrorMessage } from '../components/ErrorMessage';
 import { CollaborationPanel } from '../components/CollaborationPanel';
+import { ResearchChatPanel } from '../components/ResearchChatPanel';
+import { MonitoringPanel } from '../components/MonitoringPanel';
 
 export function ProjectDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -240,6 +242,12 @@ export function ProjectDetailPage() {
             </div>
           </div>
           <CollaborationPanel projectId={project.id} ownerId={project.ownerId} />
+          {hasReadyReport && (
+            <>
+              <ResearchChatPanel projectId={project.id} />
+              <MonitoringPanel projectId={project.id} />
+            </>
+          )}
         </div>
       </main>
     </div>
