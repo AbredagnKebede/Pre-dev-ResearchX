@@ -21,6 +21,7 @@ describe('UsageLimitGuard', () => {
     researchProject: { count: jest.Mock };
     chatMessage: { count: jest.Mock };
   };
+  let usageCounterService: { getChatUsage: jest.Mock };
   let guard: UsageLimitGuard;
 
   beforeEach(() => {
@@ -38,10 +39,14 @@ describe('UsageLimitGuard', () => {
       researchProject: { count: jest.fn().mockResolvedValue(0) },
       chatMessage: { count: jest.fn().mockResolvedValue(0) },
     };
+    usageCounterService = {
+      getChatUsage: jest.fn().mockResolvedValue(null),
+    };
     guard = new UsageLimitGuard(
       reflector as unknown as Reflector,
       billingService as any,
       prisma as any,
+      usageCounterService as any,
     );
   });
 
@@ -67,6 +72,7 @@ describe('UsageLimitGuard', () => {
         role: 'user',
       },
     });
+    expect(usageCounterService.getChatUsage).toHaveBeenCalledWith('user-1', 'project-1');
   });
 
   it('throws when research usage is at the free tier limit', async () => {
@@ -78,6 +84,32 @@ describe('UsageLimitGuard', () => {
     await expect(
       guard.canActivate(context({ user: { id: 'user-1' }, params: {}, body: {} })),
     ).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('skips chat counter checks for unlimited tiers', async () => {
+    reflector.getAllAndOverride.mockImplementation((key) =>
+      key === CHECK_CHAT_LIMIT_KEY ? true : undefined,
+    );
+    billingService.getUserTier.mockResolvedValueOnce({
+      tier: 'enterprise',
+      limits: {
+        researches_per_month: -1,
+        chat_messages_per_project: -1,
+      },
+    });
+
+    await expect(
+      guard.canActivate(
+        context({
+          user: { id: 'user-1' },
+          params: { id: 'project-1' },
+          body: {},
+        }),
+      ),
+    ).resolves.toBe(true);
+
+    expect(usageCounterService.getChatUsage).not.toHaveBeenCalled();
+    expect(prisma.chatMessage.count).not.toHaveBeenCalled();
   });
 
   it('allows requests without quota metadata and denies missing users', async () => {
@@ -126,6 +158,24 @@ describe('UsageLimitGuard', () => {
           user: { id: 'user-1' },
           params: { projectId: 'project-1' },
           body: {},
+        }),
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
+  it('uses counter usage over historical chat rows and supports body project ids with sub users', async () => {
+    reflector.getAllAndOverride.mockImplementation((key) =>
+      key === CHECK_CHAT_LIMIT_KEY ? true : undefined,
+    );
+    usageCounterService.getChatUsage.mockResolvedValue({ used: 50, limit: 50 });
+    prisma.chatMessage.count.mockResolvedValue(2);
+
+    await expect(
+      guard.canActivate(
+        context({
+          user: { sub: 'user-1' },
+          params: {},
+          body: { research_project_id: 'project-1' },
         }),
       ),
     ).rejects.toBeInstanceOf(ForbiddenException);

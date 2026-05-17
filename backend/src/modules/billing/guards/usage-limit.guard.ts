@@ -7,15 +7,18 @@ import {
 import { Reflector } from '@nestjs/core';
 import { PrismaService } from '../../../common/prisma/prisma.service';
 import { BillingService } from '../services/billing.service';
+import { UsageCounterService } from '../services/usage-counter.service';
 import { CHECK_RESEARCH_LIMIT_KEY } from '../decorators/check-research-limit.decorator';
 import { CHECK_CHAT_LIMIT_KEY } from '../decorators/check-chat-limit.decorator';
 
 @Injectable()
 export class UsageLimitGuard implements CanActivate {
+  /* istanbul ignore next -- Nest dependency injection constructor has no runtime branch behavior. */
   constructor(
     private readonly reflector: Reflector,
     private readonly billingService: BillingService,
-    private readonly prisma: PrismaService
+    private readonly prisma: PrismaService,
+    private readonly usageCounterService: UsageCounterService
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -109,13 +112,17 @@ export class UsageLimitGuard implements CanActivate {
   ): Promise<void> {
     if (limit === -1) return; // unlimited
 
-    const count = await this.prisma.chatMessage.count({
-      where: {
-        userId,
-        researchProjectId: projectId,
-        role: 'user',
-      },
-    });
+    const [counter, historicalCount] = await Promise.all([
+      this.usageCounterService.getChatUsage(userId, projectId),
+      this.prisma.chatMessage.count({
+        where: {
+          userId,
+          researchProjectId: projectId,
+          role: 'user',
+        },
+      }),
+    ]);
+    const count = Math.max(counter?.used ?? 0, historicalCount);
 
     if (count >= limit) {
       throw new ForbiddenException({
