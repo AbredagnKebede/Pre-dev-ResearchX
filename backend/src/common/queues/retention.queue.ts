@@ -1,10 +1,11 @@
-import { Injectable, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
 import { Queue } from 'bullmq';
 import IORedis from 'ioredis';
 import { QUEUE_NAMES } from './queue-names';
 
 @Injectable()
 export class RetentionQueue implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(RetentionQueue.name);
   private connection: IORedis;
   public cleanupQueue: Queue;
 
@@ -34,7 +35,7 @@ export class RetentionQueue implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleInit() {
-    console.log('Retention queue initialized');
+    this.logger.log('Retention queue initialized');
   }
 
   async onModuleDestroy() {
