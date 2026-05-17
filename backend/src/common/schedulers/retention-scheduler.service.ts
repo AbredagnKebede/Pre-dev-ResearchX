@@ -6,11 +6,15 @@ import {
 } from '@nestjs/common';
 import { RetentionQueue } from '../queues/retention.queue';
 import { PrismaService } from '../prisma/prisma.service';
+import { RedisService } from '../redis/redis.service';
+import { retentionSchedulerMetrics } from './retention-scheduler.metrics';
 import { v4 as uuidv4 } from 'uuid';
 
 const DAILY_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 const RETENTION_TIERS = ['free', 'basic', 'premium'] as const;
+const SCHEDULER_LOCK_KEY = 'retention:scheduler:leader-lock';
+const SCHEDULER_LOCK_TTL_MS = 5 * 60 * 1000;
 
 @Injectable()
 export class RetentionSchedulerService implements OnModuleInit, OnModuleDestroy {
@@ -21,12 +25,15 @@ export class RetentionSchedulerService implements OnModuleInit, OnModuleDestroy 
   constructor(
     private readonly retentionQueue: RetentionQueue,
     private readonly prisma: PrismaService,
+    private readonly redis: RedisService,
   ) {}
 
   async onModuleInit() {
     try {
-      await this.scheduleDailyBatchCleanupJobs();
-      await this.runHardDeleteBackstop();
+      await this.runWithSchedulerLock('initialization', async () => {
+        await this.scheduleDailyBatchCleanupJobs();
+        await this.runHardDeleteBackstop();
+      });
       this.scheduleDailyHardDeleteBackstop();
       this.logger.log('Retention scheduler initialized');
     } catch (error) {
@@ -45,14 +52,49 @@ export class RetentionSchedulerService implements OnModuleInit, OnModuleDestroy 
     }
   }
 
+  private async runWithSchedulerLock(reason: string, work: () => Promise<void>): Promise<void> {
+    const token = uuidv4();
+    const acquired = await this.redis
+      .getClient()
+      .set(SCHEDULER_LOCK_KEY, token, 'PX', SCHEDULER_LOCK_TTL_MS, 'NX');
+
+    if (acquired !== 'OK') {
+      retentionSchedulerMetrics.recordLockResult('skipped');
+      this.logger.log(`Retention scheduler lock not acquired for ${reason}; another instance is active`);
+      return;
+    }
+
+    retentionSchedulerMetrics.recordLockResult('acquired');
+    try {
+      await work();
+    } finally {
+      await this.redis.getClient().eval(
+        "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+        1,
+        SCHEDULER_LOCK_KEY,
+        token,
+      );
+    }
+  }
+
   private async scheduleDailyBatchCleanupJobs() {
     for (const tier of RETENTION_TIERS) {
       const jobId = `retention-batch-${tier}`;
       const existingJobs = await this.retentionQueue.cleanupQueue.getRepeatableJobs();
       const existingJob = existingJobs.find((job) => job.id === jobId);
+      let shouldAddJob = !existingJob;
 
-      if (existingJob) {
+      if (
+        existingJob &&
+        ((existingJob as { pattern?: string }).pattern !== '0 2 * * *' ||
+          (existingJob as { tz?: string }).tz !== 'UTC')
+      ) {
         await this.retentionQueue.cleanupQueue.removeRepeatableByKey(existingJob.key);
+        shouldAddJob = true;
+      }
+
+      if (!shouldAddJob) {
+        continue;
       }
 
       await this.retentionQueue.cleanupQueue.add(
@@ -80,9 +122,9 @@ export class RetentionSchedulerService implements OnModuleInit, OnModuleDestroy 
   private scheduleDailyHardDeleteBackstop() {
     const msUntilNextRun = this.getMsUntilNextUtcRun(2, 5);
     this.backstopStartTimeout = setTimeout(() => {
-      void this.runHardDeleteBackstop();
+      void this.runWithSchedulerLock('hard-delete backstop', () => this.runHardDeleteBackstop());
       this.backstopInterval = setInterval(() => {
-        void this.runHardDeleteBackstop();
+        void this.runWithSchedulerLock('hard-delete backstop', () => this.runHardDeleteBackstop());
       }, DAILY_INTERVAL_MS);
     }, msUntilNextRun);
   }
@@ -98,18 +140,20 @@ export class RetentionSchedulerService implements OnModuleInit, OnModuleDestroy 
       },
       select: { id: true },
     });
+    retentionSchedulerMetrics.recordHardDeleteBacklog(eligibleUsers.length);
 
     for (const user of eligibleUsers) {
+      const jobId = `retention-hard-delete-backstop-${user.id}`;
       await this.retentionQueue.cleanupQueue.add(
         'cleanup-user-hard-delete-backstop',
         {
-          job_id: uuidv4(),
+          job_id: jobId,
           mode: 'user',
           user_id: user.id,
           hard_delete: true,
         },
         {
-          jobId: `retention-hard-delete-backstop-${user.id}-${Date.now()}`,
+          jobId,
         },
       );
     }
