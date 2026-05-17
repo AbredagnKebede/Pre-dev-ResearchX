@@ -1,4 +1,5 @@
-import { IsString, IsNotEmpty, MaxLength } from 'class-validator';
+import { Type } from 'class-transformer';
+import { IsInt, IsNotEmpty, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
 
 export class SendChatMessageDto {
@@ -21,12 +22,35 @@ export class ChatCitationDto {
   chunk_index!: number;
 }
 
+export class ChatSourceDto {
+  @ApiProperty({ description: 'Section name used as deterministic RAG source' })
+  section_name!: string;
+
+  @ApiProperty({ description: 'Chunk index within the report version' })
+  chunk_index!: number;
+
+  @ApiProperty({ description: 'Report version ID for this source' })
+  report_version_id!: string;
+
+  @ApiProperty({ description: 'Pinecone similarity score', required: false })
+  score?: number;
+
+  @ApiProperty({ description: 'Short source preview' })
+  preview!: string;
+}
+
 export class ChatResponseDto {
   @ApiProperty({ description: 'Assistant reply grounded in the report' })
   message!: string;
 
   @ApiProperty({ type: [ChatCitationDto], description: 'Sections used as context for the answer' })
   citations!: ChatCitationDto[];
+
+  @ApiProperty({ type: [ChatSourceDto], description: 'Deterministic retrieved sources' })
+  sources!: ChatSourceDto[];
+
+  @ApiProperty({ description: 'Report version used for retrieval' })
+  reportVersionId!: string;
 }
 
 export class ChatMessageDto {
@@ -60,4 +84,19 @@ export class PaginatedChatHistoryDto {
     total: number;
     totalPages: number;
   };
+}
+
+export class ChatHistoryQueryDto {
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  page: number = 1;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  limit: number = 50;
 }

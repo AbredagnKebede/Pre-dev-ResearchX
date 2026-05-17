@@ -20,6 +20,7 @@ import {
   SendChatMessageDto,
   ChatResponseDto,
   PaginatedChatHistoryDto,
+  ChatHistoryQueryDto,
 } from '../dto/chat-message.dto';
 
 @ApiTags('Chat (RAG)')
@@ -45,14 +46,13 @@ export class ChatController {
   async getChatHistory(
     @Param('id') researchProjectId: string,
     @CurrentUser('id') userId: string,
-    @Query('page') page?: string,
-    @Query('limit') limit?: string,
+    @Query() query: ChatHistoryQueryDto,
   ): Promise<PaginatedChatHistoryDto> {
     return this.chatService.getChatHistory(
       researchProjectId,
       userId,
-      page ? parseInt(page, 10) : 1,
-      limit ? parseInt(limit, 10) : 50,
+      query.page,
+      query.limit,
     );
   }
 
