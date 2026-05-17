@@ -164,7 +164,73 @@ export interface PaginatedResponse<T> {
     page: number;
     limit: number;
     total: number;
+    totalPages?: number;
   };
+}
+
+export interface ChatSource {
+  section_name: string;
+  chunk_index: number;
+  report_version_id: string;
+  score?: number;
+  preview: string;
+}
+
+export interface ChatCitation {
+  section_name: string;
+  chunk_index: number;
+}
+
+export interface ChatResponse {
+  message: string;
+  citations: ChatCitation[];
+  sources: ChatSource[];
+  reportVersionId: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  tokensUsed?: number;
+  createdAt: string;
+}
+
+export type MonitoringFrequency = 'daily' | 'weekly' | 'monthly';
+export type MonitoringSeverity = 'low' | 'medium' | 'high' | 'critical';
+
+export interface MonitoringAlertThresholds {
+  low?: boolean;
+  medium?: boolean;
+  high?: boolean;
+  critical?: boolean;
+}
+
+export interface MonitoringConfigInput {
+  competitors: string[];
+  keywords: string[];
+  regulatory_jurisdictions: string[];
+  alert_thresholds: MonitoringAlertThresholds;
+  frequency: MonitoringFrequency;
+}
+
+export interface MonitoringConfigResponse {
+  id: string;
+  researchProjectId: string;
+  enabled: boolean;
+  config: MonitoringConfigInput & { last_scrape_at?: string | null };
+}
+
+export interface MonitoringAlert {
+  id: string;
+  alertType: string;
+  title: string;
+  description?: string;
+  sourceUrl?: string;
+  severity: MonitoringSeverity;
+  fingerprint?: string;
+  isRead: boolean;
+  createdAt: string;
 }
 
 export interface InviteResponse {
