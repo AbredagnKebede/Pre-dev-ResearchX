@@ -16,6 +16,7 @@
     "test": "jest",
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",
+    "test:cov:step18": "jest --coverage --runInBand --collectCoverageFrom='modules/chat/services/chat.service.ts' --collectCoverageFrom='modules/monitoring/services/monitoring.service.ts' --collectCoverageFrom='modules/billing/guards/usage-limit.guard.ts' --collectCoverageFrom='modules/billing/services/usage-counter.service.ts' --collectCoverageFrom='modules/admin/dead-letter.service.ts' modules/chat/services/chat.service.spec.ts modules/monitoring/services/monitoring.service.spec.ts modules/billing/guards/usage-limit.guard.spec.ts modules/billing/services/usage-counter.service.spec.ts modules/admin/dead-letter.service.spec.ts",
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
     "test:e2e": "jest --config ./test/jest-e2e.json",
     "typecheck": "tsc --noEmit",
