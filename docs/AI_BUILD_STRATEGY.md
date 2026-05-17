@@ -419,7 +419,7 @@ Build:
    - Require JWT authentication
    - Soft-delete: set users.status = 'deleted', anonymize PII (email = 'deleted_{user_id}@deleted.local', name = 'Deleted User'), set deleted_at
    - Revoke all refresh tokens
-   - Enqueue retention:cleanup job with mode: "user", hard_delete: false
+   - Enqueue retention-cleanup job with mode: "user", hard_delete: false
    - Retention cleanup worker: 30-day grace period, then hard-delete all user data (DB, S3, Pinecone)
 
 6. Refresh Token Family Tracking
@@ -2522,7 +2522,7 @@ Critical Implementation Notes:
 I'm implementing the Retention Cleanup System for ResearchX, including the retention cleanup worker, per-user deletion (soft and hard), and scheduled batch cleanup by tier.
 
 Reference:
-- docs/system_build_guide.md Section 7.3.4 (Job Payloads - retention:cleanup), Section 8.3.2 (Data Retention Policy), Section 3.2.1 / 7.1.1 (Account Deletion DELETE /users/me)
+- docs/system_build_guide.md Section 7.3.4 (Job Payloads - retention-cleanup), Section 8.3.2 (Data Retention Policy), Section 3.2.1 / 7.1.1 (Account Deletion DELETE /users/me)
 - docs/Implementation_Architecture.md Step 19 (Retention Cleanup System, lines 1230-1285)
 - backend/prisma/schema.prisma (User, ResearchProject, and all related models with onDelete behavior)
 - backend/src/common/queues/retention.queue.ts (queue already exists)
@@ -2648,8 +2648,8 @@ Verification Checklist:
 
 Error Handling:
 - Use attempts: 1 for retention-cleanup jobs (idempotent; next run will retry)
-- Log failures and project IDs for debugging
-- S3/Pinecone errors: log and continue with next project where possible; fail job if critical
+- Persist each cleanup outcome in `RetentionCleanupRun` using `job_id` plus subject as the idempotency key.
+- S3/Pinecone errors must fail closed for that subject: preserve DB metadata, mark the cleanup failed/quarantined, and retry from durable ledger state instead of deleting database rows.
 
 Critical Implementation Notes:
 1. **Queue name**: Use `retention-cleanup` (hyphen), not retention:cleanup. Matches QUEUE_NAMES.RETENTION_CLEANUP.
