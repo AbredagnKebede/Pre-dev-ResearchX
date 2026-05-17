@@ -1,39 +1,82 @@
-import { Job } from 'bullmq';
+import { Job, Queue } from 'bullmq';
 import { PrismaClient } from '@prisma/client';
-import { Queue } from 'bullmq';
-import { createConnection } from '@workers/shared/redis';
+import { createConnection } from '../../../shared/src/redis';
+import { metrics } from '../../../shared/src/metrics';
+import {
+  EmailJobPayloadSchema,
+  WeeklyDigestJobPayloadSchema,
+} from '../../../shared/src/schemas/job-payload.schemas';
 import { QUEUE_NAMES } from '../../../../backend/src/common/queues/queue-names';
 
-const prisma = new PrismaClient();
-const redisConnection = createConnection();
-const emailQueue = new Queue(QUEUE_NAMES.NOTIFICATIONS_EMAIL, {
-  connection: redisConnection,
-});
+type QueueLike = Pick<Queue, 'add'>;
 
-type DigestJobData = {
-  userId?: string | null;
+export interface DigestProcessorDeps {
+  prisma: PrismaClient;
+  emailQueue: QueueLike;
+  now?: () => Date;
+}
+
+type AlertWithProject = {
+  id: string;
+  researchProjectId: string;
+  alertType: string;
+  title: string;
+  severity: string;
+  isRead: boolean;
+  createdAt: Date;
+  researchProject: {
+    id: string;
+    title: string;
+    ownerId: string;
+    owner: { email: string };
+  };
 };
 
-export async function processWeeklyDigest(job: Job<DigestJobData>) {
-  const { userId } = job.data;
+let defaultDeps: DigestProcessorDeps | null = null;
 
-  const sevenDaysAgo = new Date();
+/* istanbul ignore next -- bootstrap wiring is verified by typecheck/build; processor behavior is tested via injected dependencies. */
+function getDefaultDeps(): DigestProcessorDeps {
+  if (!defaultDeps) {
+    const redisConnection = createConnection();
+    defaultDeps = {
+      prisma: new PrismaClient(),
+      emailQueue: new Queue(QUEUE_NAMES.NOTIFICATIONS_EMAIL, {
+        connection: redisConnection,
+      }),
+    };
+  }
+
+  return defaultDeps;
+}
+
+/* istanbul ignore next -- thin BullMQ adapter around the injected processor. */
+export async function processWeeklyDigest(job: Job) {
+  return processWeeklyDigestWithDeps(job, getDefaultDeps());
+}
+
+export async function processWeeklyDigestWithDeps(
+  job: Pick<Job, 'data'>,
+  deps: DigestProcessorDeps,
+) {
+  const { userId } = WeeklyDigestJobPayloadSchema.parse(job.data);
+  const now = deps.now?.() ?? new Date();
+  const sevenDaysAgo = new Date(now);
   sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
 
-  const where: any = {
+  const where: Record<string, unknown> = {
     createdAt: { gte: sevenDaysAgo },
     OR: [{ isRead: false }, { severity: { in: ['high', 'critical'] } }],
   };
 
   if (userId) {
-    const projects = await prisma.researchProject.findMany({
+    const projects = await deps.prisma.researchProject.findMany({
       where: { ownerId: userId },
       select: { id: true },
     });
     where.researchProjectId = { in: projects.map((p) => p.id) };
   }
 
-  const alerts = await prisma.monitoringAlert.findMany({
+  const alerts = (await deps.prisma.monitoringAlert.findMany({
     where,
     include: {
       researchProject: {
@@ -45,110 +88,100 @@ export async function processWeeklyDigest(job: Job<DigestJobData>) {
     orderBy: {
       createdAt: 'desc',
     },
-  });
+  })) as AlertWithProject[];
 
-  const alertsByUser = new Map<string, Array<typeof alerts[0]>>();
-
-  for (const alert of alerts) {
-    const userEmail = alert.researchProject.owner.email;
-    if (!alertsByUser.has(userEmail)) {
-      alertsByUser.set(userEmail, []);
-    }
-    alertsByUser.get(userEmail)!.push(alert);
-  }
-
+  const alertsByUser = groupAlertsByOwner(alerts);
   let usersProcessed = 0;
   let emailsQueued = 0;
 
-  for (const [userEmail, userAlerts] of alertsByUser.entries()) {
-    if (userAlerts.length === 0) {
-      continue;
-    }
-
-    const alertsByProject = new Map<string, typeof userAlerts>();
-
-    for (const alert of userAlerts) {
-      const projectId = alert.researchProjectId;
-      if (!alertsByProject.has(projectId)) {
-        alertsByProject.set(projectId, []);
-      }
-      alertsByProject.get(projectId)!.push(alert);
-    }
-
-    const projectSummaries = Array.from(alertsByProject.entries()).map(
-      ([projectId, projectAlerts]) => {
-        const project = projectAlerts[0]?.researchProject;
-        if (!project) {
-          throw new Error(`No project found for alerts with projectId: ${projectId}`);
-        }
-        const unreadCount = projectAlerts.filter((a) => !a.isRead).length;
-        const criticalCount = projectAlerts.filter((a) =>
-          ['high', 'critical'].includes(a.severity),
-        ).length;
-
-        return {
-          projectTitle: project.title,
-          projectId,
-          totalAlerts: projectAlerts.length,
-          unreadCount,
-          criticalCount,
-          alerts: projectAlerts.slice(0, 10).map((a) => ({
-            title: a.title,
-            severity: a.severity,
-            type: a.alertType,
-            createdAt: a.createdAt,
-          })),
-        };
-      },
-    );
-
-    const dateRange = `${sevenDaysAgo.toLocaleDateString()} - ${new Date().toLocaleDateString()}`;
-    const subject = `Weekly Research Monitoring Digest - ${dateRange}`;
-
-    const body = `
-      <h2>Weekly Research Monitoring Digest</h2>
-      <p>Date Range: ${dateRange}</p>
-      
-      ${projectSummaries
-        .map(
-          (summary) => `
-        <h3>${summary.projectTitle}</h3>
-        <p><strong>Total Alerts:</strong> ${summary.totalAlerts} (${summary.unreadCount} unread, ${summary.criticalCount} critical)</p>
-        <ul>
-          ${summary.alerts
-            .map(
-              (alert) => `
-            <li>
-              <strong>[${alert.severity.toUpperCase()}]</strong> ${alert.title}
-              <br><small>${alert.type} - ${new Date(alert.createdAt).toLocaleDateString()}</small>
-            </li>
-          `,
-            )
-            .join('')}
-        </ul>
-      `,
-        )
-        .join('<hr>')}
-      
-      <p><a href="${process.env.FRONTEND_URL || 'http://localhost:3000'}/monitoring">View all alerts</a></p>
-    `;
+  for (const [ownerId, userAlerts] of alertsByUser.entries()) {
+    /* istanbul ignore next -- groupAlertsByOwner only creates groups after pushing an alert. */
+    if (userAlerts.length === 0) continue;
 
     const firstAlert = userAlerts[0];
+    /* istanbul ignore next -- guarded by userAlerts.length above. */
     if (!firstAlert) continue;
-    await emailQueue.add('send-email', {
+
+    const dateRange = `${sevenDaysAgo.toLocaleDateString()} - ${now.toLocaleDateString()}`;
+    const payload = EmailJobPayloadSchema.parse({
+      job_id: `weekly-digest-${ownerId}-${sevenDaysAgo.toISOString().slice(0, 10)}`,
       type: 'weekly_digest',
-      to: userEmail,
-      subject,
-      body,
+      userId: ownerId,
+      email: firstAlert.researchProject.owner.email,
+      idempotencyKey: `weekly-digest-${ownerId}-${sevenDaysAgo.toISOString().slice(0, 10)}`,
       data: {
-        userId: firstAlert.researchProject.ownerId,
+        userId: ownerId,
         alertCount: userAlerts.length,
+        dateRange,
+        projectSummaries: buildProjectSummaries(userAlerts),
       },
+    });
+
+    await deps.emailQueue.add('send-email', payload, {
+      jobId: payload.idempotencyKey,
+      attempts: 5,
+      backoff: { type: 'exponential', delay: 2000 },
+      removeOnComplete: { count: 1000 },
+      removeOnFail: { count: 500 },
     });
 
     usersProcessed++;
     emailsQueued++;
+    metrics.increment('weekly_digest_email_queued_total', { ownerId });
   }
 
+  metrics.increment('weekly_digest_completed_total', { usersProcessed, emailsQueued });
   return { usersProcessed, emailsQueued };
+}
+
+export function groupAlertsByOwner(alerts: AlertWithProject[]) {
+  const alertsByUser = new Map<string, AlertWithProject[]>();
+
+  for (const alert of alerts) {
+    const ownerId = alert.researchProject.ownerId;
+    if (!alertsByUser.has(ownerId)) {
+      alertsByUser.set(ownerId, []);
+    }
+    alertsByUser.get(ownerId)!.push(alert);
+  }
+
+  return alertsByUser;
+}
+
+export function buildProjectSummaries(userAlerts: AlertWithProject[]) {
+  const alertsByProject = new Map<string, AlertWithProject[]>();
+
+  for (const alert of userAlerts) {
+    const projectId = alert.researchProjectId;
+    if (!alertsByProject.has(projectId)) {
+      alertsByProject.set(projectId, []);
+    }
+    alertsByProject.get(projectId)!.push(alert);
+  }
+
+  return Array.from(alertsByProject.entries()).map(([projectId, projectAlerts]) => {
+    const project = projectAlerts[0]?.researchProject;
+    if (!project) {
+      throw new Error(`No project found for alerts with projectId: ${projectId}`);
+    }
+
+    const unreadCount = projectAlerts.filter((alert) => !alert.isRead).length;
+    const criticalCount = projectAlerts.filter((alert) =>
+      ['high', 'critical'].includes(alert.severity),
+    ).length;
+
+    return {
+      projectTitle: project.title,
+      projectId,
+      totalAlerts: projectAlerts.length,
+      unreadCount,
+      criticalCount,
+      alerts: projectAlerts.slice(0, 10).map((alert) => ({
+        title: alert.title,
+        severity: alert.severity,
+        type: alert.alertType,
+        createdAt: alert.createdAt,
+      })),
+    };
+  });
 }
