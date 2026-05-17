@@ -195,6 +195,7 @@ export class ResearchService {
   async listResearchProjects(userId: string) {
     const projects = await this.prisma.researchProject.findMany({
       where: {
+        status: { not: 'deletion_pending' },
         OR: [
           { ownerId: userId },
           {
@@ -1173,25 +1174,40 @@ export class ResearchService {
    * (S3/Pinecone) stays centralized and consistent with retention policies.
    */
   async deleteResearchProject(researchProjectId: string, userId: string) {
-    await this.checkProjectOwner(researchProjectId, userId);
+    const project = await this.checkProjectOwner(researchProjectId, userId);
 
     const deletionId = uuidv4();
-    await this.logProjectActivity(this.prisma as any, researchProjectId, userId, 'project_deletion_requested', {
-      deletion_id: deletionId,
+    await this.prisma.$transaction(async (tx) => {
+      await tx.researchProject.update({
+        where: { id: researchProjectId },
+        data: { status: 'deletion_pending' },
+      });
+      await this.logProjectActivity(tx as any, researchProjectId, userId, 'project_deletion_requested', {
+        deletion_id: deletionId,
+        previous_status: project.status,
+      });
     });
 
-    await this.retentionQueue.cleanupQueue.add(
-      'cleanup-project',
-      {
-        job_id: deletionId,
-        mode: 'project',
-        research_project_id: researchProjectId,
-        requested_by: userId,
-      },
-      {
-        jobId: `retention-project-delete-${researchProjectId}`,
-      },
-    );
+    try {
+      await this.retentionQueue.cleanupQueue.add(
+        'cleanup-project',
+        {
+          job_id: deletionId,
+          mode: 'project',
+          research_project_id: researchProjectId,
+          requested_by: userId,
+        },
+        {
+          jobId: `retention-project-delete-${researchProjectId}`,
+        },
+      );
+    } catch (error) {
+      await this.prisma.researchProject.update({
+        where: { id: researchProjectId },
+        data: { status: project.status },
+      });
+      throw error;
+    }
 
     return {
       deletion_id: deletionId,

@@ -44,9 +44,10 @@ const makeActivityLog = () => ({
 describe('ResearchService - deleteResearchProject', () => {
   let service: ResearchService;
   let prisma: {
-    researchProject: { findUnique: jest.Mock };
+    researchProject: { findUnique: jest.Mock; update: jest.Mock };
     activityLog: ReturnType<typeof makeActivityLog>;
     outboxEvent: { upsert: jest.Mock };
+    $transaction: jest.Mock;
   };
   let retentionQueue: { cleanupQueue: { add: jest.Mock } };
   let accessService: ReturnType<typeof makeAccessService>;
@@ -55,12 +56,17 @@ describe('ResearchService - deleteResearchProject', () => {
     prisma = {
       researchProject: {
         findUnique: jest.fn(),
+        update: jest.fn().mockResolvedValue({}),
       },
       activityLog: makeActivityLog(),
       outboxEvent: {
         upsert: jest.fn().mockResolvedValue({}),
       },
+      $transaction: jest.fn(),
     };
+    prisma.$transaction.mockImplementation(async (callback: (tx: typeof prisma) => Promise<unknown>) =>
+      callback(prisma),
+    );
 
     retentionQueue = {
       cleanupQueue: {
@@ -88,6 +94,7 @@ describe('ResearchService - deleteResearchProject', () => {
     prisma.researchProject.findUnique.mockResolvedValue({
       id: 'p1',
       ownerId: 'u1',
+      status: 'completed',
       teamMembers: [],
     });
     retentionQueue.cleanupQueue.add.mockResolvedValue(undefined);
@@ -97,6 +104,10 @@ describe('ResearchService - deleteResearchProject', () => {
     expect(result.status).toBe('queued');
     expect(result.message).toMatch(/queued successfully/i);
     expect(result.deletion_id).toBeTruthy();
+    expect(prisma.researchProject.update).toHaveBeenCalledWith({
+      where: { id: 'p1' },
+      data: { status: 'deletion_pending' },
+    });
     expect(retentionQueue.cleanupQueue.add).toHaveBeenCalledWith(
       'cleanup-project',
       expect.objectContaining({
@@ -108,6 +119,23 @@ describe('ResearchService - deleteResearchProject', () => {
         jobId: 'retention-project-delete-p1',
       },
     );
+  });
+
+  it('restores the previous status when queue enqueue fails after marking deletion pending', async () => {
+    prisma.researchProject.findUnique.mockResolvedValue({
+      id: 'p1',
+      ownerId: 'u1',
+      status: 'completed',
+      teamMembers: [],
+    });
+    retentionQueue.cleanupQueue.add.mockRejectedValue(new Error('Redis unavailable'));
+
+    await expect(service.deleteResearchProject('p1', 'u1')).rejects.toThrow(/Redis unavailable/);
+
+    expect(prisma.researchProject.update).toHaveBeenLastCalledWith({
+      where: { id: 'p1' },
+      data: { status: 'completed' },
+    });
   });
 
   it('does not treat team owner rows as project ownership for deletion', async () => {
