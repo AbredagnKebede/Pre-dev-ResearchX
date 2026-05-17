@@ -130,6 +130,42 @@ describe('DeadLetterService', () => {
     });
   });
 
+  it('lists malformed DLQ entries with defensive defaults', async () => {
+    dlq.getJobs.mockResolvedValue([{ data: {} }]);
+    dlq.count.mockResolvedValue(1);
+
+    await expect(service.list(2, 5)).resolves.toMatchObject({
+      total: 1,
+      entries: [
+        {
+          jobId: '',
+          originalQueue: 'unknown',
+          originalJobId: '',
+          attemptsMade: 0,
+          failedAt: '',
+          errorMessage: '',
+          replayable: true,
+        },
+      ],
+    });
+    expect(dlq.getJobs).toHaveBeenCalledWith(['failed', 'waiting', 'completed'], 2, 6);
+  });
+
+  it('inspects malformed DLQ entries with defensive defaults', async () => {
+    dlq.getJob.mockResolvedValue({ data: { payload: { userId: 'user-1' } } });
+
+    await expect(service.inspect('dlq-malformed')).resolves.toMatchObject({
+      jobId: 'dlq-malformed',
+      originalQueue: 'unknown',
+      originalJobId: '',
+      attemptsMade: 0,
+      failedAt: '',
+      errorMessage: '',
+      replayable: true,
+      payload: { userId: 'user-1' },
+    });
+  });
+
   it('rejects non-replayable failures before writing an outbox event', async () => {
     dlq.getJob.mockResolvedValue({
       id: 'dlq-1',
@@ -434,6 +470,105 @@ describe('DeadLetterService', () => {
       },
     });
     expect(prisma.researchProject.findUnique).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      originalQueue: 'monitoring-scrape',
+      originalJobId: 'monitoring-original',
+      jobName: 'scrape-monitoring',
+      payload: { researchProjectId: PROJECT_ID, monitoringConfigId: 'config-1' },
+      aggregateType: 'research_project',
+      aggregateId: PROJECT_ID,
+    },
+    {
+      originalQueue: 'digests-weekly',
+      originalJobId: 'digest-original',
+      jobName: 'send-weekly-digest',
+      payload: { userId: 'user-1' },
+      aggregateType: 'user',
+      aggregateId: 'user-1',
+    },
+    {
+      originalQueue: 'notifications-email',
+      originalJobId: 'email-original',
+      jobName: 'send-email',
+      payload: { userId: 'user-1', email: 'owner@example.com', type: 'weekly_digest' },
+      aggregateType: 'user',
+      aggregateId: 'user-1',
+    },
+  ])('schedules replay for Step 18 non-LLM queue $originalQueue', async (entry) => {
+    dlq.getJob.mockResolvedValue({
+      id: `dlq-${entry.originalJobId}`,
+      data: makeEntry({
+        originalQueue: entry.originalQueue,
+        originalJobId: entry.originalJobId,
+        originalJobName: undefined,
+        payload: entry.payload,
+        replayEligibility: undefined,
+      }),
+    });
+
+    await service.replay(`dlq-${entry.originalJobId}`);
+
+    const outboxArgs = prisma.outboxEvent.upsert.mock.calls[0][0];
+    expect(outboxArgs.create).toMatchObject({
+      aggregateType: entry.aggregateType,
+      aggregateId: entry.aggregateId,
+      payload: {
+        queueName: entry.originalQueue,
+        jobName: entry.jobName,
+        data: expect.objectContaining({
+          ...entry.payload,
+          job_id: `replay-${entry.originalJobId}-1715000000000`,
+        }),
+        options: expect.objectContaining({
+          attempts: 3,
+          removeOnFail: false,
+        }),
+      },
+    });
+    expect(prisma.researchProject.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('uses stored DLQ correlation id as replay metadata fallback', async () => {
+    dlq.getJob.mockResolvedValue({
+      id: 'dlq-monitoring-fallback',
+      data: makeEntry({
+        originalQueue: 'monitoring-scrape',
+        originalJobId: 'monitoring-fallback',
+        originalJobName: undefined,
+        payload: { researchProjectId: PROJECT_ID, monitoringConfigId: 'config-1' },
+        correlationId: 'fallback-correlation',
+        replayEligibility: undefined,
+      }),
+    });
+
+    await service.replay('dlq-monitoring-fallback');
+
+    const outboxArgs = prisma.outboxEvent.upsert.mock.calls[0][0];
+    expect(outboxArgs.create.metadata).toMatchObject({
+      correlation_id: 'fallback-correlation',
+    });
+  });
+
+  it('resolves report version aggregate ids for PDF/refinement queue replays', () => {
+    expect(
+      (service as any).resolveAggregateId('pdf-generation', {
+        report_version_id: 'report-version-1',
+      }),
+    ).toBe('report-version-1');
+    expect(
+      (service as any).resolveAggregateId('research-refinements', {
+        report_version_id: 'report-version-2',
+      }),
+    ).toBe('report-version-2');
+  });
+
+  it('rejects direct task replay preparation without task_row_id', async () => {
+    await expect((service as any).prepareTaskReplay(prisma, {})).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
   });
 
   it('rejects replay for completed tasks to avoid duplicate completed work', async () => {

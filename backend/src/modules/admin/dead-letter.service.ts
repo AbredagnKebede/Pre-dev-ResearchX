@@ -112,6 +112,21 @@ const REPLAY_QUEUE_CONFIG: Record<
     aggregateType: 'report_version',
     usesLlmBudget: false,
   },
+  [QUEUE_NAMES.MONITORING_SCRAPE]: {
+    jobName: 'scrape-monitoring',
+    aggregateType: 'research_project',
+    usesLlmBudget: false,
+  },
+  [QUEUE_NAMES.DIGESTS_WEEKLY]: {
+    jobName: 'send-weekly-digest',
+    aggregateType: 'user',
+    usesLlmBudget: false,
+  },
+  [QUEUE_NAMES.NOTIFICATIONS_EMAIL]: {
+    jobName: 'send-email',
+    aggregateType: 'user',
+    usesLlmBudget: false,
+  },
 };
 
 type ReplayPayload = Record<string, unknown>;
@@ -121,6 +136,7 @@ export class DeadLetterService {
   private readonly logger = new Logger(DeadLetterService.name);
   private readonly dlq: Queue;
 
+  /* istanbul ignore next -- Nest dependency injection constructor has no runtime branch behavior. */
   constructor(
     deadLetterQueue: DeadLetterQueue,
     private readonly prisma: PrismaService,
@@ -278,6 +294,9 @@ export class DeadLetterService {
     if (queueName === QUEUE_NAMES.EMBEDDINGS_GENERATE) {
       return this.readString(payload.reportVersionId);
     }
+    if (queueName === QUEUE_NAMES.DIGESTS_WEEKLY || queueName === QUEUE_NAMES.NOTIFICATIONS_EMAIL) {
+      return this.readString(payload.userId);
+    }
 
     return this.resolveProjectId(payload);
   }
@@ -374,6 +393,7 @@ export class DeadLetterService {
       if (error instanceof AgentEntitlementError) {
         throw new ForbiddenException(error.message);
       }
+      /* istanbul ignore next -- assertAgentAccess only throws AgentEntitlementError in production. */
       throw error;
     }
 
