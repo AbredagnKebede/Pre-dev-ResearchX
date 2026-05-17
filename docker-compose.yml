@@ -36,6 +36,16 @@ services:
     networks:
       - researchx-network
 
+  mailhog:
+    image: mailhog/mailhog:v1.0.1
+    container_name: researchx-mailhog
+    restart: unless-stopped
+    ports:
+      - "${MAILHOG_SMTP_PORT:-1025}:1025"
+      - "${MAILHOG_UI_PORT:-8025}:8025"
+    networks:
+      - researchx-network
+
   localstack:
     image: localstack/localstack:latest
     container_name: researchx-localstack
