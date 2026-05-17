@@ -15,6 +15,7 @@ import { UsersService } from './users.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { User } from '@prisma/client';
+import { DeleteAccountResponseDto } from './dto/delete-account-response.dto';
 
 @ApiTags('Users')
 @Controller('users')
@@ -24,14 +25,15 @@ export class UsersController {
   @Delete('me')
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
-  @HttpCode(HttpStatus.NO_CONTENT)
+  @HttpCode(HttpStatus.ACCEPTED)
   @ApiOperation({ summary: 'Delete current user account' })
   @ApiResponse({
-    status: 204,
-    description: 'Account deleted successfully',
+    status: 202,
+    description: 'Account deletion queued successfully',
+    type: DeleteAccountResponseDto,
   })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
-  async deleteAccount(@CurrentUser() user: User) {
+  async deleteAccount(@CurrentUser() user: User): Promise<DeleteAccountResponseDto> {
     return this.usersService.deleteAccount(user.id);
   }
 }
