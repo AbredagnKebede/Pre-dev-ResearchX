@@ -51,6 +51,7 @@ model User {
   billingAuditEvents      BillingAuditEvent[]
 
   @@index([email], name: "idx_users_email")
+  @@index([status, deletedAt], name: "idx_users_status_deleted_at")
   @@map("users")
 }
 
@@ -439,12 +440,40 @@ model TeamMember {
   // Relations
   researchProject ResearchProject @relation(fields: [researchProjectId], references: [id], onDelete: Cascade)
   user            User            @relation(fields: [userId], references: [id], onDelete: Cascade)
-  inviter         User?           @relation("TeamMemberInvitedBy", fields: [invitedBy], references: [id])
+  inviter         User?           @relation("TeamMemberInvitedBy", fields: [invitedBy], references: [id], onDelete: SetNull)
 
   @@unique([researchProjectId, userId])
   @@index([researchProjectId], name: "idx_team_project")
   @@index([userId], name: "idx_team_user")
   @@map("team_members")
+}
+
+model RetentionCleanupRun {
+  id              String    @id @default(uuid()) @db.Uuid
+  idempotencyKey  String    @unique @map("idempotency_key") @db.VarChar(255)
+  jobId           String?   @map("job_id") @db.VarChar(255)
+  mode            String    @db.VarChar(20)
+  subjectType     String    @map("subject_type") @db.VarChar(30)
+  subjectId       String    @map("subject_id") @db.Uuid
+  status          String    @default("queued") @db.VarChar(30)
+  phase           String    @default("queued") @db.VarChar(30)
+  attemptsMade    Int       @default(0) @map("attempts_made")
+  lastError       String?   @map("last_error") @db.Text
+  s3KeysPlanned   Json?     @map("s3_keys_planned") @db.JsonB
+  s3KeysDeleted   Int       @default(0) @map("s3_keys_deleted")
+  vectorsPlanned  Json?     @map("vectors_planned") @db.JsonB
+  vectorsDeleted  Int       @default(0) @map("vectors_deleted")
+  metadata        Json?     @db.JsonB
+  nextRetryAt     DateTime? @map("next_retry_at") @db.Timestamp(6)
+  startedAt       DateTime? @map("started_at") @db.Timestamp(6)
+  completedAt     DateTime? @map("completed_at") @db.Timestamp(6)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamp(6)
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamp(6)
+
+  @@index([status, nextRetryAt], name: "idx_retention_runs_status_retry")
+  @@index([subjectType, subjectId], name: "idx_retention_runs_subject")
+  @@index([jobId], name: "idx_retention_runs_job")
+  @@map("retention_cleanup_runs")
 }
 
 model ProjectInvite {
