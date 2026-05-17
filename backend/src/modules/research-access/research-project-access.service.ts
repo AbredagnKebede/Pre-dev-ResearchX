@@ -13,6 +13,7 @@ import {
 type AccessProjectRecord = {
   id: string;
   ownerId: string;
+  status: string;
   teamMembers: Array<{
     userId: string;
     role: string;
@@ -29,6 +30,9 @@ export class ResearchProjectAccessService {
     userId: string,
   ): Promise<ProjectAccessContext> {
     const project = await this.loadProjectMembership(researchProjectId, userId);
+    if (project.status === 'deletion_pending') {
+      throw new NotFoundException('Research project not found');
+    }
     const role = this.resolveRole(project, userId);
 
     if (!role) {
@@ -51,6 +55,7 @@ export class ResearchProjectAccessService {
       select: {
         id: true,
         ownerId: true,
+        status: true,
         teamMembers: {
           where: {
             userId,
@@ -153,7 +158,24 @@ export class ResearchProjectAccessService {
     userId: string,
     capability: ProjectCapability,
   ): Promise<ProjectAccessContext> {
-    const context = await this.getAccessContext(researchProjectId, userId);
+    const project = await this.loadProjectMembership(researchProjectId, userId);
+    if (project.status === 'deletion_pending' && capability !== 'research:delete') {
+      throw new NotFoundException('Research project not found');
+    }
+
+    const role = this.resolveRole(project, userId);
+    if (!role) {
+      throw new ForbiddenException('You do not have access to this research project');
+    }
+
+    const context: ProjectAccessContext = {
+      researchProjectId: project.id,
+      ownerId: project.ownerId,
+      userId,
+      role,
+      isOwner: role === 'owner',
+      capabilities: capabilitiesForRole(role),
+    };
     if (!context.capabilities.has(capability)) {
       throw new ForbiddenException('You do not have permission to perform this action');
     }
@@ -169,6 +191,7 @@ export class ResearchProjectAccessService {
       select: {
         id: true,
         ownerId: true,
+        status: true,
         teamMembers: {
           where: {
             userId,

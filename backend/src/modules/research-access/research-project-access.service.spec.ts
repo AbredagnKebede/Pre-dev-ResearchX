@@ -19,6 +19,7 @@ function makeProject(overrides: Partial<any> = {}) {
   return {
     id: 'project-1',
     ownerId: 'owner-1',
+    status: 'completed',
     teamMembers: [],
     ...overrides,
   };
@@ -58,6 +59,26 @@ describe('ResearchProjectAccessService', () => {
     });
   });
 
+  it('returns access context and user role for active members', async () => {
+    prisma.researchProject.findUnique.mockResolvedValue(
+      makeProject({
+        teamMembers: [{ userId: 'editor-1', role: 'editor', status: 'active' }],
+      }),
+    );
+
+    await expect(service.getAccessContext('project-1', 'editor-1')).resolves.toMatchObject({
+      role: 'editor',
+      isOwner: false,
+    });
+    await expect(service.getUserRole('project-1', 'editor-1')).resolves.toBe('editor');
+  });
+
+  it('returns null role for missing projects', async () => {
+    prisma.researchProject.findUnique.mockResolvedValue(null);
+
+    await expect(service.getUserRole('missing', 'user-1')).resolves.toBeNull();
+  });
+
   it('prevents commenters from downloading reports', async () => {
     prisma.researchProject.findUnique.mockResolvedValue(
       makeProject({
@@ -85,6 +106,33 @@ describe('ResearchProjectAccessService', () => {
     );
   });
 
+  it('checks refinement, rollback, comment mutation, and delete capabilities', async () => {
+    prisma.researchProject.findUnique.mockResolvedValue(
+      makeProject({
+        teamMembers: [{ userId: 'editor-1', role: 'editor', status: 'active' }],
+      }),
+    );
+
+    await expect(service.assertCanRequestRefinement('project-1', 'editor-1')).resolves.toMatchObject({
+      role: 'editor',
+    });
+    await expect(service.assertCanRollbackVersion('project-1', 'editor-1')).rejects.toBeInstanceOf(
+      ForbiddenException,
+    );
+    const context = await service.assertCanCreateComment('project-1', 'editor-1');
+    expect(service.canUpdateComment(context, 'editor-1')).toBe(true);
+    expect(service.canDeleteComment(context, 'someone-else')).toBe(false);
+  });
+
+  it('allows owners to roll back versions and moderate comments', async () => {
+    prisma.researchProject.findUnique.mockResolvedValue(makeProject());
+
+    const context = await service.assertCanRollbackVersion('project-1', 'owner-1');
+
+    expect(context.role).toBe('owner');
+    expect(service.canDeleteComment(context, 'someone-else')).toBe(true);
+  });
+
   it('denies unrelated users and missing projects distinctly', async () => {
     prisma.researchProject.findUnique.mockResolvedValueOnce(makeProject());
     await expect(service.assertCanReadProject('project-1', 'stranger-1')).rejects.toBeInstanceOf(
@@ -95,5 +143,25 @@ describe('ResearchProjectAccessService', () => {
     await expect(service.assertCanReadProject('missing-project', 'stranger-1')).rejects.toBeInstanceOf(
       NotFoundException,
     );
+  });
+
+  it('suppresses deletion-pending projects for normal read access', async () => {
+    prisma.researchProject.findUnique.mockResolvedValue(
+      makeProject({ status: 'deletion_pending' }),
+    );
+
+    await expect(service.assertCanReadProject('project-1', 'owner-1')).rejects.toBeInstanceOf(
+      NotFoundException,
+    );
+  });
+
+  it('still lets owners request delete on an already deletion-pending project', async () => {
+    prisma.researchProject.findUnique.mockResolvedValue(
+      makeProject({ status: 'deletion_pending' }),
+    );
+
+    await expect(service.assertCanDeleteProject('project-1', 'owner-1')).resolves.toMatchObject({
+      role: 'owner',
+    });
   });
 });
