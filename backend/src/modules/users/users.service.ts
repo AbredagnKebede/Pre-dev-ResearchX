@@ -2,6 +2,9 @@ import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { RetentionQueue } from '../../common/queues/retention.queue';
 import { v4 as uuidv4 } from 'uuid';
+import { DeleteAccountResponseDto } from './dto/delete-account-response.dto';
+
+const HARD_DELETE_AFTER_DAYS = 30;
 
 @Injectable()
 export class UsersService {
@@ -13,7 +16,7 @@ export class UsersService {
   /**
    * Delete user account (soft-delete)
    */
-  async deleteAccount(userId: string) {
+  async deleteAccount(userId: string): Promise<DeleteAccountResponseDto> {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
     });
@@ -23,10 +26,13 @@ export class UsersService {
     }
 
     if (user.status === 'deleted') {
-      return { message: 'Account is already deleted' };
+      return {
+        status: 'already_deleted',
+        message: 'Account is already deleted.',
+        hard_delete_after_days: HARD_DELETE_AFTER_DAYS,
+      };
     }
 
-    // Soft-delete: anonymize PII and set status to deleted
     const now = new Date();
     await this.prisma.$transaction(async (tx) => {
       await tx.user.update({
@@ -41,7 +47,6 @@ export class UsersService {
         },
       });
 
-      // Revoke all refresh tokens
       await tx.refreshToken.updateMany({
         where: {
           userId,
@@ -53,7 +58,6 @@ export class UsersService {
       });
     });
 
-    // Enqueue retention cleanup job
     await this.retentionQueue.cleanupQueue.add(
       'cleanup-user',
       {
@@ -77,11 +81,15 @@ export class UsersService {
       },
       {
         jobId: `retention-hard-delete-${userId}`,
-        delay: 30 * 24 * 60 * 60 * 1000,
+        delay: HARD_DELETE_AFTER_DAYS * 24 * 60 * 60 * 1000,
       },
     );
 
-    return { message: 'Account deleted successfully. Data will be permanently removed after 30 days.' };
+    return {
+      status: 'queued',
+      message: 'Account deletion queued successfully. Data will be permanently removed after 30 days.',
+      hard_delete_after_days: HARD_DELETE_AFTER_DAYS,
+    };
   }
 }
 

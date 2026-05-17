@@ -63,8 +63,10 @@ describe('UsersService', () => {
     const result = await service.deleteAccount('user-1');
 
     expect(result).toEqual({
+      status: 'queued',
       message:
-        'Account deleted successfully. Data will be permanently removed after 30 days.',
+        'Account deletion queued successfully. Data will be permanently removed after 30 days.',
+      hard_delete_after_days: 30,
     });
     expect(tx.user.update).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -123,7 +125,11 @@ describe('UsersService', () => {
 
     const result = await service.deleteAccount('user-1');
 
-    expect(result).toEqual({ message: 'Account is already deleted' });
+    expect(result).toEqual({
+      status: 'already_deleted',
+      message: 'Account is already deleted.',
+      hard_delete_after_days: 30,
+    });
     expect(prisma.$transaction).not.toHaveBeenCalled();
     expect(retentionQueue.cleanupQueue.add).not.toHaveBeenCalled();
   });
