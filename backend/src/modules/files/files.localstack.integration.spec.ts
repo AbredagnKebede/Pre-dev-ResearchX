@@ -1,7 +1,14 @@
 import { createHash, randomUUID } from 'crypto';
 import { ConfigService } from '@nestjs/config';
-import { CreateBucketCommand, S3Client } from '@aws-sdk/client-s3';
+import {
+  CreateBucketCommand,
+  GetBucketCorsCommand,
+  HeadObjectCommand,
+  PutBucketCorsCommand,
+  S3Client,
+} from '@aws-sdk/client-s3';
 import { FilesService } from './files.service';
+import { FilesCleanupService } from './files-cleanup.service';
 import { S3Service } from '../../common/s3/s3.service';
 import { PrismaService } from '../../common/prisma/prisma.service';
 
@@ -19,9 +26,13 @@ describeLocalstack('FilesService LocalStack integration', () => {
 
   const attachmentsStore = new Map<string, any>();
   let filesService: FilesService;
+  let cleanupService: FilesCleanupService;
+  let s3Service: S3Service;
+  let s3BootstrapClient: S3Client;
+  let prismaMock: PrismaService;
 
   beforeAll(async () => {
-    const s3BootstrapClient = new S3Client({
+    s3BootstrapClient = new S3Client({
       region,
       endpoint,
       forcePathStyle: true,
@@ -34,6 +45,22 @@ describeLocalstack('FilesService LocalStack integration', () => {
     await s3BootstrapClient
       .send(new CreateBucketCommand({ Bucket: bucketName }))
       .catch(() => undefined);
+    await s3BootstrapClient.send(
+      new PutBucketCorsCommand({
+        Bucket: bucketName,
+        CORSConfiguration: {
+          CORSRules: [
+            {
+              AllowedOrigins: ['http://localhost:5173'],
+              AllowedMethods: ['POST', 'GET', 'HEAD'],
+              AllowedHeaders: ['*'],
+              ExposeHeaders: ['ETag', 'x-amz-request-id', 'x-amz-id-2'],
+              MaxAgeSeconds: 3000,
+            },
+          ],
+        },
+      })
+    );
 
     const configValues: Record<string, string> = {
       AWS_REGION: region,
@@ -48,25 +75,21 @@ describeLocalstack('FilesService LocalStack integration', () => {
       get: (key: string) => configValues[key],
     } as ConfigService;
 
-    const s3Service = new S3Service(configService);
+    s3Service = new S3Service(configService);
 
-    const prismaMock = {
-      researchProject: {
-        findUnique: jest.fn().mockImplementation(({ where, include }) => {
-          if (where.id !== projectId) {
-            return null;
-          }
-
-          const requestingUserId = include?.teamMembers?.where?.userId;
-          return {
-            id: projectId,
-            ownerId: userId,
-            teamMembers: requestingUserId === userId ? [{ userId, status: 'active' }] : [],
-          };
-        }),
-      },
+    prismaMock = {
       attachment: {
-        create: jest.fn().mockImplementation(({ data }) => {
+        count: jest.fn().mockResolvedValue(0),
+        findMany: jest.fn().mockImplementation(async ({ where, take }) =>
+          Array.from(attachmentsStore.values())
+            .filter(
+              attachment =>
+                attachment.status === where.status &&
+                attachment.createdAt <= where.createdAt.lte
+            )
+            .slice(0, take)
+        ),
+        create: jest.fn().mockImplementation(async ({ data }) => {
           const attachment = {
             id: randomUUID(),
             researchProjectId: data.researchProjectId,
@@ -84,11 +107,15 @@ describeLocalstack('FilesService LocalStack integration', () => {
           attachmentsStore.set(attachment.id, attachment);
           return attachment;
         }),
-        findUnique: jest.fn().mockImplementation(({ where }) => attachmentsStore.get(where.id) ?? null),
-        update: jest.fn().mockImplementation(({ where, data }) => {
+        findUnique: jest
+          .fn()
+          .mockImplementation(
+            async ({ where }) => attachmentsStore.get(where.id) ?? null
+          ),
+        updateMany: jest.fn().mockImplementation(async ({ where, data }) => {
           const attachment = attachmentsStore.get(where.id);
-          if (!attachment) {
-            throw new Error('Attachment not found');
+          if (!attachment || attachment.status !== where.status) {
+            return { count: 0 };
           }
 
           const updated = {
@@ -98,9 +125,9 @@ describeLocalstack('FilesService LocalStack integration', () => {
             checksumSha256: data.checksumSha256 ?? attachment.checksumSha256,
           };
           attachmentsStore.set(where.id, updated);
-          return updated;
+          return { count: 1 };
         }),
-        delete: jest.fn().mockImplementation(({ where }) => {
+        delete: jest.fn().mockImplementation(async ({ where }) => {
           const attachment = attachmentsStore.get(where.id) ?? null;
           attachmentsStore.delete(where.id);
           return attachment;
@@ -108,14 +135,39 @@ describeLocalstack('FilesService LocalStack integration', () => {
       },
     } as unknown as PrismaService;
 
-    filesService = new FilesService(prismaMock, s3Service);
+    const accessMock = {
+      assertCanUploadAttachment: jest.fn().mockResolvedValue({ role: 'owner' }),
+      assertCanReadAttachment: jest.fn().mockResolvedValue({ role: 'owner' }),
+      assertCanDownloadAttachment: jest
+        .fn()
+        .mockResolvedValue({ role: 'owner' }),
+    };
+    const redisMock = {
+      checkRateLimit: jest.fn().mockResolvedValue(false),
+      getClient: () => ({
+        set: jest.fn().mockResolvedValue('OK'),
+        eval: jest.fn().mockResolvedValue(1),
+      }),
+    };
+
+    filesService = new FilesService(
+      prismaMock,
+      s3Service,
+      accessMock as any,
+      redisMock as any
+    );
+    cleanupService = new FilesCleanupService(
+      prismaMock,
+      s3Service,
+      redisMock as any
+    );
   });
 
   afterEach(() => {
     attachmentsStore.clear();
   });
 
-  it('presigns upload, accepts PUT to LocalStack, completes upload with checksum, and returns download metadata', async () => {
+  it('presigns upload, accepts POST to LocalStack, completes upload with checksum, and returns download metadata', async () => {
     const payload = Buffer.from('integration-test-file-content');
     const checksum = createHash('sha256').update(payload).digest('hex');
 
@@ -126,10 +178,19 @@ describeLocalstack('FilesService LocalStack integration', () => {
       size_bytes: payload.length,
     });
 
+    const formData = new FormData();
+    for (const [key, value] of Object.entries(presign.upload_fields)) {
+      formData.append(key, value);
+    }
+    formData.append(
+      'file',
+      new Blob([payload], { type: 'text/plain' }),
+      'integration.txt'
+    );
+
     const uploadResponse = await fetch(presign.upload_url, {
-      method: 'PUT',
-      headers: presign.upload_headers,
-      body: payload,
+      method: 'POST',
+      body: formData,
     });
     expect(uploadResponse.ok).toBe(true);
 
@@ -139,10 +200,67 @@ describeLocalstack('FilesService LocalStack integration', () => {
     });
     expect(complete.status).toBe('completed');
 
-    const metadata = await filesService.getAttachment(userId, presign.attachment_id, true);
+    const metadata = await filesService.getAttachment(
+      userId,
+      presign.attachment_id,
+      true
+    );
     expect(metadata.status).toBe('completed');
     expect(metadata.checksum).toBe(checksum);
     expect(metadata.download_url).toContain('X-Amz-Signature');
     expect(metadata.size_bytes).toBe(payload.length);
+  });
+
+  it('applies bucket CORS for browser POST uploads', async () => {
+    const cors = await s3BootstrapClient.send(
+      new GetBucketCorsCommand({ Bucket: bucketName })
+    );
+
+    expect(cors.CORSRules).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          AllowedMethods: expect.arrayContaining(['POST']),
+          AllowedOrigins: expect.arrayContaining(['http://localhost:5173']),
+        }),
+      ])
+    );
+  });
+
+  it('deletes stale pending upload objects during cleanup', async () => {
+    const payload = Buffer.from('stale-upload-content');
+    const presign = await filesService.presignUpload(userId, {
+      research_project_id: projectId,
+      file_name: 'stale.txt',
+      content_type: 'text/plain',
+      size_bytes: payload.length,
+    });
+
+    const formData = new FormData();
+    for (const [key, value] of Object.entries(presign.upload_fields)) {
+      formData.append(key, value);
+    }
+    formData.append(
+      'file',
+      new Blob([payload], { type: 'text/plain' }),
+      'stale.txt'
+    );
+    await expect(
+      fetch(presign.upload_url, { method: 'POST', body: formData })
+    ).resolves.toMatchObject({ ok: true });
+
+    const attachment = attachmentsStore.get(presign.attachment_id);
+    attachment.createdAt = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    attachmentsStore.set(presign.attachment_id, attachment);
+
+    await expect(cleanupService.cleanupStalePendingUploads()).resolves.toEqual({
+      scanned: 1,
+      markedFailed: 1,
+      s3Deleted: 1,
+    });
+    await expect(
+      s3BootstrapClient.send(
+        new HeadObjectCommand({ Bucket: bucketName, Key: attachment.s3Key })
+      )
+    ).rejects.toBeDefined();
   });
 });
