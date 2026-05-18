@@ -27,6 +27,12 @@ export function generateEmailContent(
       return generatePasswordResetEmail(data);
     case 'invite':
       return generateInviteEmail(data);
+    case 'payment_failed':
+      return generatePaymentFailedEmail();
+    case 'monitoring_alert':
+      return generateMonitoringAlertEmail(data);
+    case 'weekly_digest':
+      return generateWeeklyDigestEmail(data);
     default:
       throw new Error(`Unknown email type: ${type}`);
   }
@@ -218,5 +224,113 @@ function generateInviteEmail(data: TemplateData): EmailContent {
   `;
 
   return { subject, html, text };
+}
+
+function generatePaymentFailedEmail(): EmailContent {
+  const billingUrl = `${FRONTEND_URL}/billing`;
+  const subject = `Action needed: update your ${APP_NAME} billing details`;
+  const html = `
+    <!DOCTYPE html>
+    <html>
+    <body>
+      <div class="container">
+        <h1>Payment failed</h1>
+        <p>Hello,</p>
+        <p>We could not process your latest ${APP_NAME} subscription payment.</p>
+        <p><a href="${billingUrl}">Update your billing details</a> to avoid losing access to paid features.</p>
+      </div>
+    </body>
+    </html>
+  `;
+  const text = `Payment failed\n\nUpdate your billing details: ${billingUrl}`;
+
+  return { subject, html, text };
+}
+
+function generateMonitoringAlertEmail(data: TemplateData): EmailContent {
+  const title = escapeHtml(String(data.title || 'New monitoring alert'));
+  const description = escapeHtml(String(data.description || 'A monitored source changed.'));
+  const severity = escapeHtml(String(data.severity || 'medium').toUpperCase());
+  const researchTitle = escapeHtml(String(data.researchTitle || 'your research project'));
+  const projectUrl = `${FRONTEND_URL}/projects/${encodeURIComponent(String(data.researchProjectId || ''))}`;
+  const sourceUrl = typeof data.sourceUrl === 'string' ? data.sourceUrl : null;
+  const subject = `[${severity}] Monitoring alert for ${researchTitle}`;
+  const html = `
+    <!DOCTYPE html>
+    <html>
+    <body>
+      <div class="container">
+        <h1>${title}</h1>
+        <p><strong>Project:</strong> ${researchTitle}</p>
+        <p><strong>Severity:</strong> ${severity}</p>
+        <p>${description}</p>
+        ${sourceUrl ? `<p><a href="${escapeAttribute(sourceUrl)}">View source</a></p>` : ''}
+        <p><a href="${projectUrl}">View monitoring alerts</a></p>
+      </div>
+    </body>
+    </html>
+  `;
+  const text = `${title}\n\nProject: ${researchTitle}\nSeverity: ${severity}\n${description}\n\nView alerts: ${projectUrl}`;
+
+  return { subject, html, text };
+}
+
+function generateWeeklyDigestEmail(data: TemplateData): EmailContent {
+  const dateRange = escapeHtml(String(data.dateRange || 'the past week'));
+  const alertCount = Number(data.alertCount || 0);
+  const summaries = Array.isArray(data.projectSummaries) ? data.projectSummaries : [];
+  const digestUrl = `${FRONTEND_URL}/dashboard`;
+  const subject = `Weekly ${APP_NAME} monitoring digest - ${dateRange}`;
+  const htmlSummaries = summaries
+    .map((summary: any) => {
+      const projectTitle = escapeHtml(String(summary.projectTitle || 'Research project'));
+      const totalAlerts = Number(summary.totalAlerts || 0);
+      const unreadCount = Number(summary.unreadCount || 0);
+      const criticalCount = Number(summary.criticalCount || 0);
+      const alerts = Array.isArray(summary.alerts) ? summary.alerts : [];
+      return `
+        <h2>${projectTitle}</h2>
+        <p>${totalAlerts} alerts (${unreadCount} unread, ${criticalCount} high priority)</p>
+        <ul>
+          ${alerts
+            .map(
+              (alert: any) =>
+                `<li><strong>${escapeHtml(String(alert.severity || '').toUpperCase())}</strong> ${escapeHtml(String(alert.title || 'Untitled alert'))}</li>`,
+            )
+            .join('')}
+        </ul>
+      `;
+    })
+    .join('<hr>');
+  const html = `
+    <!DOCTYPE html>
+    <html>
+    <body>
+      <div class="container">
+        <h1>Weekly monitoring digest</h1>
+        <p>Date range: ${dateRange}</p>
+        <p>Total alerts: ${alertCount}</p>
+        ${htmlSummaries || '<p>No monitoring alerts need your attention this week.</p>'}
+        <p><a href="${digestUrl}">Open ${APP_NAME}</a></p>
+      </div>
+    </body>
+    </html>
+  `;
+  const text = `Weekly monitoring digest\n\nDate range: ${dateRange}\nTotal alerts: ${alertCount}\n\nOpen ${APP_NAME}: ${digestUrl}`;
+
+  return { subject, html, text };
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function escapeAttribute(value: string): string {
+  return escapeHtml(value).replace(/`/g, '&#96;');
 }
 
