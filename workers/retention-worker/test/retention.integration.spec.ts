@@ -21,6 +21,7 @@ loadEnv({ path: resolve(__dirname, '../../../.env') });
 // fully hermetic and never calls out to external services.
 process.env.NODE_ENV = 'development';
 process.env.S3_BUCKET_NAME = process.env.S3_BUCKET_NAME || 'researchx-dev-documents';
+process.env.RETENTION_USE_S3_MOCK_FS = 'true';
 process.env.PINECONE_API_KEY = '';
 
 // Must import AFTER env overrides.
@@ -28,6 +29,12 @@ process.env.PINECONE_API_KEY = '';
 const {
   processRetentionCleanup,
 } = require('../src/processors/retention.processor');
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { Queue, QueueEvents, Worker } = require('bullmq');
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { createConnection } = require('@workers/shared/redis');
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { QUEUE_NAMES } = require('../../../backend/src/common/queues/queue-names');
 
 const prisma = new PrismaClient();
 
@@ -65,13 +72,36 @@ async function fileExists(fullPath: string): Promise<boolean> {
 }
 
 let dbAvailable = false;
+let redisAvailable = false;
 
 beforeAll(async () => {
   try {
     await prisma.$queryRaw`SELECT 1`;
     dbAvailable = true;
   } catch (err) {
-    console.warn('[integration] Postgres not reachable, skipping all tests:', err);
+    if (process.env.SKIP_RETENTION_INTEGRATION === '1') {
+      console.warn('[integration] Postgres not reachable, skipping all tests:', err);
+      return;
+    }
+    throw new Error(
+      `Postgres is required for retention integration tests. Set SKIP_RETENTION_INTEGRATION=1 to skip explicitly. Original error: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
+  const redis = createConnection();
+  try {
+    await redis.ping();
+    redisAvailable = true;
+  } catch (err) {
+    if (process.env.SKIP_RETENTION_INTEGRATION === '1') {
+      console.warn('[integration] Redis not reachable, skipping queue-boundary tests:', err);
+      return;
+    }
+    throw new Error(
+      `Redis is required for retention integration tests. Set SKIP_RETENTION_INTEGRATION=1 to skip explicitly. Original error: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  } finally {
+    await redis.quit();
   }
 });
 
@@ -356,6 +386,56 @@ describe('retention worker - integration (real Postgres + S3 mock fs)', () => {
     expect(await fileExists(seed.attachmentFullPath)).toBe(false);
     if (seed.pdfAttachmentFullPath) {
       expect(await fileExists(seed.pdfAttachmentFullPath)).toBe(false);
+    }
+  });
+
+  it('processes project cleanup through BullMQ publish and worker consume', async () => {
+    if (!dbAvailable || !redisAvailable) return;
+
+    const seed = await seedUserAndProject({
+      tier: 'free',
+      projectCreatedAtDaysAgo: 1,
+    });
+    createdUserIds.push(seed.user.id);
+
+    const connection = createConnection();
+    const queueName = QUEUE_NAMES.RETENTION_CLEANUP;
+    const queue = new Queue(queueName, { connection });
+    const queueEvents = new QueueEvents(queueName, { connection });
+    const worker = new Worker(queueName, (job: any) => processRetentionCleanup(job), {
+      connection,
+      concurrency: 1,
+    });
+
+    try {
+      await queueEvents.waitUntilReady();
+      await worker.waitUntilReady();
+      const job = await queue.add(
+        'cleanup-project',
+        {
+          job_id: randomUUID(),
+          mode: 'project',
+          research_project_id: seed.project.id,
+          requested_by: seed.user.id,
+        },
+        { jobId: `retention-integration-project-${seed.project.id}` },
+      );
+
+      const result = await job.waitUntilFinished(queueEvents, 10000);
+
+      expect(result).toMatchObject({
+        mode: 'project',
+        research_project_id: seed.project.id,
+        deletedProject: true,
+      });
+      expect(
+        await prisma.researchProject.findUnique({ where: { id: seed.project.id } }),
+      ).toBeNull();
+    } finally {
+      await worker.close();
+      await queueEvents.close();
+      await queue.close();
+      await connection.quit();
     }
   });
 
