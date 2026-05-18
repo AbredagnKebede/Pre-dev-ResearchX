@@ -1,5 +1,6 @@
 import * as nodemailer from 'nodemailer';
 import sgMail from '@sendgrid/mail';
+import { metrics } from '../../../shared/src/metrics';
 
 interface EmailOptions {
   to: string;
@@ -42,6 +43,7 @@ async function sendViaSendGrid(options: EmailOptions): Promise<void> {
     html: options.html,
     text: options.text || options.html.replace(/<[^>]*>/g, ''),
   });
+  metrics.increment('email_provider_send_total', { provider: 'sendgrid' });
 }
 
 /**
@@ -53,21 +55,35 @@ async function sendViaSMTP(options: EmailOptions): Promise<void> {
   const smtpUser = process.env.SMTP_USER;
   const smtpPassword = process.env.SMTP_PASSWORD;
   const fromEmail = process.env.EMAIL_FROM || process.env.SMTP_FROM || smtpUser || 'noreply@researchx.com';
+  const allowUnauthenticatedSmtp =
+    process.env.NODE_ENV !== 'production' && process.env.SMTP_ALLOW_UNAUTHENTICATED === 'true';
 
-  if (!smtpUser || !smtpPassword) {
-    console.warn('[Email Service] SMTP not configured. Emails will not be sent.');
-    console.warn('[Email Service] Set SENDGRID_API_KEY or SMTP_USER/SMTP_PASSWORD to enable email sending.');
-    return;
+  if ((!smtpUser || !smtpPassword) && !allowUnauthenticatedSmtp) {
+    const allowNoop =
+      process.env.NODE_ENV !== 'production' && process.env.EMAIL_ALLOW_NOOP === 'true';
+    if (allowNoop) {
+      console.warn('[Email Service] Email provider not configured; EMAIL_ALLOW_NOOP=true so send is skipped.');
+      metrics.increment('email_provider_noop_total');
+      return;
+    }
+    metrics.increment('email_provider_config_missing_total', { provider: 'smtp' });
+    throw new Error(
+      'Email provider is not configured. Set SENDGRID_API_KEY or SMTP_USER/SMTP_PASSWORD.',
+    );
   }
 
   const transporter = nodemailer.createTransport({
     host: smtpHost,
     port: smtpPort,
     secure: smtpPort === 465,
-    auth: {
-      user: smtpUser,
-      pass: smtpPassword,
-    },
+    ...(allowUnauthenticatedSmtp
+      ? {}
+      : {
+          auth: {
+            user: smtpUser,
+            pass: smtpPassword,
+          },
+        }),
   });
 
   await transporter.sendMail({
@@ -77,5 +93,6 @@ async function sendViaSMTP(options: EmailOptions): Promise<void> {
     html: options.html,
     text: options.text || options.html.replace(/<[^>]*>/g, ''),
   });
+  metrics.increment('email_provider_send_total', { provider: 'smtp' });
 }
 
