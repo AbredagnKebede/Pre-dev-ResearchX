@@ -1326,7 +1326,7 @@ DELETE /api/v1/users/me
 - Soft-delete: sets `users.status = 'deleted'`, anonymizes PII
 - 30-day grace period for recovery (user can contact support)
 - After 30 days: hard-delete all user data, research projects, S3 artifacts
-- Triggers `retention:cleanup` job for immediate processing
+- Triggers `retention-cleanup` job for immediate processing
 
 **Request/Response Examples:**
 
@@ -1669,7 +1669,7 @@ All jobs MUST be **idempotent**. Use `job_id` as idempotency key and store proce
 - `research:submissions`: `attempts: 2` (expensive LLM calls)
 - `notifications:email`: `attempts: 5, delay: 2000`
 - `pdf:generation`: `attempts: 3, delay: 10000`
-- `retention:cleanup`: `attempts: 1` (idempotent, will retry next day)
+- `retention-cleanup`: `attempts: 1` (idempotent, will retry next day)
 
 ```json
 {
@@ -1745,7 +1745,7 @@ All jobs MUST be **idempotent**. Use `job_id` as idempotency key and store proce
 }
 ```
 
-**Queue: `retention:cleanup`**
+**Queue: `retention-cleanup`**
 
 *Supports two modes: per-user (immediate) or batch (scheduled).*
 
@@ -2288,7 +2288,7 @@ monitoring:scrape         # Web scraping tasks
 embeddings:generate       # Chunk + embed (Pinecone) for RAG
 notifications:email       # Email notifications
 digests:weekly            # Weekly monitoring digests
-retention:cleanup         # Daily retention enforcement (delete expired projects)
+retention-cleanup         # Daily retention enforcement (delete expired projects)
 ```
 
 #### 8.1.3 Pinecone (Vector Database)
