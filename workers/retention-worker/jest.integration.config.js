@@ -13,6 +13,9 @@ module.exports = {
       },
     ],
   },
+  moduleNameMapper: {
+    '^@workers/shared/(.*)$': '<rootDir>/../shared/src/$1',
+  },
   moduleFileExtensions: ['ts', 'js', 'json'],
   testTimeout: 60000,
   maxWorkers: 1,
