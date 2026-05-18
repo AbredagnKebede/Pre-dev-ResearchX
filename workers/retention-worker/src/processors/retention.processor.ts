@@ -3,8 +3,11 @@ import { Prisma, PrismaClient } from '@prisma/client';
 import {
   deletePineconeVectorsByProject,
   deleteS3Keys,
+  getPineconeVectorIdsForProject,
   getS3KeysForProject,
 } from '../services/artifact-cleanup.service';
+import { createLogger } from '@workers/shared/logger';
+import { metrics } from '@workers/shared/metrics';
 
 type RetentionMode = 'user' | 'batch' | 'project';
 type SupportedTier = 'free' | 'basic' | 'premium';
@@ -81,6 +84,29 @@ const RETENTION_DAYS: Record<SupportedTier, number> = {
 
 const HARD_DELETE_DELAY_MS = 30 * 24 * 60 * 60 * 1000;
 const prisma = new PrismaClient();
+const logger = createLogger('retention-worker');
+
+type CleanupSubjectType = 'user' | 'project';
+type CleanupPhase =
+  | 'queued'
+  | 'soft_deleted'
+  | 'hard_delete_started'
+  | 'artifacts_planned'
+  | 's3_deleted'
+  | 'vectors_deleted'
+  | 'db_deleted'
+  | 'completed'
+  | 'skipped'
+  | 'failed'
+  | 'quarantined';
+
+type CleanupRunInput = {
+  jobId?: string;
+  mode: RetentionMode;
+  subjectType: CleanupSubjectType;
+  subjectId: string;
+  metadata?: Prisma.InputJsonValue;
+};
 
 function isTier(value: unknown): value is SupportedTier {
   return value === 'free' || value === 'basic' || value === 'premium';
@@ -91,6 +117,102 @@ function isNotFoundError(error: unknown): boolean {
     error instanceof Prisma.PrismaClientKnownRequestError &&
     error.code === 'P2025'
   );
+}
+
+function cleanupRunKey(input: CleanupRunInput): string {
+  return [
+    input.jobId ?? `${input.mode}:${input.subjectType}:${input.subjectId}`,
+    input.mode,
+    input.subjectType,
+    input.subjectId,
+  ].join(':');
+}
+
+function serializeError(error: unknown): string {
+  if (error instanceof Error) {
+    return error.message;
+  }
+  return String(error);
+}
+
+async function startCleanupRun(input: CleanupRunInput): Promise<string> {
+  const idempotencyKey = cleanupRunKey(input);
+  await prisma.retentionCleanupRun.upsert({
+    where: { idempotencyKey },
+    create: {
+      idempotencyKey,
+      jobId: input.jobId,
+      mode: input.mode,
+      subjectType: input.subjectType,
+      subjectId: input.subjectId,
+      status: 'running',
+      phase: 'queued',
+      attemptsMade: 1,
+      metadata: input.metadata ?? Prisma.DbNull,
+      startedAt: new Date(),
+    },
+    update: {
+      status: 'running',
+      phase: 'queued',
+      attemptsMade: { increment: 1 },
+      lastError: null,
+      metadata: input.metadata ?? undefined,
+      startedAt: new Date(),
+      completedAt: null,
+    },
+  });
+  metrics.increment('retention_cleanup_started_total', {
+    mode: input.mode,
+    subject_type: input.subjectType,
+  });
+  return idempotencyKey;
+}
+
+async function updateCleanupRun(
+  idempotencyKey: string,
+  phase: CleanupPhase,
+  data: Omit<Prisma.RetentionCleanupRunUpdateInput, 'phase'>,
+): Promise<void> {
+  await prisma.retentionCleanupRun.update({
+    where: { idempotencyKey },
+    data: {
+      ...data,
+      phase,
+    },
+  });
+}
+
+async function completeCleanupRun(
+  idempotencyKey: string,
+  phase: CleanupPhase,
+  data: Omit<Prisma.RetentionCleanupRunUpdateInput, 'phase' | 'status' | 'completedAt'> = {},
+): Promise<void> {
+  await prisma.retentionCleanupRun.update({
+    where: { idempotencyKey },
+    data: {
+      ...data,
+      status: phase === 'skipped' ? 'skipped' : 'completed',
+      phase,
+      completedAt: new Date(),
+      lastError: null,
+    },
+  });
+}
+
+async function failCleanupRun(
+  idempotencyKey: string,
+  error: unknown,
+  phase: CleanupPhase,
+): Promise<void> {
+  await prisma.retentionCleanupRun.update({
+    where: { idempotencyKey },
+    data: {
+      status: phase === 'quarantined' ? 'quarantined' : 'failed',
+      phase,
+      lastError: serializeError(error),
+      nextRetryAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+    },
+  });
 }
 
 function parseRetentionJobData(job: Job): RetentionCleanupJobData {
@@ -168,49 +290,110 @@ function parseRetentionJobData(job: Job): RetentionCleanupJobData {
   };
 }
 
-async function deleteProjectWithArtifacts(projectId: string): Promise<{
+async function deleteProjectWithArtifacts(
+  projectId: string,
+  input: {
+    jobId?: string;
+    mode: RetentionMode;
+    requestedBy?: string;
+  },
+): Promise<{
   deletedProject: boolean;
   s3KeysDeleted: number;
   vectorsDeleted: number;
 }> {
+  const runKey = await startCleanupRun({
+    jobId: input.jobId,
+    mode: input.mode,
+    subjectType: 'project',
+    subjectId: projectId,
+    metadata: input.requestedBy ? { requested_by: input.requestedBy } : undefined,
+  });
   let s3KeysDeleted = 0;
   let vectorsDeleted = 0;
+  let failurePhase: CleanupPhase = 'quarantined';
 
   try {
     const s3Keys = await getS3KeysForProject(prisma, projectId);
+    const vectorIds = await getPineconeVectorIdsForProject(prisma, projectId);
+    await updateCleanupRun(runKey, 'artifacts_planned', {
+      s3KeysPlanned: s3Keys,
+      vectorsPlanned: vectorIds,
+    });
+
     s3KeysDeleted = await deleteS3Keys(s3Keys);
-  } catch (error) {
-    console.error(`[Retention Cleanup] S3 cleanup failed for project ${projectId}:`, error);
-  }
+    await updateCleanupRun(runKey, 's3_deleted', {
+      s3KeysDeleted,
+    });
 
-  try {
     vectorsDeleted = await deletePineconeVectorsByProject(prisma, projectId);
-  } catch (error) {
-    console.error(`[Retention Cleanup] Pinecone cleanup failed for project ${projectId}:`, error);
-  }
+    await updateCleanupRun(runKey, 'vectors_deleted', {
+      vectorsDeleted,
+    });
 
-  try {
+    failurePhase = 'failed';
     await prisma.researchProject.delete({
       where: { id: projectId },
     });
+    await completeCleanupRun(runKey, 'completed', {
+      s3KeysDeleted,
+      vectorsDeleted,
+    });
+    metrics.increment('retention_cleanup_completed_total', {
+      mode: input.mode,
+      subject_type: 'project',
+    });
+    metrics.increment('retention_s3_keys_deleted_total', { mode: input.mode }, s3KeysDeleted);
+    metrics.increment('retention_vectors_deleted_total', { mode: input.mode }, vectorsDeleted);
+    metrics.increment('retention_db_rows_deleted_total', {
+      mode: input.mode,
+      subject_type: 'project',
+    });
     return { deletedProject: true, s3KeysDeleted, vectorsDeleted };
   } catch (error) {
-    if (!isNotFoundError(error)) {
-      throw error;
+    if (isNotFoundError(error)) {
+      await completeCleanupRun(runKey, 'skipped', {
+        s3KeysDeleted,
+        vectorsDeleted,
+        metadata: { reason: 'project_not_found' },
+      });
+      return { deletedProject: false, s3KeysDeleted, vectorsDeleted };
     }
-    return { deletedProject: false, s3KeysDeleted, vectorsDeleted };
+
+    await failCleanupRun(runKey, error, failurePhase);
+    metrics.increment('retention_cleanup_failed_total', {
+      mode: input.mode,
+      subject_type: 'project',
+    });
+    logger.error('Project retention cleanup failed', {
+      researchProjectId: projectId,
+      jobId: input.jobId,
+      error: error instanceof Error ? error : new Error(String(error)),
+    });
+    throw error;
   }
 }
 
 export async function processUserDeletion(
   jobData: UserRetentionJobData,
 ): Promise<RetentionResult> {
+  const runKey = await startCleanupRun({
+    jobId: jobData.job_id,
+    mode: 'user',
+    subjectType: 'user',
+    subjectId: jobData.user_id,
+    metadata: { hard_delete: jobData.hard_delete },
+  });
+
   const user = await prisma.user.findUnique({
     where: { id: jobData.user_id },
     select: { id: true, status: true, deletedAt: true },
   });
 
   if (!user) {
+    await completeCleanupRun(runKey, 'skipped', {
+      metadata: { reason: 'user_not_found', hard_delete: jobData.hard_delete },
+    });
     return {
       mode: 'user',
       user_id: jobData.user_id,
@@ -251,6 +434,13 @@ export async function processUserDeletion(
       });
     });
 
+    await completeCleanupRun(runKey, 'soft_deleted');
+    metrics.increment('retention_cleanup_completed_total', {
+      mode: 'user',
+      subject_type: 'user',
+      hard_delete: false,
+    });
+
     return {
       mode: 'user',
       user_id: user.id,
@@ -264,6 +454,9 @@ export async function processUserDeletion(
   const now = Date.now();
   const deletedAtMs = user.deletedAt?.getTime() ?? 0;
   if (user.status !== 'deleted' || !user.deletedAt || now - deletedAtMs < HARD_DELETE_DELAY_MS) {
+    await completeCleanupRun(runKey, 'skipped', {
+      metadata: { reason: 'user_not_hard_delete_eligible', hard_delete: true },
+    });
     return {
       mode: 'user',
       user_id: user.id,
@@ -285,21 +478,57 @@ export async function processUserDeletion(
   let s3KeysDeleted = 0;
   let vectorsDeleted = 0;
 
-  for (const project of projects) {
-    const projectResult = await deleteProjectWithArtifacts(project.id);
-    if (projectResult.deletedProject) {
-      projectsDeleted += 1;
-    }
-    s3KeysDeleted += projectResult.s3KeysDeleted;
-    vectorsDeleted += projectResult.vectorsDeleted;
-  }
-
   try {
+    await updateCleanupRun(runKey, 'hard_delete_started', {
+      metadata: { project_count: projects.length, hard_delete: true },
+    });
+
+    for (const project of projects) {
+      const projectResult = await deleteProjectWithArtifacts(project.id, {
+        jobId: jobData.job_id,
+        mode: 'user',
+      });
+      if (projectResult.deletedProject) {
+        projectsDeleted += 1;
+      }
+      s3KeysDeleted += projectResult.s3KeysDeleted;
+      vectorsDeleted += projectResult.vectorsDeleted;
+    }
+
+    await prisma.teamMember.updateMany({
+      where: { invitedBy: user.id },
+      data: { invitedBy: null },
+    });
     await prisma.user.delete({
       where: { id: user.id },
     });
+    await completeCleanupRun(runKey, 'completed', {
+      s3KeysDeleted,
+      vectorsDeleted,
+      metadata: { projects_deleted: projectsDeleted, hard_delete: true },
+    });
+    metrics.increment('retention_cleanup_completed_total', {
+      mode: 'user',
+      subject_type: 'user',
+      hard_delete: true,
+    });
+    metrics.increment('retention_db_rows_deleted_total', {
+      mode: 'user',
+      subject_type: 'user',
+    });
   } catch (error) {
-    if (!isNotFoundError(error)) {
+    if (isNotFoundError(error)) {
+      await completeCleanupRun(runKey, 'skipped', {
+        s3KeysDeleted,
+        vectorsDeleted,
+        metadata: { reason: 'user_not_found_after_projects', hard_delete: true },
+      });
+    } else {
+      await failCleanupRun(runKey, error, 'failed');
+      metrics.increment('retention_cleanup_failed_total', {
+        mode: 'user',
+        subject_type: 'user',
+      });
       throw error;
     }
   }
@@ -393,7 +622,10 @@ export async function processBatchCleanup(
 
   for (const projectId of projectIds) {
     try {
-      const projectResult = await deleteProjectWithArtifacts(projectId);
+      const projectResult = await deleteProjectWithArtifacts(projectId, {
+        jobId: jobData.job_id,
+        mode: 'batch',
+      });
       if (projectResult.deletedProject) {
         projectsDeleted += 1;
         deletedProjectIds.push(projectId);
@@ -401,7 +633,12 @@ export async function processBatchCleanup(
       s3KeysDeleted += projectResult.s3KeysDeleted;
       vectorsDeleted += projectResult.vectorsDeleted;
     } catch (error) {
-      console.error(`[Retention Cleanup] Batch cleanup failed for project ${projectId}:`, error);
+      logger.error('Batch retention cleanup failed for project', {
+        researchProjectId: projectId,
+        jobId: jobData.job_id,
+        tier: jobData.tier,
+        error: error instanceof Error ? error : new Error(String(error)),
+      });
       failedProjectIds.push(projectId);
     }
   }
@@ -422,7 +659,11 @@ export async function processBatchCleanup(
 export async function processProjectCleanup(
   jobData: ProjectRetentionJobData,
 ): Promise<RetentionResult> {
-  const projectResult = await deleteProjectWithArtifacts(jobData.research_project_id);
+  const projectResult = await deleteProjectWithArtifacts(jobData.research_project_id, {
+    jobId: jobData.job_id,
+    mode: 'project',
+    requestedBy: jobData.requested_by,
+  });
 
   if (!projectResult.deletedProject) {
     return {

@@ -16,7 +16,9 @@ type MockTx = {
 
 type PrismaMocks = {
   user: { findUnique: jest.Mock; update: jest.Mock; delete: jest.Mock };
+  teamMember: { updateMany: jest.Mock };
   researchProject: { findMany: jest.Mock; delete: jest.Mock };
+  retentionCleanupRun: { upsert: jest.Mock; update: jest.Mock };
   $transaction: jest.Mock;
 };
 
@@ -26,9 +28,16 @@ const prismaMocks: PrismaMocks = {
     update: jest.fn(),
     delete: jest.fn(),
   },
+  teamMember: {
+    updateMany: jest.fn(),
+  },
   researchProject: {
     findMany: jest.fn(),
     delete: jest.fn(),
+  },
+  retentionCleanupRun: {
+    upsert: jest.fn(),
+    update: jest.fn(),
   },
   $transaction: jest.fn(),
 };
@@ -63,11 +72,29 @@ jest.mock('@prisma/client', () => ({
 
 const artifactMocks = {
   getS3KeysForProject: jest.fn(),
+  getPineconeVectorIdsForProject: jest.fn(),
   deleteS3Keys: jest.fn(),
   deletePineconeVectorsByProject: jest.fn(),
 };
 
 jest.mock('../services/artifact-cleanup.service', () => artifactMocks);
+
+jest.mock('@workers/shared/logger', () => ({
+  createLogger: jest.fn(() => ({
+    error: jest.fn(),
+    info: jest.fn(),
+    warn: jest.fn(),
+    debug: jest.fn(),
+    child: jest.fn().mockReturnThis(),
+  })),
+}));
+
+jest.mock('@workers/shared/metrics', () => ({
+  metrics: {
+    increment: jest.fn(),
+    observe: jest.fn(),
+  },
+}));
 
 import {
   processRetentionCleanup,
@@ -91,8 +118,13 @@ function resetAll() {
   prismaMocks.user.findUnique.mockReset();
   prismaMocks.user.update.mockReset();
   prismaMocks.user.delete.mockReset();
+  prismaMocks.teamMember.updateMany.mockReset();
   prismaMocks.researchProject.findMany.mockReset();
   prismaMocks.researchProject.delete.mockReset();
+  prismaMocks.retentionCleanupRun.upsert.mockReset();
+  prismaMocks.retentionCleanupRun.update.mockReset();
+  prismaMocks.retentionCleanupRun.upsert.mockResolvedValue({});
+  prismaMocks.retentionCleanupRun.update.mockResolvedValue({});
   prismaMocks.$transaction.mockImplementation(async (fn: (tx: MockTx) => Promise<unknown>) =>
     fn({
       user: { update: prismaMocks.user.update },
@@ -100,8 +132,13 @@ function resetAll() {
     } as MockTx),
   );
   artifactMocks.getS3KeysForProject.mockReset();
+  artifactMocks.getPineconeVectorIdsForProject.mockReset();
   artifactMocks.deleteS3Keys.mockReset();
   artifactMocks.deletePineconeVectorsByProject.mockReset();
+  artifactMocks.getS3KeysForProject.mockResolvedValue([]);
+  artifactMocks.getPineconeVectorIdsForProject.mockResolvedValue([]);
+  artifactMocks.deleteS3Keys.mockResolvedValue(0);
+  artifactMocks.deletePineconeVectorsByProject.mockResolvedValue(0);
 }
 
 beforeEach(resetAll);
@@ -161,6 +198,20 @@ describe('processRetentionCleanup - input validation', () => {
         makeJob({ mode: 'project', research_project_id: 'p1', requested_by: 123 }),
       ),
     ).rejects.toThrow(/requested_by must be string/);
+  });
+
+  it('accepts job_id on user payloads and uses it as the ledger key', async () => {
+    prismaMocks.user.findUnique.mockResolvedValue(null);
+
+    await processRetentionCleanup(
+      makeJob({ job_id: 'job-user-1', mode: 'user', user_id: 'missing', hard_delete: false }),
+    );
+
+    expect(prismaMocks.retentionCleanupRun.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { idempotencyKey: 'job-user-1:user:user:missing' },
+      }),
+    );
   });
 });
 
@@ -309,7 +360,7 @@ describe('processUserDeletion - hard delete eligibility', () => {
     expect(s3Order).toBeLessThan(dbOrder);
   });
 
-  it('continues hard delete even if S3 cleanup throws for one project', async () => {
+  it('does not hard delete DB rows when S3 cleanup throws for one project', async () => {
     prismaMocks.user.findUnique.mockResolvedValue({
       id: 'u6',
       status: 'deleted',
@@ -321,16 +372,25 @@ describe('processUserDeletion - hard delete eligibility', () => {
     prismaMocks.researchProject.delete.mockResolvedValue({});
     prismaMocks.user.delete.mockResolvedValue({});
 
-    const result = await processUserDeletion({
-      mode: 'user',
-      user_id: 'u6',
-      hard_delete: true,
-    });
+    await expect(
+      processUserDeletion({
+        mode: 'user',
+        user_id: 'u6',
+        hard_delete: true,
+      }),
+    ).rejects.toThrow('S3 outage');
 
-    expect(result).toMatchObject({ projectsDeleted: 1, s3KeysDeleted: 0 });
-    expect(prismaMocks.researchProject.delete).toHaveBeenCalledWith({
-      where: { id: 'p1' },
-    });
+    expect(prismaMocks.researchProject.delete).not.toHaveBeenCalled();
+    expect(prismaMocks.user.delete).not.toHaveBeenCalled();
+    expect(prismaMocks.retentionCleanupRun.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: 'quarantined',
+          phase: 'quarantined',
+          lastError: 'S3 outage',
+        }),
+      }),
+    );
   });
 
   it('treats P2025 on user.delete as success (idempotent)', async () => {
@@ -557,6 +617,44 @@ describe('processBatchCleanup - dry run vs real delete', () => {
       batchProcessed: 1,
     });
   });
+
+  it('uses default batch options when optional fields are omitted', async () => {
+    prismaMocks.researchProject.findMany.mockResolvedValue([]);
+
+    const result = await processBatchCleanup({
+      mode: 'batch',
+      tier: 'premium',
+    });
+
+    expect(result).toMatchObject({
+      dry_run: false,
+      batchProcessed: 0,
+    });
+    expect(prismaMocks.researchProject.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        take: 100,
+      }),
+    );
+  });
+
+  it('collects failedProjectIds when a batch project throws a non-Error value', async () => {
+    prismaMocks.researchProject.findMany.mockResolvedValue([{ id: 'p1' }]);
+    artifactMocks.getS3KeysForProject.mockRejectedValue('S3 string outage');
+
+    const result = await processBatchCleanup({
+      mode: 'batch',
+      tier: 'free',
+      batch_size: 100,
+      dry_run: false,
+    });
+
+    expect(result).toMatchObject({
+      projectsDeleted: 0,
+      failedProjectIds: ['p1'],
+      batchProcessed: 1,
+    });
+    expect(prismaMocks.researchProject.delete).not.toHaveBeenCalled();
+  });
 });
 
 describe('processProjectCleanup', () => {
@@ -628,6 +726,51 @@ describe('processProjectCleanup', () => {
       }),
     ).rejects.toThrow(/db offline/);
   });
+
+  it('does not delete the project row when Pinecone cleanup fails', async () => {
+    artifactMocks.getS3KeysForProject.mockResolvedValue(['a.pdf']);
+    artifactMocks.deleteS3Keys.mockResolvedValue(1);
+    artifactMocks.deletePineconeVectorsByProject.mockRejectedValue(new Error('Pinecone outage'));
+
+    await expect(
+      processProjectCleanup({
+        mode: 'project',
+        research_project_id: 'p4',
+      }),
+    ).rejects.toThrow(/Pinecone outage/);
+
+    expect(prismaMocks.researchProject.delete).not.toHaveBeenCalled();
+    expect(prismaMocks.retentionCleanupRun.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          status: 'quarantined',
+          phase: 'quarantined',
+          lastError: 'Pinecone outage',
+        }),
+      }),
+    );
+  });
+
+  it('serializes non-Error cleanup failures into the ledger', async () => {
+    artifactMocks.getS3KeysForProject.mockResolvedValue(['a.pdf']);
+    artifactMocks.deleteS3Keys.mockRejectedValue('S3 string failure');
+
+    await expect(
+      processProjectCleanup({
+        mode: 'project',
+        research_project_id: 'p5',
+      }),
+    ).rejects.toBe('S3 string failure');
+
+    expect(prismaMocks.retentionCleanupRun.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          lastError: 'S3 string failure',
+          status: 'quarantined',
+        }),
+      }),
+    );
+  });
 });
 
 describe('processRetentionCleanup - dispatcher', () => {
@@ -666,6 +809,40 @@ describe('processRetentionCleanup - dispatcher', () => {
       research_project_id: 'p4',
       requested_by: 'u4',
       deletedProject: true,
+    });
+  });
+
+  it('dispatches project jobs with job_id and no requested_by', async () => {
+    prismaMocks.researchProject.delete.mockResolvedValue({});
+
+    const result = await processRetentionCleanup(
+      makeJob({ job_id: 'job-project-1', mode: 'project', research_project_id: 'p-job' }),
+    );
+
+    expect(result).toMatchObject({
+      mode: 'project',
+      research_project_id: 'p-job',
+      deletedProject: true,
+    });
+    expect(prismaMocks.retentionCleanupRun.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { idempotencyKey: 'job-project-1:project:project:p-job' },
+      }),
+    );
+  });
+
+  it('dispatches batch jobs with job_id and default optional fields', async () => {
+    prismaMocks.researchProject.findMany.mockResolvedValue([]);
+
+    const result = await processRetentionCleanup(
+      makeJob({ job_id: 'job-batch-1', mode: 'batch', tier: 'basic' }),
+    );
+
+    expect(result).toMatchObject({
+      mode: 'batch',
+      tier: 'basic',
+      dry_run: false,
+      batchProcessed: 0,
     });
   });
 });
