@@ -1,4 +1,8 @@
-import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import {
   InviteAssignableProjectRole,
@@ -23,11 +27,12 @@ type AccessProjectRecord = {
 
 @Injectable()
 export class ResearchProjectAccessService {
+  /* istanbul ignore next -- Nest DI constructor parameter metadata has no runtime branch behavior. */
   constructor(private readonly prisma: PrismaService) {}
 
   async getAccessContext(
     researchProjectId: string,
-    userId: string,
+    userId: string
   ): Promise<ProjectAccessContext> {
     const project = await this.loadProjectMembership(researchProjectId, userId);
     if (project.status === 'deletion_pending') {
@@ -36,7 +41,9 @@ export class ResearchProjectAccessService {
     const role = this.resolveRole(project, userId);
 
     if (!role) {
-      throw new ForbiddenException('You do not have access to this research project');
+      throw new ForbiddenException(
+        'You do not have access to this research project'
+      );
     }
 
     return {
@@ -49,7 +56,10 @@ export class ResearchProjectAccessService {
     };
   }
 
-  async getUserRole(researchProjectId: string, userId: string): Promise<ProjectRole | null> {
+  async getUserRole(
+    researchProjectId: string,
+    userId: string
+  ): Promise<ProjectRole | null> {
     const project = await this.prisma.researchProject.findUnique({
       where: { id: researchProjectId },
       select: {
@@ -77,49 +87,78 @@ export class ResearchProjectAccessService {
 
   async assertCanReadProject(
     researchProjectId: string,
-    userId: string,
+    userId: string
   ): Promise<ProjectAccessContext> {
     return this.assertCapability(researchProjectId, userId, 'project:read');
   }
 
+  async assertCanUploadAttachment(
+    researchProjectId: string,
+    userId: string
+  ): Promise<ProjectAccessContext> {
+    return this.assertCapability(
+      researchProjectId,
+      userId,
+      'attachment:upload'
+    );
+  }
+
+  async assertCanReadAttachment(
+    researchProjectId: string,
+    userId: string
+  ): Promise<ProjectAccessContext> {
+    return this.assertCapability(researchProjectId, userId, 'attachment:read');
+  }
+
+  async assertCanDownloadAttachment(
+    researchProjectId: string,
+    userId: string
+  ): Promise<ProjectAccessContext> {
+    return this.assertCapability(
+      researchProjectId,
+      userId,
+      'attachment:download'
+    );
+  }
+
   async assertCanDownloadReport(
     researchProjectId: string,
-    userId: string,
+    userId: string
   ): Promise<ProjectAccessContext> {
     return this.assertCapability(researchProjectId, userId, 'report:download');
   }
 
   async assertCanCreateComment(
     researchProjectId: string,
-    userId: string,
+    userId: string
   ): Promise<ProjectAccessContext> {
     return this.assertCapability(researchProjectId, userId, 'comment:create');
   }
 
   async assertCanRequestRefinement(
     researchProjectId: string,
-    userId: string,
+    userId: string
   ): Promise<ProjectAccessContext> {
     return this.assertCapability(researchProjectId, userId, 'research:refine');
   }
 
   async assertCanManageMembers(
     researchProjectId: string,
-    userId: string,
+    userId: string
   ): Promise<ProjectAccessContext> {
     return this.assertCapability(researchProjectId, userId, 'member:manage');
   }
 
   async assertCanDeleteProject(
     researchProjectId: string,
-    userId: string,
+    userId: string
   ): Promise<ProjectAccessContext> {
     return this.assertCapability(researchProjectId, userId, 'research:delete');
   }
 
   async assertCanRollbackVersion(
     researchProjectId: string,
-    userId: string,
+    userId: string
   ): Promise<ProjectAccessContext> {
     return this.assertCapability(researchProjectId, userId, 'version:rollback');
   }
@@ -127,28 +166,42 @@ export class ResearchProjectAccessService {
   async assertCanGrantInviteRole(
     researchProjectId: string,
     userId: string,
-    inviteRole: InviteAssignableProjectRole,
+    inviteRole: InviteAssignableProjectRole
   ): Promise<ProjectAccessContext> {
-    const context = await this.assertCapability(researchProjectId, userId, 'invite:create');
+    const context = await this.assertCapability(
+      researchProjectId,
+      userId,
+      'invite:create'
+    );
     const grantCapability = grantCapabilityForRole(inviteRole);
 
     if (!context.capabilities.has(grantCapability)) {
-      throw new ForbiddenException(`You do not have permission to invite ${inviteRole} members`);
+      throw new ForbiddenException(
+        `You do not have permission to invite ${inviteRole} members`
+      );
     }
 
     return context;
   }
 
-  canUpdateComment(context: ProjectAccessContext, commentAuthorId: string): boolean {
+  canUpdateComment(
+    context: ProjectAccessContext,
+    commentAuthorId: string
+  ): boolean {
     return (
-      (context.userId === commentAuthorId && context.capabilities.has('comment:update_own')) ||
+      (context.userId === commentAuthorId &&
+        context.capabilities.has('comment:update_own')) ||
       context.capabilities.has('comment:moderate')
     );
   }
 
-  canDeleteComment(context: ProjectAccessContext, commentAuthorId: string): boolean {
+  canDeleteComment(
+    context: ProjectAccessContext,
+    commentAuthorId: string
+  ): boolean {
     return (
-      (context.userId === commentAuthorId && context.capabilities.has('comment:delete_own')) ||
+      (context.userId === commentAuthorId &&
+        context.capabilities.has('comment:delete_own')) ||
       context.capabilities.has('comment:moderate')
     );
   }
@@ -156,16 +209,21 @@ export class ResearchProjectAccessService {
   private async assertCapability(
     researchProjectId: string,
     userId: string,
-    capability: ProjectCapability,
+    capability: ProjectCapability
   ): Promise<ProjectAccessContext> {
     const project = await this.loadProjectMembership(researchProjectId, userId);
-    if (project.status === 'deletion_pending' && capability !== 'research:delete') {
+    if (
+      project.status === 'deletion_pending' &&
+      capability !== 'research:delete'
+    ) {
       throw new NotFoundException('Research project not found');
     }
 
     const role = this.resolveRole(project, userId);
     if (!role) {
-      throw new ForbiddenException('You do not have access to this research project');
+      throw new ForbiddenException(
+        'You do not have access to this research project'
+      );
     }
 
     const context: ProjectAccessContext = {
@@ -177,14 +235,16 @@ export class ResearchProjectAccessService {
       capabilities: capabilitiesForRole(role),
     };
     if (!context.capabilities.has(capability)) {
-      throw new ForbiddenException('You do not have permission to perform this action');
+      throw new ForbiddenException(
+        'You do not have permission to perform this action'
+      );
     }
     return context;
   }
 
   private async loadProjectMembership(
     researchProjectId: string,
-    userId: string,
+    userId: string
   ): Promise<AccessProjectRecord> {
     const project = await this.prisma.researchProject.findUnique({
       where: { id: researchProjectId },
@@ -214,13 +274,20 @@ export class ResearchProjectAccessService {
     return project;
   }
 
-  private resolveRole(project: AccessProjectRecord, userId: string): ProjectRole | null {
+  private resolveRole(
+    project: AccessProjectRecord,
+    userId: string
+  ): ProjectRole | null {
     if (project.ownerId === userId) {
       return 'owner';
     }
 
     const membership = project.teamMembers[0];
-    if (!membership || membership.status !== 'active' || !isProjectRole(membership.role)) {
+    if (
+      !membership ||
+      membership.status !== 'active' ||
+      !isProjectRole(membership.role)
+    ) {
       return null;
     }
 

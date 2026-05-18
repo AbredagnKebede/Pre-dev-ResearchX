@@ -4,6 +4,9 @@ export type InviteAssignableProjectRole = Exclude<ProjectRole, 'owner'>;
 
 export type ProjectCapability =
   | 'project:read'
+  | 'attachment:upload'
+  | 'attachment:read'
+  | 'attachment:download'
   | 'report:download'
   | 'comment:create'
   | 'comment:update_own'
@@ -30,6 +33,9 @@ export interface ProjectAccessContext {
 const ROLE_CAPABILITIES: Record<ProjectRole, readonly ProjectCapability[]> = {
   owner: [
     'project:read',
+    'attachment:upload',
+    'attachment:read',
+    'attachment:download',
     'report:download',
     'comment:create',
     'comment:update_own',
@@ -46,6 +52,9 @@ const ROLE_CAPABILITIES: Record<ProjectRole, readonly ProjectCapability[]> = {
   ],
   editor: [
     'project:read',
+    'attachment:upload',
+    'attachment:read',
+    'attachment:download',
     'report:download',
     'comment:create',
     'comment:update_own',
@@ -57,6 +66,8 @@ const ROLE_CAPABILITIES: Record<ProjectRole, readonly ProjectCapability[]> = {
   ],
   viewer: [
     'project:read',
+    'attachment:read',
+    'attachment:download',
     'report:download',
   ],
   commenter: [
@@ -67,15 +78,24 @@ const ROLE_CAPABILITIES: Record<ProjectRole, readonly ProjectCapability[]> = {
   ],
 };
 
-export function capabilitiesForRole(role: ProjectRole): ReadonlySet<ProjectCapability> {
+export function capabilitiesForRole(
+  role: ProjectRole
+): ReadonlySet<ProjectCapability> {
   return new Set(ROLE_CAPABILITIES[role]);
 }
 
 export function isProjectRole(value: string): value is ProjectRole {
-  return value === 'owner' || value === 'editor' || value === 'viewer' || value === 'commenter';
+  return (
+    value === 'owner' ||
+    value === 'editor' ||
+    value === 'viewer' ||
+    value === 'commenter'
+  );
 }
 
-export function grantCapabilityForRole(role: InviteAssignableProjectRole): ProjectCapability {
+export function grantCapabilityForRole(
+  role: InviteAssignableProjectRole
+): ProjectCapability {
   switch (role) {
     case 'editor':
       return 'invite:grant_editor';
