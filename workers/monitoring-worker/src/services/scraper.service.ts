@@ -1,6 +1,7 @@
 import * as crypto from 'crypto';
-import cheerio from 'cheerio';
+import * as cheerio from 'cheerio';
 import type { AnyNode } from 'domhandler';
+import { UrlSafetyService } from './url-safety.service';
 
 export interface NewsArticle {
   title: string;
@@ -17,13 +18,16 @@ export interface RegulatoryUpdate {
 }
 
 export class ScraperService {
+  constructor(private readonly urlSafety = new UrlSafetyService()) {}
+
   async scrapeWithPlaywright(url: string): Promise<string> {
+    const safeUrl = await this.urlSafety.assertSafeHttpUrl(url);
     const playwright = await import('playwright');
     const browser = await playwright.chromium.launch({ headless: true });
     const page = await browser.newPage();
 
     try {
-      await page.goto(url, { waitUntil: 'networkidle', timeout: 30000 });
+      await page.goto(safeUrl, { waitUntil: 'networkidle', timeout: 30000 });
       const content = await page.content();
       await browser.close();
       return content;
@@ -34,18 +38,29 @@ export class ScraperService {
   }
 
   async scrapeWithCheerio(url: string): Promise<string> {
-    const response = await fetch(url, {
+    const safeUrl = await this.urlSafety.assertSafeHttpUrl(url);
+    const response = await fetch(safeUrl, {
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
       },
       signal: AbortSignal.timeout(30000),
+      redirect: 'error',
     });
 
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}: ${response.statusText}`);
     }
 
+    const contentLength = Number(response.headers.get('content-length') || 0);
+    if (contentLength > 2_000_000) {
+      throw new Error('Response exceeds maximum monitoring scrape size');
+    }
+
     const html = await response.text();
+    if (html.length > 2_000_000) {
+      throw new Error('Response exceeds maximum monitoring scrape size');
+    }
+
     const $ = cheerio.load(html);
     
     $('script, style, nav, header, footer').remove();
