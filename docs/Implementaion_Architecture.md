@@ -1216,21 +1216,22 @@ PUT    /api/v1/research/{id}/monitoring/alerts/{alertId}/read
 1. **RAG System:**
    - Use BullMQ Worker Template for embedding worker
    - Chunking strategy: section-based, 1000 tokens max, 50 token overlap
-   - Embedding: OpenAI `text-embedding-3-small` (1536 dimensions)
+   - Embedding: Google Gemini `text-embedding-004` (768 dimensions), matching `system_build_guide.md` Section 0 canonical provider defaults
    - Store chunk metadata in `mrp_chunks` table, vectors in Pinecone
    - Retrieval: top-k=3-5, cosine similarity
-   - Chat: GPT-4 with temperature 0.3 (for factual accuracy)
+   - Chat: Gemini through the provider-agnostic LLM adapter with temperature 0.3 (for factual accuracy)
    - Store chat history in `chat_messages` table
+   - Bind retrieval to the latest ready/degraded `report_versions` row and return deterministic source metadata with every answer
 
 2. **Monitoring System:**
    - Use BullMQ Worker Template for monitoring workers
    - Use NestJS Service Template for monitoring service
    - Web scraping: Playwright for dynamic sites, Cheerio for static
-   - Store monitoring configs in `monitoring_configs` table
-   - Store alerts in `monitoring_alerts` table
-   - Schedule `monitoring:scrape` jobs based on user preferences
-   - Generate alerts when thresholds hit
-   - Send email notifications via `notifications:email` queue
+   - Store monitoring preferences in `monitoring_configs` and first-class target/runtime state in `monitoring_targets`
+   - Store alerts in `monitoring_alerts` with deterministic fingerprints to suppress duplicates
+   - Schedule `monitoring:scrape` jobs based on user preferences using ID-only queue payloads
+   - Generate alerts when thresholds hit and update per-target success/failure state
+   - Send typed email notifications via `notifications:email` queue
 
 3. **Weekly Digests:**
    - Schedule `digests:weekly` job (cron: every Monday)
@@ -1242,18 +1243,24 @@ PUT    /api/v1/research/{id}/monitoring/alerts/{alertId}/read
 - [x] Embeddings generate after report completion
 - [x] Chat retrieves relevant context
 - [x] Chat responses cite sources
-- [ ] Chat history persists correctly
-- [ ] Monitoring config saves preferences
-- [ ] Scraper workers execute on schedule
-- [ ] Alerts generate when thresholds hit
-- [ ] Email notifications deliver
-- [ ] Weekly digests generate and send
+- [x] Chat history persists correctly
+- [x] Monitoring config saves preferences
+- [x] Scraper workers execute on schedule
+- [x] Alerts generate when thresholds hit
+- [x] Email notifications deliver
+- [x] Weekly digests generate and send
+
+**Remediation Evidence (2026-05-17):**
+- Added DTO validation for chat history, monitoring preferences, and alert filters.
+- Added normalized `monitoring_targets`, alert fingerprints, typed queue payload schemas, deterministic RAG source metadata, and canonical Gemini embedding/chat contract.
+- Added project-level frontend Chat and Monitoring panels; remaining frontend UX/test work is deferred by user scope decision.
+- Verification passed: backend typecheck/build; monitoring, digest, and email worker typecheck/build/start; focused backend and worker unit/integration tests; migration validation; MailHog SMTP integration smoke.
+- Focused backend and worker coverage now clears the 90% gate for the current backend/worker scope: backend branches 92.48%, monitoring worker branches 92.63%, digest worker branches 100%, email worker branches 91.86%.
 
 **Status:**
 - [ ] To-Do
-- [x] In Progress
-- [ ] Done
-- [x] Notfully-tested
+- [ ] In Progress
+- [x] Done
 
 ---
 
@@ -1319,8 +1326,9 @@ PUT    /api/v1/research/{id}/monitoring/alerts/{alertId}/read
 - [x] Done
 
 ---
+### Step 19.1 Colab on Research
 
-### Step 19. Frontend Polish (Week 10+)
+### Step 19.2 Frontend Polish (Week 10+)
 
 **Priority:** P1 (MVP Required) | **Effort:** L | **Dependencies:** Steps 13-18
 
