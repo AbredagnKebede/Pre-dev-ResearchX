@@ -162,6 +162,71 @@ jobs:
           PINECONE_API_KEY: ''
         run: npm run test:integration --workspace=workers/retention-worker -- --runInBand
 
+  files-integration:
+    name: Backend files · Postgres + LocalStack
+    runs-on: ubuntu-latest
+    needs: [schema-drift, unit-tests]
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: researchx
+          POSTGRES_PASSWORD: researchx
+          POSTGRES_DB: researchx_ci
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      localstack:
+        image: localstack/localstack:3
+        env:
+          SERVICES: s3
+          DEBUG: '0'
+          PERSISTENCE: '0'
+        ports: ['4566:4566']
+        options: >-
+          --health-cmd "curl -fs http://localhost:4566/_localstack/health || exit 1"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 12
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+      - run: npm ci
+      - name: Apply migrations
+        env:
+          DATABASE_URL: ${{ env.CI_POSTGRES_URL }}
+        run: npx prisma migrate deploy --schema=backend/prisma/schema.prisma
+      - name: Run files DB and LocalStack integration tests
+        env:
+          DATABASE_URL: ${{ env.CI_POSTGRES_URL }}
+          REDIS_URL: ${{ env.CI_REDIS_URL }}
+          RUN_FILES_PRISMA_TESTS: 'true'
+          RUN_LOCALSTACK_TESTS: 'true'
+          RUN_FILES_E2E_TESTS: 'true'
+          NODE_OPTIONS: --experimental-vm-modules
+          AWS_REGION: us-east-1
+          AWS_ACCESS_KEY_ID: test
+          AWS_SECRET_ACCESS_KEY: test
+          S3_BUCKET_NAME: researchx-dev-documents
+          AWS_ENDPOINT_URL: http://localhost:4566
+          S3_FORCE_PATH_STYLE: 'true'
+          S3_CORS_ALLOWED_ORIGINS: http://localhost:5173
+        run: npm test --workspace=backend -- --runInBand modules/files/files.prisma.integration.spec.ts modules/files/files.localstack.integration.spec.ts modules/files/files.e2e.integration.spec.ts
+
   # -----------------------------------------------------------------------
   # 4. Build — production builds for every workspace. Catches dist-time
   #    errors that `tsc --noEmit` doesn't (e.g. NestJS DI metadata).
@@ -169,7 +234,8 @@ jobs:
   build:
     name: Build · all workspaces
     runs-on: ubuntu-latest
-    needs: [lint-typecheck, unit-tests, retention-integration]
+    needs:
+      [lint-typecheck, unit-tests, retention-integration, files-integration]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
