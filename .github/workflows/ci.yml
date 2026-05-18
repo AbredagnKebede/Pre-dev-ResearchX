@@ -103,7 +103,7 @@ jobs:
           - workspace: pdf-worker
             cmd: 'npm test --workspace=workers/pdf-worker'
           - workspace: retention-worker
-            cmd: 'npm test --workspace=workers/retention-worker --if-present'
+            cmd: 'npm test --workspace=workers/retention-worker --if-present -- --coverage --runInBand'
           - workspace: embeddings-worker
             cmd: 'npm test --workspace=workers/embeddings-worker --if-present'
     steps:
@@ -116,6 +116,52 @@ jobs:
       - name: Run tests
         run: ${{ matrix.cmd }}
 
+  retention-integration:
+    name: Retention worker · integration
+    runs-on: ubuntu-latest
+    needs: [schema-drift, unit-tests]
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: researchx
+          POSTGRES_PASSWORD: researchx
+          POSTGRES_DB: researchx_ci
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+      - run: npm ci
+      - name: Apply migrations
+        env:
+          DATABASE_URL: ${{ env.CI_POSTGRES_URL }}
+        run: npx prisma migrate deploy --schema=backend/prisma/schema.prisma
+      - name: Run retention integration tests
+        env:
+          DATABASE_URL: ${{ env.CI_POSTGRES_URL }}
+          REDIS_URL: ${{ env.CI_REDIS_URL }}
+          NODE_ENV: development
+          S3_BUCKET_NAME: researchx-dev-documents
+          RETENTION_USE_S3_MOCK_FS: 'true'
+          PINECONE_API_KEY: ''
+        run: npm run test:integration --workspace=workers/retention-worker -- --runInBand
+
   # -----------------------------------------------------------------------
   # 4. Build — production builds for every workspace. Catches dist-time
   #    errors that `tsc --noEmit` doesn't (e.g. NestJS DI metadata).
@@ -123,7 +169,7 @@ jobs:
   build:
     name: Build · all workspaces
     runs-on: ubuntu-latest
-    needs: [lint-typecheck, unit-tests]
+    needs: [lint-typecheck, unit-tests, retention-integration]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
