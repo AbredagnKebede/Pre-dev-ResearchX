@@ -1,7 +1,23 @@
-import { IsString, IsNotEmpty, IsInt, Min, Max, IsUUID, MaxLength } from 'class-validator';
+import {
+  IsString,
+  IsNotEmpty,
+  IsInt,
+  Min,
+  Max,
+  IsUUID,
+  MaxLength,
+} from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
+import { Transform } from 'class-transformer';
+import {
+  DEFAULT_FILES_MAX_UPLOAD_BYTES,
+  readPositiveIntegerEnv,
+} from '../files.config';
 
-const MAX_UPLOAD_BYTES = 20 * 1024 * 1024; // 20 MB
+const MAX_UPLOAD_BYTES = readPositiveIntegerEnv(
+  'FILES_MAX_UPLOAD_BYTES',
+  DEFAULT_FILES_MAX_UPLOAD_BYTES
+);
 
 export class PresignUploadRequestDto {
   @ApiProperty({
@@ -17,6 +33,7 @@ export class PresignUploadRequestDto {
     example: 'document.pdf',
     maxLength: 500,
   })
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   @IsString()
   @IsNotEmpty()
   @MaxLength(500)
@@ -26,6 +43,11 @@ export class PresignUploadRequestDto {
     description: 'MIME content type of the file',
     example: 'application/pdf',
   })
+  @Transform(({ value }) =>
+    typeof value === 'string'
+      ? value.split(';')[0]?.trim().toLowerCase()
+      : value
+  )
   @IsString()
   @IsNotEmpty()
   content_type!: string;

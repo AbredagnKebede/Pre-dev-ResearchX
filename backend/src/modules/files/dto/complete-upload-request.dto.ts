@@ -1,5 +1,6 @@
-import { IsString, IsOptional, IsUUID, MaxLength } from 'class-validator';
+import { IsString, IsOptional, IsUUID, Matches } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { Transform } from 'class-transformer';
 
 export class CompleteUploadRequestDto {
   @ApiProperty({
@@ -15,8 +16,13 @@ export class CompleteUploadRequestDto {
     example: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
     maxLength: 64,
   })
+  @Transform(({ value }) =>
+    typeof value === 'string' ? value.trim().toLowerCase() : value
+  )
   @IsString()
   @IsOptional()
-  @MaxLength(64)
+  @Matches(/^[a-f0-9]{64}$/, {
+    message: 'checksum must be a valid SHA-256 hex string',
+  })
   checksum?: string;
 }
