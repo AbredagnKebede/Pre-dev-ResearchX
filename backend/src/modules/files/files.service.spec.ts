@@ -1,26 +1,34 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { BadRequestException, ForbiddenException, NotFoundException, ConflictException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  HttpException,
+  InternalServerErrorException,
+  NotFoundException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { createHash } from 'crypto';
 import { FilesService } from './files.service';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { S3Service } from '../../common/s3/s3.service';
+import { RedisService } from '../../common/redis/redis.service';
+import { ResearchProjectAccessService } from '../research-access/research-project-access.service';
 import { PresignUploadRequestDto } from './dto/presign-upload-request.dto';
 import { CompleteUploadRequestDto } from './dto/complete-upload-request.dto';
 
 describe('FilesService', () => {
   let service: FilesService;
-  let prismaService: jest.Mocked<PrismaService>;
-  let s3Service: jest.Mocked<S3Service>;
+  let prismaService: any;
+  let s3Service: any;
+  let accessService: any;
+  let redisService: any;
+  let redisClient: any;
 
   const mockUserId = 'user-123';
   const mockProjectId = 'project-123';
   const mockAttachmentId = 'attachment-123';
-
-  const mockProject = {
-    id: mockProjectId,
-    ownerId: mockUserId,
-    teamMembers: [],
-  };
+  const createdAt = new Date('2026-05-18T00:00:00.000Z');
 
   const mockAttachment = {
     id: mockAttachmentId,
@@ -33,47 +41,69 @@ describe('FilesService', () => {
     sizeBytes: BigInt(1024),
     checksumSha256: null,
     s3Key: `attachments/${mockProjectId}/uuid.pdf`,
-    createdAt: new Date(),
-    updatedAt: new Date(),
+    createdAt,
+    updatedAt: createdAt,
   };
 
   beforeEach(async () => {
-    const mockPrismaService = {
-      researchProject: {
-        findUnique: jest.fn(),
-      },
+    prismaService = {
       attachment: {
-        create: jest.fn(),
+        create: jest.fn().mockResolvedValue(mockAttachment),
         findUnique: jest.fn(),
-        update: jest.fn(),
-        delete: jest.fn(),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        delete: jest.fn().mockResolvedValue(mockAttachment),
+        count: jest.fn().mockResolvedValue(0),
       },
     };
 
-    const mockS3Service = {
-      generatePresignedUploadUrl: jest.fn(),
+    s3Service = {
+      generatePresignedPostUpload: jest.fn().mockResolvedValue({
+        url: 'https://s3.example.com/upload',
+        fields: {
+          key: mockAttachment.s3Key,
+          'Content-Type': 'application/pdf',
+          policy: 'policy',
+        },
+      }),
       getPresignedUrl: jest.fn(),
-      getObjectMetadata: jest.fn(),
+      getObjectMetadata: jest.fn().mockResolvedValue({
+        sizeBytes: Number(mockAttachment.sizeBytes),
+        contentType: mockAttachment.contentType,
+        eTag: 'etag-123',
+      }),
       getFile: jest.fn(),
+    };
+
+    accessService = {
+      assertCanUploadAttachment: jest
+        .fn()
+        .mockResolvedValue({ role: 'editor' }),
+      assertCanReadAttachment: jest.fn().mockResolvedValue({ role: 'viewer' }),
+      assertCanDownloadAttachment: jest
+        .fn()
+        .mockResolvedValue({ role: 'viewer' }),
+    };
+
+    redisClient = {
+      set: jest.fn().mockResolvedValue('OK'),
+      eval: jest.fn().mockResolvedValue(1),
+    };
+    redisService = {
+      checkRateLimit: jest.fn().mockResolvedValue(false),
+      getClient: jest.fn(() => redisClient),
     };
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         FilesService,
-        {
-          provide: PrismaService,
-          useValue: mockPrismaService,
-        },
-        {
-          provide: S3Service,
-          useValue: mockS3Service,
-        },
+        { provide: PrismaService, useValue: prismaService },
+        { provide: S3Service, useValue: s3Service },
+        { provide: ResearchProjectAccessService, useValue: accessService },
+        { provide: RedisService, useValue: redisService },
       ],
     }).compile();
 
     service = module.get<FilesService>(FilesService);
-    prismaService = module.get(PrismaService);
-    s3Service = module.get(S3Service);
   });
 
   afterEach(() => {
@@ -83,406 +113,656 @@ describe('FilesService', () => {
   describe('presignUpload', () => {
     const validDto: PresignUploadRequestDto = {
       research_project_id: mockProjectId,
-      file_name: 'test.pdf',
-      content_type: 'application/pdf',
+      file_name: ' test.pdf ',
+      content_type: 'Application/PDF; charset=utf-8',
       size_bytes: 1024,
     };
 
-    it('should successfully generate presigned upload URL', async () => {
-      prismaService.researchProject.findUnique = jest.fn().mockResolvedValue(mockProject);
-      prismaService.attachment.create = jest.fn().mockResolvedValue(mockAttachment);
-      s3Service.generatePresignedUploadUrl = jest.fn().mockResolvedValue('https://s3.example.com/presigned-url');
-
+    it('creates a pending attachment and returns presigned POST fields', async () => {
       const result = await service.presignUpload(mockUserId, validDto);
 
-      expect(result).toHaveProperty('attachment_id');
-      expect(result).toHaveProperty('upload_url', 'https://s3.example.com/presigned-url');
-      expect(result).toHaveProperty('upload_headers');
-      expect(result.upload_headers['Content-Type']).toBe('application/pdf');
-      expect(result.expires_in).toBe(900);
-      expect(prismaService.attachment.create).toHaveBeenCalled();
-      expect(s3Service.generatePresignedUploadUrl).toHaveBeenCalled();
+      expect(redisService.checkRateLimit).toHaveBeenCalledWith(
+        'files:presign:user-123',
+        20,
+        60
+      );
+      expect(redisClient.set).toHaveBeenCalledWith(
+        'files:pending-cap:project-123:user-123',
+        expect.any(String),
+        'EX',
+        10,
+        'NX'
+      );
+      expect(redisClient.eval).toHaveBeenCalled();
+      expect(accessService.assertCanUploadAttachment).toHaveBeenCalledWith(
+        mockProjectId,
+        mockUserId
+      );
+      expect(prismaService.attachment.count).toHaveBeenCalledTimes(2);
+      expect(prismaService.attachment.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            researchProjectId: mockProjectId,
+            uploadedBy: mockUserId,
+            kind: 'user_upload',
+            status: 'pending',
+            fileName: 'test.pdf',
+            contentType: 'application/pdf',
+            sizeBytes: BigInt(1024),
+            s3Key: expect.stringMatching(/^attachments\/project-123\/.+\.pdf$/),
+          }),
+        })
+      );
+      expect(s3Service.generatePresignedPostUpload).toHaveBeenCalledWith(
+        expect.stringMatching(/^attachments\/project-123\/.+\.pdf$/),
+        'application/pdf',
+        20 * 1024 * 1024,
+        900
+      );
+      expect(result).toMatchObject({
+        attachment_id: mockAttachmentId,
+        upload_method: 'POST',
+        upload_url: 'https://s3.example.com/upload',
+        upload_fields: expect.objectContaining({ policy: 'policy' }),
+        expires_in: 900,
+      });
     });
 
-    it('should throw ForbiddenException if user does not have access to project', async () => {
-      prismaService.researchProject.findUnique = jest.fn().mockResolvedValue({
-        ...mockProject,
-        ownerId: 'different-user',
-      });
+    it('denies roles without attachment upload capability before writing metadata', async () => {
+      accessService.assertCanUploadAttachment.mockRejectedValue(
+        new ForbiddenException('denied')
+      );
 
-      await expect(service.presignUpload(mockUserId, validDto)).rejects.toThrow(ForbiddenException);
+      await expect(service.presignUpload(mockUserId, validDto)).rejects.toThrow(
+        ForbiddenException
+      );
       expect(prismaService.attachment.create).not.toHaveBeenCalled();
     });
 
-    it('should throw NotFoundException if project does not exist', async () => {
-      prismaService.researchProject.findUnique = jest.fn().mockResolvedValue(null);
+    it('returns 429 when presign rate limit is exceeded', async () => {
+      redisService.checkRateLimit.mockResolvedValue(true);
 
-      await expect(service.presignUpload(mockUserId, validDto)).rejects.toThrow(NotFoundException);
+      await expect(service.presignUpload(mockUserId, validDto)).rejects.toThrow(
+        HttpException
+      );
+      await expect(
+        service.presignUpload(mockUserId, validDto)
+      ).rejects.toMatchObject({
+        status: 429,
+      });
+      expect(accessService.assertCanUploadAttachment).not.toHaveBeenCalled();
     });
 
-    it('should throw BadRequestException if file size exceeds maximum', async () => {
-      const largeDto = { ...validDto, size_bytes: 21 * 1024 * 1024 }; // 21 MB
+    it('fails closed when the rate limiter is unavailable', async () => {
+      redisService.checkRateLimit.mockRejectedValue(new Error('Redis down'));
 
-      prismaService.researchProject.findUnique = jest.fn().mockResolvedValue(mockProject);
+      await expect(service.presignUpload(mockUserId, validDto)).rejects.toThrow(
+        ServiceUnavailableException
+      );
+      expect(prismaService.attachment.create).not.toHaveBeenCalled();
 
-      await expect(service.presignUpload(mockUserId, largeDto)).rejects.toThrow(BadRequestException);
+      redisService.checkRateLimit.mockRejectedValueOnce('Redis down');
+      await expect(service.presignUpload(mockUserId, validDto)).rejects.toThrow(
+        ServiceUnavailableException
+      );
     });
 
-    it('should throw BadRequestException if content type is not allowed', async () => {
-      const invalidDto = { ...validDto, content_type: 'application/x-executable' };
+    it('serializes pending cap checks with a Redis lock', async () => {
+      redisClient.set.mockResolvedValueOnce(null);
+      await expect(service.presignUpload(mockUserId, validDto)).rejects.toThrow(
+        ConflictException
+      );
+      expect(prismaService.attachment.create).not.toHaveBeenCalled();
 
-      prismaService.researchProject.findUnique = jest.fn().mockResolvedValue(mockProject);
+      redisClient.set.mockRejectedValueOnce(new Error('Redis lock failed'));
+      await expect(service.presignUpload(mockUserId, validDto)).rejects.toThrow(
+        ServiceUnavailableException
+      );
 
-      await expect(service.presignUpload(mockUserId, invalidDto)).rejects.toThrow(BadRequestException);
+      redisClient.eval.mockRejectedValueOnce(new Error('Redis release failed'));
+      await expect(
+        service.presignUpload(mockUserId, validDto)
+      ).resolves.toMatchObject({
+        upload_method: 'POST',
+      });
     });
 
-    it('should allow access for active team member', async () => {
-      const projectWithTeamMember = {
-        ...mockProject,
-        ownerId: 'different-user',
-        teamMembers: [{ userId: mockUserId, status: 'active' }],
-      };
+    it('blocks users and projects with too many pending uploads', async () => {
+      prismaService.attachment.count
+        .mockResolvedValueOnce(25)
+        .mockResolvedValueOnce(0);
 
-      prismaService.researchProject.findUnique = jest.fn().mockResolvedValue(projectWithTeamMember);
-      prismaService.attachment.create = jest.fn().mockResolvedValue(mockAttachment);
-      s3Service.generatePresignedUploadUrl = jest.fn().mockResolvedValue('https://s3.example.com/presigned-url');
+      await expect(service.presignUpload(mockUserId, validDto)).rejects.toThrow(
+        ConflictException
+      );
+      expect(prismaService.attachment.count).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            createdAt: { gt: expect.any(Date) },
+          }),
+        })
+      );
 
-      const result = await service.presignUpload(mockUserId, validDto);
-
-      expect(result).toHaveProperty('attachment_id');
-      expect(prismaService.attachment.create).toHaveBeenCalled();
+      prismaService.attachment.count
+        .mockResolvedValueOnce(0)
+        .mockResolvedValueOnce(100);
+      await expect(service.presignUpload(mockUserId, validDto)).rejects.toThrow(
+        ConflictException
+      );
+      expect(prismaService.attachment.create).not.toHaveBeenCalled();
     });
 
-    it('should clean up attachment if presigned URL generation fails', async () => {
-      prismaService.researchProject.findUnique = jest.fn().mockResolvedValue(mockProject);
-      prismaService.attachment.create = jest.fn().mockResolvedValue(mockAttachment);
-      s3Service.generatePresignedUploadUrl = jest.fn().mockRejectedValue(new Error('S3 error'));
-      prismaService.attachment.delete = jest.fn().mockResolvedValue(mockAttachment);
-
-      await expect(service.presignUpload(mockUserId, validDto)).rejects.toThrow(BadRequestException);
-      expect(prismaService.attachment.delete).toHaveBeenCalledWith({ where: { id: mockAttachmentId } });
+    it('rejects oversized files and active content types', async () => {
+      await expect(
+        service.presignUpload(mockUserId, {
+          ...validDto,
+          size_bytes: 21 * 1024 * 1024,
+        })
+      ).rejects.toThrow(BadRequestException);
+      await expect(
+        service.presignUpload(mockUserId, {
+          ...validDto,
+          content_type: 'text/html',
+        })
+      ).rejects.toThrow(BadRequestException);
+      await expect(
+        service.presignUpload(mockUserId, {
+          ...validDto,
+          content_type: 'image/svg+xml',
+        })
+      ).rejects.toThrow(BadRequestException);
+      await expect(
+        service.presignUpload(mockUserId, { ...validDto, content_type: '' })
+      ).rejects.toThrow(BadRequestException);
+      await expect(
+        service.presignUpload(mockUserId, {
+          ...validDto,
+          content_type: '; charset=utf-8',
+        })
+      ).rejects.toThrow(BadRequestException);
     });
 
-    it('should throw BadRequestException when attachment creation fails', async () => {
-      prismaService.researchProject.findUnique = jest.fn().mockResolvedValue(mockProject);
-      prismaService.attachment.create = jest.fn().mockRejectedValue(new Error('DB unavailable'));
-
-      await expect(service.presignUpload(mockUserId, validDto)).rejects.toThrow(BadRequestException);
-      expect(s3Service.generatePresignedUploadUrl).not.toHaveBeenCalled();
+    it('rejects whitespace-only filenames', async () => {
+      await expect(
+        service.presignUpload(mockUserId, { ...validDto, file_name: '   ' })
+      ).rejects.toThrow(BadRequestException);
     });
 
-    it('should map S3 content-type validation failures to BadRequestException', async () => {
-      prismaService.researchProject.findUnique = jest.fn().mockResolvedValue(mockProject);
-      prismaService.attachment.create = jest.fn().mockResolvedValue(mockAttachment);
-      prismaService.attachment.delete = jest.fn().mockResolvedValue(mockAttachment);
-      s3Service.generatePresignedUploadUrl = jest
-        .fn()
-        .mockRejectedValue(new Error('Content-Type "text/javascript" is not allowed'));
+    it('maps unexpected database and S3 presign failures to 500-class errors', async () => {
+      prismaService.attachment.create.mockRejectedValueOnce(
+        new Error('DB unavailable')
+      );
+      await expect(service.presignUpload(mockUserId, validDto)).rejects.toThrow(
+        InternalServerErrorException
+      );
 
-      await expect(service.presignUpload(mockUserId, validDto)).rejects.toThrow(BadRequestException);
-      await expect(service.presignUpload(mockUserId, validDto)).rejects.toThrow('Invalid content type');
-      expect(prismaService.attachment.delete).toHaveBeenCalledWith({ where: { id: mockAttachmentId } });
+      prismaService.attachment.create.mockRejectedValueOnce('DB unavailable');
+      await expect(service.presignUpload(mockUserId, validDto)).rejects.toThrow(
+        InternalServerErrorException
+      );
+
+      prismaService.attachment.create.mockResolvedValue(mockAttachment);
+      s3Service.generatePresignedPostUpload.mockRejectedValueOnce(
+        new Error('S3 unavailable')
+      );
+      await expect(service.presignUpload(mockUserId, validDto)).rejects.toThrow(
+        InternalServerErrorException
+      );
+      expect(prismaService.attachment.delete).toHaveBeenCalledWith({
+        where: { id: mockAttachmentId },
+      });
+
+      s3Service.generatePresignedPostUpload.mockRejectedValueOnce(
+        'S3 unavailable'
+      );
+      await expect(service.presignUpload(mockUserId, validDto)).rejects.toThrow(
+        InternalServerErrorException
+      );
     });
 
-    it('should strip unsafe file extensions from generated S3 key', async () => {
-      const dtoWithUnsafeExtension = {
+    it('maps S3 content-type validation failures to 400 and tolerates cleanup delete failure', async () => {
+      s3Service.generatePresignedPostUpload.mockRejectedValueOnce(
+        new Error('Content-Type is not allowed')
+      );
+      prismaService.attachment.delete.mockRejectedValueOnce(
+        new Error('delete failed')
+      );
+
+      await expect(service.presignUpload(mockUserId, validDto)).rejects.toThrow(
+        BadRequestException
+      );
+      expect(prismaService.attachment.delete).toHaveBeenCalledWith({
+        where: { id: mockAttachmentId },
+      });
+    });
+
+    it('strips unsafe file extensions from generated object keys', async () => {
+      await service.presignUpload(mockUserId, {
         ...validDto,
         file_name: 'invoice.pdf%0a',
-      };
-
-      prismaService.researchProject.findUnique = jest.fn().mockResolvedValue(mockProject);
-      prismaService.attachment.create = jest.fn().mockResolvedValue(mockAttachment);
-      s3Service.generatePresignedUploadUrl = jest.fn().mockResolvedValue('https://s3.example.com/presigned-url');
-
-      await service.presignUpload(mockUserId, dtoWithUnsafeExtension);
+      });
 
       expect(prismaService.attachment.create).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
-            s3Key: expect.stringMatching(new RegExp(`^attachments/${mockProjectId}/[^/.]+$`)),
+            s3Key: expect.stringMatching(/^attachments\/project-123\/[^/.]+$/),
           }),
-        }),
+        })
       );
     });
   });
 
   describe('completeUpload', () => {
     const checksumPayload = Buffer.from('checksum-verification-content');
-    const validChecksum = createHash('sha256').update(checksumPayload).digest('hex');
+    const validChecksum = createHash('sha256')
+      .update(checksumPayload)
+      .digest('hex');
 
     const validDto: CompleteUploadRequestDto = {
       attachment_id: mockAttachmentId,
       checksum: validChecksum,
     };
 
-    it('should successfully complete upload for pending attachment', async () => {
-      prismaService.attachment.findUnique = jest.fn().mockResolvedValue(mockAttachment);
-      prismaService.researchProject.findUnique = jest.fn().mockResolvedValue(mockProject);
-      s3Service.getObjectMetadata = jest.fn().mockResolvedValue({
-        sizeBytes: Number(mockAttachment.sizeBytes),
-        contentType: mockAttachment.contentType,
-        eTag: 'etag-123',
-      });
-      s3Service.getFile = jest.fn().mockResolvedValue(checksumPayload);
-      prismaService.attachment.update = jest.fn().mockResolvedValue({
-        ...mockAttachment,
-        status: 'completed',
-        checksumSha256: validChecksum,
-      });
+    beforeEach(() => {
+      prismaService.attachment.findUnique.mockResolvedValue(mockAttachment);
+      s3Service.getFile.mockResolvedValue(checksumPayload);
+    });
 
+    it('conditionally transitions pending attachments to completed', async () => {
       const result = await service.completeUpload(mockUserId, validDto);
 
-      expect(result.attachment_id).toBe(mockAttachmentId);
-      expect(result.status).toBe('completed');
-      expect(prismaService.attachment.update).toHaveBeenCalledWith({
-        where: { id: mockAttachmentId },
+      expect(accessService.assertCanUploadAttachment).toHaveBeenCalledWith(
+        mockProjectId,
+        mockUserId
+      );
+      expect(prismaService.attachment.updateMany).toHaveBeenCalledWith({
+        where: { id: mockAttachmentId, status: 'pending' },
         data: { status: 'completed', checksumSha256: validChecksum },
       });
+      expect(result).toEqual({
+        attachment_id: mockAttachmentId,
+        status: 'completed',
+      });
     });
 
-    it('should be idempotent if attachment is already completed', async () => {
-      const completedAttachment = { ...mockAttachment, status: 'completed' };
-      prismaService.attachment.findUnique = jest.fn().mockResolvedValue(completedAttachment);
-      prismaService.researchProject.findUnique = jest.fn().mockResolvedValue(mockProject);
-
-      const result = await service.completeUpload(mockUserId, validDto);
+    it('does not read object bytes when checksum is omitted', async () => {
+      const result = await service.completeUpload(mockUserId, {
+        attachment_id: mockAttachmentId,
+      });
 
       expect(result.status).toBe('completed');
-      expect(prismaService.attachment.update).not.toHaveBeenCalled();
+      expect(s3Service.getFile).not.toHaveBeenCalled();
+      expect(prismaService.attachment.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ data: { status: 'completed' } })
+      );
     });
 
-    it('should throw NotFoundException if attachment does not exist', async () => {
-      prismaService.attachment.findUnique = jest.fn().mockResolvedValue(null);
-
-      await expect(service.completeUpload(mockUserId, validDto)).rejects.toThrow(NotFoundException);
-    });
-
-    it('should throw ForbiddenException if user does not have access', async () => {
-      prismaService.attachment.findUnique = jest.fn().mockResolvedValue(mockAttachment);
-      prismaService.researchProject.findUnique = jest.fn().mockResolvedValue({
-        ...mockProject,
-        ownerId: 'different-user',
-      });
-
-      await expect(service.completeUpload(mockUserId, validDto)).rejects.toThrow(ForbiddenException);
-    });
-
-    it('should throw ConflictException if attachment is in failed state', async () => {
-      const failedAttachment = { ...mockAttachment, status: 'failed' };
-      prismaService.attachment.findUnique = jest.fn().mockResolvedValue(failedAttachment);
-      prismaService.researchProject.findUnique = jest.fn().mockResolvedValue(mockProject);
-
-      await expect(service.completeUpload(mockUserId, validDto)).rejects.toThrow(ConflictException);
-    });
-
-    it('should throw ConflictException if attachment is in unexpected state', async () => {
-      const processingAttachment = { ...mockAttachment, status: 'processing' };
-      prismaService.attachment.findUnique = jest.fn().mockResolvedValue(processingAttachment);
-      prismaService.researchProject.findUnique = jest.fn().mockResolvedValue(mockProject);
-
-      await expect(service.completeUpload(mockUserId, validDto)).rejects.toThrow(ConflictException);
-    });
-
-    it('should complete upload without checksum if not provided', async () => {
-      const dtoWithoutChecksum = { attachment_id: mockAttachmentId };
-      prismaService.attachment.findUnique = jest.fn().mockResolvedValue(mockAttachment);
-      prismaService.researchProject.findUnique = jest.fn().mockResolvedValue(mockProject);
-      s3Service.getObjectMetadata = jest.fn().mockResolvedValue({
-        sizeBytes: Number(mockAttachment.sizeBytes),
-        contentType: mockAttachment.contentType,
-        eTag: 'etag-123',
-      });
-      prismaService.attachment.update = jest.fn().mockResolvedValue({
+    it('is idempotent for already completed attachments', async () => {
+      prismaService.attachment.findUnique.mockResolvedValue({
         ...mockAttachment,
         status: 'completed',
       });
 
-      const result = await service.completeUpload(mockUserId, dtoWithoutChecksum);
+      const result = await service.completeUpload(mockUserId, validDto);
 
       expect(result.status).toBe('completed');
-      expect(prismaService.attachment.update).toHaveBeenCalledWith({
-        where: { id: mockAttachmentId },
-        data: { status: 'completed' },
+      expect(s3Service.getObjectMetadata).not.toHaveBeenCalled();
+      expect(prismaService.attachment.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('returns not found or forbidden before object validation', async () => {
+      prismaService.attachment.findUnique.mockResolvedValueOnce(null);
+      await expect(
+        service.completeUpload(mockUserId, validDto)
+      ).rejects.toThrow(NotFoundException);
+
+      prismaService.attachment.findUnique.mockResolvedValueOnce(mockAttachment);
+      accessService.assertCanUploadAttachment.mockRejectedValueOnce(
+        new ForbiddenException('denied')
+      );
+      await expect(
+        service.completeUpload(mockUserId, validDto)
+      ).rejects.toThrow(ForbiddenException);
+      expect(s3Service.getObjectMetadata).not.toHaveBeenCalled();
+    });
+
+    it('maps attachment lookup and transition database failures to 500-class errors', async () => {
+      prismaService.attachment.findUnique.mockRejectedValueOnce(
+        new Error('DB read failed')
+      );
+      await expect(
+        service.completeUpload(mockUserId, validDto)
+      ).rejects.toThrow(InternalServerErrorException);
+
+      prismaService.attachment.findUnique.mockRejectedValueOnce(
+        'DB read failed'
+      );
+      await expect(
+        service.completeUpload(mockUserId, validDto)
+      ).rejects.toThrow(InternalServerErrorException);
+
+      prismaService.attachment.findUnique.mockResolvedValueOnce(mockAttachment);
+      prismaService.attachment.updateMany.mockRejectedValueOnce(
+        new Error('DB write failed')
+      );
+      await expect(
+        service.completeUpload(mockUserId, validDto)
+      ).rejects.toThrow(InternalServerErrorException);
+
+      prismaService.attachment.findUnique.mockResolvedValueOnce(mockAttachment);
+      prismaService.attachment.updateMany.mockRejectedValueOnce(
+        'DB write failed'
+      );
+      await expect(
+        service.completeUpload(mockUserId, validDto)
+      ).rejects.toThrow(InternalServerErrorException);
+    });
+
+    it('rejects failed, unknown, and projectless attachment states', async () => {
+      prismaService.attachment.findUnique.mockResolvedValueOnce({
+        ...mockAttachment,
+        status: 'failed',
       });
+      await expect(
+        service.completeUpload(mockUserId, validDto)
+      ).rejects.toThrow(ConflictException);
+
+      prismaService.attachment.findUnique.mockResolvedValueOnce({
+        ...mockAttachment,
+        status: 'processing',
+      });
+      await expect(
+        service.completeUpload(mockUserId, validDto)
+      ).rejects.toThrow(ConflictException);
+
+      prismaService.attachment.findUnique.mockResolvedValueOnce({
+        ...mockAttachment,
+        researchProjectId: null,
+      });
+      await expect(
+        service.completeUpload(mockUserId, validDto)
+      ).rejects.toThrow(BadRequestException);
     });
 
-    it('should throw BadRequestException when object is missing from storage', async () => {
-      prismaService.attachment.findUnique = jest.fn().mockResolvedValue(mockAttachment);
-      prismaService.researchProject.findUnique = jest.fn().mockResolvedValue(mockProject);
-      s3Service.getObjectMetadata = jest.fn().mockRejectedValue(new Error('NotFound'));
+    it('maps missing objects to 400 and storage outages to 500', async () => {
+      s3Service.getObjectMetadata.mockRejectedValueOnce({
+        name: 'NotFound',
+        $metadata: { httpStatusCode: 404 },
+      });
+      await expect(
+        service.completeUpload(mockUserId, validDto)
+      ).rejects.toThrow(BadRequestException);
 
-      await expect(service.completeUpload(mockUserId, validDto)).rejects.toThrow(BadRequestException);
-      expect(prismaService.attachment.update).not.toHaveBeenCalled();
+      s3Service.getObjectMetadata.mockRejectedValueOnce(new Error('S3 outage'));
+      await expect(
+        service.completeUpload(mockUserId, validDto)
+      ).rejects.toThrow(InternalServerErrorException);
+
+      s3Service.getObjectMetadata.mockRejectedValueOnce('S3 outage');
+      await expect(
+        service.completeUpload(mockUserId, validDto)
+      ).rejects.toThrow(InternalServerErrorException);
     });
 
-    it('should throw BadRequestException for mismatched storage size', async () => {
-      prismaService.attachment.findUnique = jest.fn().mockResolvedValue(mockAttachment);
-      prismaService.researchProject.findUnique = jest.fn().mockResolvedValue(mockProject);
-      s3Service.getObjectMetadata = jest.fn().mockResolvedValue({
+    it('rejects mismatched, oversized, and unsafe uploaded metadata', async () => {
+      s3Service.getObjectMetadata.mockResolvedValueOnce({
         sizeBytes: 999999,
         contentType: mockAttachment.contentType,
         eTag: 'etag-123',
       });
+      await expect(
+        service.completeUpload(mockUserId, validDto)
+      ).rejects.toThrow(BadRequestException);
 
-      await expect(service.completeUpload(mockUserId, validDto)).rejects.toThrow(BadRequestException);
-      expect(prismaService.attachment.update).not.toHaveBeenCalled();
-    });
+      s3Service.getObjectMetadata.mockResolvedValueOnce({
+        sizeBytes: 21 * 1024 * 1024,
+        contentType: mockAttachment.contentType,
+        eTag: 'etag-123',
+      });
+      await expect(
+        service.completeUpload(mockUserId, {
+          attachment_id: mockAttachmentId,
+          checksum: undefined,
+        })
+      ).rejects.toThrow(BadRequestException);
 
-    it('should throw BadRequestException for mismatched content type', async () => {
-      prismaService.attachment.findUnique = jest.fn().mockResolvedValue(mockAttachment);
-      prismaService.researchProject.findUnique = jest.fn().mockResolvedValue(mockProject);
-      s3Service.getObjectMetadata = jest.fn().mockResolvedValue({
+      s3Service.getObjectMetadata.mockResolvedValueOnce({
         sizeBytes: Number(mockAttachment.sizeBytes),
         contentType: 'text/plain',
         eTag: 'etag-123',
       });
-
-      await expect(service.completeUpload(mockUserId, validDto)).rejects.toThrow(BadRequestException);
-      expect(prismaService.attachment.update).not.toHaveBeenCalled();
+      await expect(
+        service.completeUpload(mockUserId, validDto)
+      ).rejects.toThrow(BadRequestException);
     });
 
-    it('should throw BadRequestException for invalid checksum format', async () => {
-      prismaService.attachment.findUnique = jest.fn().mockResolvedValue(mockAttachment);
-      prismaService.researchProject.findUnique = jest.fn().mockResolvedValue(mockProject);
-      s3Service.getObjectMetadata = jest.fn().mockResolvedValue({
+    it('allows missing stored or object content types without false mismatches', async () => {
+      prismaService.attachment.findUnique.mockResolvedValueOnce({
+        ...mockAttachment,
+        contentType: null,
+      });
+      s3Service.getObjectMetadata.mockResolvedValueOnce({
         sizeBytes: Number(mockAttachment.sizeBytes),
-        contentType: mockAttachment.contentType,
+        contentType: null,
         eTag: 'etag-123',
       });
 
       await expect(
-        service.completeUpload(mockUserId, { attachment_id: mockAttachmentId, checksum: 'abc123' }),
-      ).rejects.toThrow(BadRequestException);
-      expect(prismaService.attachment.update).not.toHaveBeenCalled();
-    });
+        service.completeUpload(mockUserId, { attachment_id: mockAttachmentId })
+      ).resolves.toEqual({
+        attachment_id: mockAttachmentId,
+        status: 'completed',
+      });
 
-    it('should throw BadRequestException for checksum mismatch', async () => {
-      const wrongChecksum = createHash('sha256').update('different-content').digest('hex');
-      prismaService.attachment.findUnique = jest.fn().mockResolvedValue(mockAttachment);
-      prismaService.researchProject.findUnique = jest.fn().mockResolvedValue(mockProject);
-      s3Service.getObjectMetadata = jest.fn().mockResolvedValue({
+      prismaService.attachment.findUnique.mockResolvedValueOnce({
+        ...mockAttachment,
+        contentType: ' ; charset=utf-8',
+      });
+      s3Service.getObjectMetadata.mockResolvedValueOnce({
         sizeBytes: Number(mockAttachment.sizeBytes),
-        contentType: mockAttachment.contentType,
+        contentType: ' ; charset=utf-8',
         eTag: 'etag-123',
       });
-      s3Service.getFile = jest.fn().mockResolvedValue(checksumPayload);
-
       await expect(
-        service.completeUpload(mockUserId, { attachment_id: mockAttachmentId, checksum: wrongChecksum }),
-      ).rejects.toThrow(BadRequestException);
-      expect(prismaService.attachment.update).not.toHaveBeenCalled();
+        service.completeUpload(mockUserId, { attachment_id: mockAttachmentId })
+      ).resolves.toEqual({
+        attachment_id: mockAttachmentId,
+        status: 'completed',
+      });
     });
 
-    it('should throw BadRequestException if attachment has no research project', async () => {
-      const attachmentWithoutProject = { ...mockAttachment, researchProjectId: null };
-      prismaService.attachment.findUnique = jest.fn().mockResolvedValue(attachmentWithoutProject);
+    it('validates checksum format and checksum content', async () => {
+      await expect(
+        service.completeUpload(mockUserId, {
+          attachment_id: mockAttachmentId,
+          checksum: 'abc123',
+        })
+      ).rejects.toThrow(BadRequestException);
 
-      await expect(service.completeUpload(mockUserId, validDto)).rejects.toThrow(BadRequestException);
+      const wrongChecksum = createHash('sha256')
+        .update('different-content')
+        .digest('hex');
+      await expect(
+        service.completeUpload(mockUserId, {
+          attachment_id: mockAttachmentId,
+          checksum: wrongChecksum,
+        })
+      ).rejects.toThrow(BadRequestException);
+
+      s3Service.getFile.mockRejectedValueOnce(new Error('S3 body unavailable'));
+      await expect(
+        service.completeUpload(mockUserId, validDto)
+      ).rejects.toThrow(InternalServerErrorException);
+
+      s3Service.getFile.mockRejectedValueOnce('S3 body unavailable');
+      await expect(
+        service.completeUpload(mockUserId, validDto)
+      ).rejects.toThrow(InternalServerErrorException);
+    });
+
+    it('handles concurrent completion races deterministically', async () => {
+      prismaService.attachment.updateMany.mockResolvedValueOnce({ count: 0 });
+      prismaService.attachment.findUnique
+        .mockResolvedValueOnce(mockAttachment)
+        .mockResolvedValueOnce({ status: 'completed' });
+
+      await expect(
+        service.completeUpload(mockUserId, validDto)
+      ).resolves.toEqual({
+        attachment_id: mockAttachmentId,
+        status: 'completed',
+      });
+
+      prismaService.attachment.updateMany.mockResolvedValueOnce({ count: 0 });
+      prismaService.attachment.findUnique
+        .mockResolvedValueOnce(mockAttachment)
+        .mockResolvedValueOnce({ status: 'failed' });
+
+      await expect(
+        service.completeUpload(mockUserId, validDto)
+      ).rejects.toThrow(ConflictException);
     });
   });
 
   describe('getAttachment', () => {
-    it('should return attachment metadata without download URL by default', async () => {
-      const completedAttachment = { ...mockAttachment, status: 'completed' };
-      prismaService.attachment.findUnique = jest.fn().mockResolvedValue(completedAttachment);
-      prismaService.researchProject.findUnique = jest.fn().mockResolvedValue(mockProject);
-
-      const result = await service.getAttachment(mockUserId, mockAttachmentId, false);
-
-      expect(result.attachment_id).toBe(mockAttachmentId);
-      expect(result.status).toBe('completed');
-      expect(result.download_url).toBeUndefined();
-      expect(s3Service.getPresignedUrl).not.toHaveBeenCalled();
-    });
-
-    it('should include presigned download URL when requested and status is completed', async () => {
-      const completedAttachment = { ...mockAttachment, status: 'completed' };
-      prismaService.attachment.findUnique = jest.fn().mockResolvedValue(completedAttachment);
-      prismaService.researchProject.findUnique = jest.fn().mockResolvedValue(mockProject);
-      s3Service.getPresignedUrl = jest.fn().mockResolvedValue('https://s3.example.com/download-url');
-
-      const result = await service.getAttachment(mockUserId, mockAttachmentId, true);
-
-      expect(result.download_url).toBe('https://s3.example.com/download-url');
-      expect(result.download_expires_in).toBe(3600);
-      expect(s3Service.getPresignedUrl).toHaveBeenCalledWith(completedAttachment.s3Key, 3600);
-    });
-
-    it('should not include download URL if status is pending even when requested', async () => {
-      prismaService.attachment.findUnique = jest.fn().mockResolvedValue(mockAttachment);
-      prismaService.researchProject.findUnique = jest.fn().mockResolvedValue(mockProject);
-
-      const result = await service.getAttachment(mockUserId, mockAttachmentId, true);
-
-      expect(result.download_url).toBeUndefined();
-      expect(s3Service.getPresignedUrl).not.toHaveBeenCalled();
-    });
-
-    it('should throw NotFoundException if attachment does not exist', async () => {
-      prismaService.attachment.findUnique = jest.fn().mockResolvedValue(null);
-
-      await expect(service.getAttachment(mockUserId, mockAttachmentId, false)).rejects.toThrow(NotFoundException);
-    });
-
-    it('should throw ForbiddenException if user does not have access', async () => {
-      prismaService.attachment.findUnique = jest.fn().mockResolvedValue(mockAttachment);
-      prismaService.researchProject.findUnique = jest.fn().mockResolvedValue({
-        ...mockProject,
-        ownerId: 'different-user',
+    it('returns metadata and checks read capability when no download URL is requested', async () => {
+      prismaService.attachment.findUnique.mockResolvedValue({
+        ...mockAttachment,
+        status: 'completed',
       });
 
-      await expect(service.getAttachment(mockUserId, mockAttachmentId, false)).rejects.toThrow(ForbiddenException);
+      const result = await service.getAttachment(
+        mockUserId,
+        mockAttachmentId,
+        false
+      );
+
+      expect(accessService.assertCanReadAttachment).toHaveBeenCalledWith(
+        mockProjectId,
+        mockUserId
+      );
+      expect(accessService.assertCanDownloadAttachment).not.toHaveBeenCalled();
+      expect(result).toMatchObject({
+        attachment_id: mockAttachmentId,
+        status: 'completed',
+        size_bytes: 1024,
+        created_by: mockUserId,
+      });
+      expect(s3Service.getPresignedUrl).not.toHaveBeenCalled();
     });
 
-    it('should throw BadRequestException if attachment has no research project', async () => {
-      const attachmentWithoutProject = { ...mockAttachment, researchProjectId: null };
-      prismaService.attachment.findUnique = jest.fn().mockResolvedValue(attachmentWithoutProject);
+    it('returns a download URL and checks download capability when requested', async () => {
+      const completedAttachment = { ...mockAttachment, status: 'completed' };
+      prismaService.attachment.findUnique.mockResolvedValue(
+        completedAttachment
+      );
+      s3Service.getPresignedUrl.mockResolvedValue(
+        'https://s3.example.com/download'
+      );
 
-      await expect(service.getAttachment(mockUserId, mockAttachmentId, false)).rejects.toThrow(
-        BadRequestException,
+      const result = await service.getAttachment(
+        mockUserId,
+        mockAttachmentId,
+        true
+      );
+
+      expect(accessService.assertCanDownloadAttachment).toHaveBeenCalledWith(
+        mockProjectId,
+        mockUserId
+      );
+      expect(result.download_url).toBe('https://s3.example.com/download');
+      expect(result.download_expires_in).toBe(3600);
+      expect(s3Service.getPresignedUrl).toHaveBeenCalledWith(
+        completedAttachment.s3Key,
+        3600
       );
     });
 
-    it('should handle download URL generation failure gracefully', async () => {
-      const completedAttachment = { ...mockAttachment, status: 'completed' };
-      prismaService.attachment.findUnique = jest.fn().mockResolvedValue(completedAttachment);
-      prismaService.researchProject.findUnique = jest.fn().mockResolvedValue(mockProject);
-      s3Service.getPresignedUrl = jest.fn().mockRejectedValue(new Error('S3 error'));
+    it('does not generate a download URL for pending attachments', async () => {
+      prismaService.attachment.findUnique.mockResolvedValue(mockAttachment);
 
-      const result = await service.getAttachment(mockUserId, mockAttachmentId, true);
+      const result = await service.getAttachment(
+        mockUserId,
+        mockAttachmentId,
+        true
+      );
 
-      // Should still return metadata even if URL generation fails
-      expect(result.attachment_id).toBe(mockAttachmentId);
+      expect(accessService.assertCanDownloadAttachment).toHaveBeenCalled();
       expect(result.download_url).toBeUndefined();
+      expect(s3Service.getPresignedUrl).not.toHaveBeenCalled();
     });
 
-    it('should convert BigInt sizeBytes to number', async () => {
-      prismaService.attachment.findUnique = jest.fn().mockResolvedValue(mockAttachment);
-      prismaService.researchProject.findUnique = jest.fn().mockResolvedValue(mockProject);
+    it('surfaces not found, forbidden, projectless, and storage signing failures', async () => {
+      prismaService.attachment.findUnique.mockRejectedValueOnce(
+        new Error('DB read failed')
+      );
+      await expect(
+        service.getAttachment(mockUserId, mockAttachmentId, false)
+      ).rejects.toThrow(InternalServerErrorException);
 
-      const result = await service.getAttachment(mockUserId, mockAttachmentId, false);
+      prismaService.attachment.findUnique.mockRejectedValueOnce(
+        'DB read failed'
+      );
+      await expect(
+        service.getAttachment(mockUserId, mockAttachmentId, false)
+      ).rejects.toThrow(InternalServerErrorException);
 
-      expect(result.size_bytes).toBe(1024);
-      expect(typeof result.size_bytes).toBe('number');
+      prismaService.attachment.findUnique.mockResolvedValueOnce(null);
+      await expect(
+        service.getAttachment(mockUserId, mockAttachmentId, false)
+      ).rejects.toThrow(NotFoundException);
+
+      prismaService.attachment.findUnique.mockResolvedValueOnce(mockAttachment);
+      accessService.assertCanReadAttachment.mockRejectedValueOnce(
+        new ForbiddenException('denied')
+      );
+      await expect(
+        service.getAttachment(mockUserId, mockAttachmentId, false)
+      ).rejects.toThrow(ForbiddenException);
+
+      prismaService.attachment.findUnique.mockResolvedValueOnce({
+        ...mockAttachment,
+        researchProjectId: null,
+      });
+      await expect(
+        service.getAttachment(mockUserId, mockAttachmentId, false)
+      ).rejects.toThrow(BadRequestException);
+
+      prismaService.attachment.findUnique.mockResolvedValueOnce({
+        ...mockAttachment,
+        status: 'completed',
+      });
+      s3Service.getPresignedUrl.mockRejectedValueOnce(
+        new Error('S3 signing failed')
+      );
+      await expect(
+        service.getAttachment(mockUserId, mockAttachmentId, true)
+      ).rejects.toThrow(InternalServerErrorException);
+
+      prismaService.attachment.findUnique.mockResolvedValueOnce({
+        ...mockAttachment,
+        status: 'completed',
+      });
+      s3Service.getPresignedUrl.mockRejectedValueOnce('S3 signing failed');
+      await expect(
+        service.getAttachment(mockUserId, mockAttachmentId, true)
+      ).rejects.toThrow(InternalServerErrorException);
     });
 
-    it('should handle null sizeBytes gracefully', async () => {
-      const attachmentWithoutSize = { ...mockAttachment, sizeBytes: null };
-      prismaService.attachment.findUnique = jest.fn().mockResolvedValue(attachmentWithoutSize);
-      prismaService.researchProject.findUnique = jest.fn().mockResolvedValue(mockProject);
+    it('handles nullable size and system-created attachments', async () => {
+      prismaService.attachment.findUnique.mockResolvedValue({
+        ...mockAttachment,
+        sizeBytes: null,
+        uploadedBy: null,
+      });
 
-      const result = await service.getAttachment(mockUserId, mockAttachmentId, false);
+      const result = await service.getAttachment(
+        mockUserId,
+        mockAttachmentId,
+        false
+      );
 
       expect(result.size_bytes).toBeNull();
-    });
-
-    it('should return null created_by for system-generated attachments', async () => {
-      const systemAttachment = { ...mockAttachment, uploadedBy: null };
-      prismaService.attachment.findUnique = jest.fn().mockResolvedValue(systemAttachment);
-      prismaService.researchProject.findUnique = jest.fn().mockResolvedValue(mockProject);
-
-      const result = await service.getAttachment(mockUserId, mockAttachmentId, false);
-
       expect(result.created_by).toBeNull();
     });
   });
