@@ -7,6 +7,7 @@ import {
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
+import { createPresignedPost } from '@aws-sdk/s3-presigned-post';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
 @Injectable()
@@ -21,11 +22,15 @@ export class S3Service {
     const region = this.configService.get<string>('AWS_REGION') || 'us-east-1';
     const forcePathStyle = this.parseBoolean(
       this.configService.get<string>('S3_FORCE_PATH_STYLE'),
-      Boolean(endpoint),
+      Boolean(endpoint)
     );
 
-    const accessKeyId = this.configService.get<string>('AWS_ACCESS_KEY_ID')?.trim();
-    const secretAccessKey = this.configService.get<string>('AWS_SECRET_ACCESS_KEY')?.trim();
+    const accessKeyId = this.configService
+      .get<string>('AWS_ACCESS_KEY_ID')
+      ?.trim();
+    const secretAccessKey = this.configService
+      .get<string>('AWS_SECRET_ACCESS_KEY')
+      ?.trim();
     const shouldInjectCredentials =
       Boolean(endpoint) || (Boolean(accessKeyId) && Boolean(secretAccessKey));
 
@@ -33,6 +38,8 @@ export class S3Service {
       region,
       endpoint: endpoint || undefined,
       forcePathStyle,
+      requestChecksumCalculation: 'WHEN_REQUIRED',
+      responseChecksumValidation: 'WHEN_REQUIRED',
       credentials: shouldInjectCredentials
         ? {
             accessKeyId: accessKeyId || 'test',
@@ -54,7 +61,6 @@ export class S3Service {
       'image/png',
       'image/gif',
       'image/webp',
-      'image/svg+xml',
       'application/msword',
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
       'application/vnd.ms-excel',
@@ -63,7 +69,6 @@ export class S3Service {
       'application/vnd.openxmlformats-officedocument.presentationml.presentation',
       'text/plain',
       'text/markdown',
-      'text/html',
       'application/json',
       'application/xml',
       'text/csv',
@@ -72,12 +77,18 @@ export class S3Service {
     this.logger.log(
       `S3 service initialized. bucket=${this.bucketName}, region=${region}, endpoint=${
         endpoint || 'aws-default'
-      }, forcePathStyle=${String(forcePathStyle)}`,
+      }, forcePathStyle=${String(forcePathStyle)}`
     );
   }
 
-  async uploadFile(key: string, body: Buffer | string, contentType?: string): Promise<string> {
-    const normalizedContentType = contentType ? this.validateContentType(contentType) : undefined;
+  async uploadFile(
+    key: string,
+    body: Buffer | string,
+    contentType?: string
+  ): Promise<string> {
+    const normalizedContentType = contentType
+      ? this.validateContentType(contentType)
+      : undefined;
 
     await this.s3Client.send(
       new PutObjectCommand({
@@ -85,20 +96,23 @@ export class S3Service {
         Key: key,
         Body: body,
         ContentType: normalizedContentType,
-      }),
+      })
     );
 
     return key;
   }
 
-  async getPresignedUrl(key: string, expiresIn: number = 3600): Promise<string> {
+  async getPresignedUrl(
+    key: string,
+    expiresIn: number = 3600
+  ): Promise<string> {
     return await getSignedUrl(
       this.s3Client,
       new GetObjectCommand({
         Bucket: this.bucketName,
         Key: key,
       }),
-      { expiresIn },
+      { expiresIn }
     );
   }
 
@@ -111,11 +125,14 @@ export class S3Service {
       new HeadObjectCommand({
         Bucket: this.bucketName,
         Key: key,
-      }),
+      })
     );
 
     return {
-      sizeBytes: typeof response.ContentLength === 'number' ? response.ContentLength : null,
+      sizeBytes:
+        typeof response.ContentLength === 'number'
+          ? response.ContentLength
+          : null,
       contentType: response.ContentType ?? null,
       eTag: response.ETag ? response.ETag.replace(/"/g, '') : null,
     };
@@ -124,7 +141,7 @@ export class S3Service {
   async generatePresignedUploadUrl(
     key: string,
     contentType: string,
-    expiresIn: number = 900,
+    expiresIn: number = 900
   ): Promise<string> {
     const normalizedContentType = this.validateContentType(contentType);
 
@@ -135,8 +152,31 @@ export class S3Service {
         Key: key,
         ContentType: normalizedContentType,
       }),
-      { expiresIn },
+      { expiresIn }
     );
+  }
+
+  async generatePresignedPostUpload(
+    key: string,
+    contentType: string,
+    maxUploadBytes: number,
+    expiresIn: number = 900
+  ): Promise<{ url: string; fields: Record<string, string> }> {
+    const normalizedContentType = this.validateContentType(contentType);
+
+    return await createPresignedPost(this.s3Client, {
+      Bucket: this.bucketName,
+      Key: key,
+      Conditions: [
+        ['content-length-range', 1, maxUploadBytes],
+        ['eq', '$Content-Type', normalizedContentType],
+        ['eq', '$key', key],
+      ],
+      Fields: {
+        'Content-Type': normalizedContentType,
+      },
+      Expires: expiresIn,
+    });
   }
 
   async getFile(key: string): Promise<Buffer> {
@@ -144,7 +184,7 @@ export class S3Service {
       new GetObjectCommand({
         Bucket: this.bucketName,
         Key: key,
-      }),
+      })
     );
 
     if (!response.Body) {
@@ -160,11 +200,14 @@ export class S3Service {
       new DeleteObjectCommand({
         Bucket: this.bucketName,
         Key: key,
-      }),
+      })
     );
   }
 
-  private parseBoolean(value: string | undefined, defaultValue: boolean): boolean {
+  private parseBoolean(
+    value: string | undefined,
+    defaultValue: boolean
+  ): boolean {
     if (!value) {
       return defaultValue;
     }
@@ -174,7 +217,9 @@ export class S3Service {
 
   private validateContentType(contentType: string): string {
     if (typeof contentType !== 'string' || !contentType.trim()) {
-      throw new Error('Content-Type is required and must be a non-empty string');
+      throw new Error(
+        'Content-Type is required and must be a non-empty string'
+      );
     }
 
     const normalizedType = contentType.split(';')[0]?.trim().toLowerCase();
@@ -186,11 +231,10 @@ export class S3Service {
       this.logger.warn(`Content-Type validation failed: ${contentType}`);
       throw new Error(
         `Content-Type "${contentType}" is not allowed. ` +
-          `Allowed types: ${Array.from(this.allowedContentTypes).join(', ')}`,
+          `Allowed types: ${Array.from(this.allowedContentTypes).join(', ')}`
       );
     }
 
     return normalizedType;
   }
 }
-
