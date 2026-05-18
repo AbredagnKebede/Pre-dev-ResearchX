@@ -34,14 +34,15 @@ describe('FilesController', () => {
 
       filesService.presignUpload.mockResolvedValue({
         attachment_id: mockAttachmentId,
+        upload_method: 'POST',
         upload_url: 'https://s3.example.com/upload-url',
-        upload_headers: { 'Content-Type': 'application/pdf' },
+        upload_fields: { 'Content-Type': 'application/pdf', policy: 'policy' },
         expires_in: 900,
       });
 
       const httpCodeMetadata = Reflect.getMetadata(
         HTTP_CODE_METADATA,
-        FilesController.prototype.presignUpload,
+        FilesController.prototype.presignUpload
       );
       expect(httpCodeMetadata).toBe(HttpStatus.CREATED);
 
@@ -70,7 +71,7 @@ describe('FilesController', () => {
 
       const httpCodeMetadata = Reflect.getMetadata(
         HTTP_CODE_METADATA,
-        FilesController.prototype.completeUpload,
+        FilesController.prototype.completeUpload
       );
       expect(httpCodeMetadata).toBe(HttpStatus.OK);
 
@@ -102,12 +103,16 @@ describe('FilesController', () => {
         download_expires_in: 3600,
       });
 
-      await controller.getAttachment(mockUserId, mockAttachmentId, 'true');
+      await controller.getAttachment(mockUserId, mockAttachmentId, true);
 
-      expect(filesService.getAttachment).toHaveBeenCalledWith(mockUserId, mockAttachmentId, true);
+      expect(filesService.getAttachment).toHaveBeenCalledWith(
+        mockUserId,
+        mockAttachmentId,
+        true
+      );
     });
 
-    it('passes include_download_url values other than true as false', async () => {
+    it('passes include_download_url=false as boolean false', async () => {
       const { controller, filesService } = createController();
       filesService.getAttachment.mockResolvedValue({
         attachment_id: mockAttachmentId,
@@ -122,11 +127,13 @@ describe('FilesController', () => {
         created_at: new Date().toISOString(),
       });
 
-      await controller.getAttachment(mockUserId, mockAttachmentId, '1');
-      await controller.getAttachment(mockUserId, mockAttachmentId, undefined);
+      await controller.getAttachment(mockUserId, mockAttachmentId, false);
 
-      expect(filesService.getAttachment).toHaveBeenNthCalledWith(1, mockUserId, mockAttachmentId, false);
-      expect(filesService.getAttachment).toHaveBeenNthCalledWith(2, mockUserId, mockAttachmentId, false);
+      expect(filesService.getAttachment).toHaveBeenCalledWith(
+        mockUserId,
+        mockAttachmentId,
+        false
+      );
     });
   });
 });

@@ -8,8 +8,17 @@ import {
   UseGuards,
   HttpCode,
   HttpStatus,
+  DefaultValuePipe,
+  ParseBoolPipe,
+  ParseUUIDPipe,
 } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
+import {
+  ApiTags,
+  ApiOperation,
+  ApiResponse,
+  ApiBearerAuth,
+  ApiQuery,
+} from '@nestjs/swagger';
 import { FilesService } from './files.service';
 import { PresignUploadRequestDto } from './dto/presign-upload-request.dto';
 import { PresignUploadResponseDto } from './dto/presign-upload-response.dto';
@@ -36,7 +45,8 @@ export class FilesController {
   })
   @ApiResponse({
     status: 400,
-    description: 'Invalid request - invalid content type, file too large, or validation error',
+    description:
+      'Invalid request - invalid content type, file too large, or validation error',
   })
   @ApiResponse({
     status: 401,
@@ -44,7 +54,8 @@ export class FilesController {
   })
   @ApiResponse({
     status: 403,
-    description: 'Forbidden - user does not have access to the research project',
+    description:
+      'Forbidden - user does not have access to the research project',
   })
   @ApiResponse({
     status: 404,
@@ -52,14 +63,16 @@ export class FilesController {
   })
   async presignUpload(
     @CurrentUser('sub') userId: string,
-    @Body() dto: PresignUploadRequestDto,
+    @Body() dto: PresignUploadRequestDto
   ): Promise<PresignUploadResponseDto> {
     return this.filesService.presignUpload(userId, dto);
   }
 
   @Post('complete-upload')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Complete file upload and finalize attachment metadata' })
+  @ApiOperation({
+    summary: 'Complete file upload and finalize attachment metadata',
+  })
   @ApiResponse({
     status: 200,
     description: 'Upload completed successfully',
@@ -75,7 +88,8 @@ export class FilesController {
   })
   @ApiResponse({
     status: 403,
-    description: 'Forbidden - user does not have access to the research project',
+    description:
+      'Forbidden - user does not have access to the research project',
   })
   @ApiResponse({
     status: 404,
@@ -83,22 +97,26 @@ export class FilesController {
   })
   @ApiResponse({
     status: 409,
-    description: 'Conflict - attachment is in a terminal state incompatible with completion',
+    description:
+      'Conflict - attachment is in a terminal state incompatible with completion',
   })
   async completeUpload(
     @CurrentUser('sub') userId: string,
-    @Body() dto: CompleteUploadRequestDto,
+    @Body() dto: CompleteUploadRequestDto
   ): Promise<CompleteUploadResponseDto> {
     return this.filesService.completeUpload(userId, dto);
   }
 
   @Get(':attachmentId')
-  @ApiOperation({ summary: 'Get attachment metadata and optionally a presigned download URL' })
+  @ApiOperation({
+    summary: 'Get attachment metadata and optionally a presigned download URL',
+  })
   @ApiQuery({
     name: 'include_download_url',
     required: false,
     type: Boolean,
-    description: 'Whether to include presigned download URL (only if status is completed)',
+    description:
+      'Whether to include presigned download URL (only if status is completed)',
     example: false,
   })
   @ApiResponse({
@@ -112,7 +130,8 @@ export class FilesController {
   })
   @ApiResponse({
     status: 403,
-    description: 'Forbidden - user does not have access to the research project',
+    description:
+      'Forbidden - user does not have access to the research project',
   })
   @ApiResponse({
     status: 404,
@@ -120,10 +139,14 @@ export class FilesController {
   })
   async getAttachment(
     @CurrentUser('sub') userId: string,
-    @Param('attachmentId') attachmentId: string,
-    @Query('include_download_url') includeDownloadUrl?: string,
+    @Param('attachmentId', ParseUUIDPipe) attachmentId: string,
+    @Query('include_download_url', new DefaultValuePipe(false), ParseBoolPipe)
+    includeDownloadUrl: boolean
   ): Promise<AttachmentMetadataResponseDto> {
-    const includeDownloadUrlBool = includeDownloadUrl === 'true';
-    return this.filesService.getAttachment(userId, attachmentId, includeDownloadUrlBool);
+    return this.filesService.getAttachment(
+      userId,
+      attachmentId,
+      includeDownloadUrl
+    );
   }
 }
