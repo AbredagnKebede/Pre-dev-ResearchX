@@ -1,6 +1,6 @@
 # ResearchX Implementation Roadmap
 
-*This document is the project management guide for building the ResearchX system, from initial concept to production deployment. It is designed for AI-assisted solo development using tools like Cursor.*
+_This document is the project management guide for building the ResearchX system, from initial concept to production deployment. It is designed for AI-assisted solo development using tools like Cursor._
 
 ---
 
@@ -8,15 +8,15 @@
 
 ### Project Status Dashboard
 
-| Phase | Status | Progress |
-|-------|--------|----------|
-| Phase 0: Planning & Documentation | Completed | 5/5 steps |
-| Phase 1: Development Environment | Completed | 1/1 steps |
-| Phase 2: Working Skeleton | In Progress | 4/5 steps |
-| Phase 3: Create Templates | Not Started | 0/1 steps |
+| Phase                                 | Status      | Progress  |
+| ------------------------------------- | ----------- | --------- |
+| Phase 0: Planning & Documentation     | Completed   | 5/5 steps |
+| Phase 1: Development Environment      | Completed   | 1/1 steps |
+| Phase 2: Working Skeleton             | In Progress | 4/5 steps |
+| Phase 3: Create Templates             | Not Started | 0/1 steps |
 | Phase 4: Incremental Feature Building | Not Started | 0/9 steps |
-| Phase 5: Integration & Testing | Not Started | 0/3 steps |
-| Phase 6: Deployment | Not Started | 0/2 steps |
+| Phase 5: Integration & Testing        | Not Started | 0/3 steps |
+| Phase 6: Deployment                   | Not Started | 0/2 steps |
 
 **Current Phase:** Phase 2 - Working Skeleton  
 **Next Action:** Step 10 - Basic Frontend (In Progress)
@@ -25,17 +25,17 @@
 
 ### Technology Stack Summary
 
-| Layer | Technology |
-|-------|------------|
-| Frontend | React 18, TypeScript, Vite, Tailwind, shadcn/ui, Zustand, TanStack Query |
-| Backend | Node.js 20 LTS, NestJS, Prisma, Passport.js |
-| Database | PostgreSQL 15, Redis + BullMQ |
-| Vector DB | Pinecone |
-| LLM Providers | OpenAI (primary), Anthropic (fallback), Google Gemini (fallback-2) |
-| Storage | AWS S3 |
-| Payments | Stripe |
-| Real-time | Socket.io |
-| PDF Generation | Puppeteer |
+| Layer          | Technology                                                               |
+| -------------- | ------------------------------------------------------------------------ |
+| Frontend       | React 18, TypeScript, Vite, Tailwind, shadcn/ui, Zustand, TanStack Query |
+| Backend        | Node.js 20 LTS, NestJS, Prisma, Passport.js                              |
+| Database       | PostgreSQL 15, Redis + BullMQ                                            |
+| Vector DB      | Pinecone                                                                 |
+| LLM Providers  | OpenAI (primary), Anthropic (fallback), Google Gemini (fallback-2)       |
+| Storage        | AWS S3                                                                   |
+| Payments       | Stripe                                                                   |
+| Real-time      | Socket.io                                                                |
+| PDF Generation | Puppeteer                                                                |
 
 ### Key Project Directories
 
@@ -51,21 +51,21 @@ researchx/
 
 ### Key Documentation Files
 
-| File | Purpose |
-|------|---------|
-| `Idea.md` | Original vision and concept |
-| `ResearchX_PRD.md` | Product requirements |
-| `ResearchX_PDR.md` | Technical design |
-| `system_build_guide.md` | **Primary implementation reference** |
-| `Layers_Guide/` | Layer-specific documentation |
-| `components_of_researchx.md` | Component breakdown |
-| `Component_Builder_Prompts/` | AI-ready implementation prompts |
+| File                         | Purpose                              |
+| ---------------------------- | ------------------------------------ |
+| `Idea.md`                    | Original vision and concept          |
+| `ResearchX_PRD.md`           | Product requirements                 |
+| `ResearchX_PDR.md`           | Technical design                     |
+| `system_build_guide.md`      | **Primary implementation reference** |
+| `Layers_Guide/`              | Layer-specific documentation         |
+| `components_of_researchx.md` | Component breakdown                  |
+| `Component_Builder_Prompts/` | AI-ready implementation prompts      |
 
 ---
 
 ## Phase 0: Planning & Documentation (COMPLETED)
 
-*All planning steps are complete. These steps established the foundation documents.*
+_All planning steps are complete. These steps established the foundation documents._
 
 ---
 
@@ -76,14 +76,17 @@ researchx/
 - High-level vision from stakeholders; no technical details.
 
 **Output:**
+
 - `Idea.md`
 
 **Status:**
+
 - [ ] To-Do
 - [ ] In Progress
 - [x] Done
 
 **Second Remediation Notes (2026-05-16):**
+
 - Collaboration side-effect outbox dispatch now claims both BullMQ queue events and collaboration side-effect events.
 - Notification side effects are idempotent across DB success followed by Redis publish retry.
 - Invite create/accept flows now write practical domain mutations, activity, email/realtime outbox records, and member-joined side effects transactionally.
@@ -100,9 +103,11 @@ researchx/
 - Translate the idea into requirements (PRD) and a high-level design/architecture (PDR).
 
 **Input:**
+
 - `Idea.md`
 
 **Output:**
+
 - `ResearchX_PRD.md`
 - `ResearchX_PDR.md`
 
@@ -110,6 +115,7 @@ researchx/
 <summary>How to automate this step with an LLM</summary>
 
 - System prompt:
+
 ```text
 You are a senior Product Manager and Software Architect. From the provided Idea.md, generate:
 1) ResearchX_PRD.md (requirements)
@@ -118,11 +124,14 @@ PRD must include: problem statement, goals/non-goals, personas, scope, functiona
 PDR must include: architecture overview, context and component diagrams (described in text), key components, data flows, data storage choices, assumptions, risks, open questions.
 Output two clearly separated Markdown sections titled "ResearchX_PRD.md" and "ResearchX_PDR.md".
 ```
+
 - User prompt template:
+
 ```text
 Input Idea.md:
 <paste contents of `Idea.md` here>
 ```
+
 - Deliverables:
   - Clean PRD and PDR Markdown ready to save as `ResearchX_PRD.md` and `ResearchX_PDR.md`
 - Review checklist:
@@ -135,11 +144,13 @@ Input Idea.md:
 </details>
 
 **Status:**
+
 - [ ] To-Do
 - [ ] In Progress
 - [x] Done
 
 **Second Remediation Notes (2026-05-16):**
+
 - Collaboration side-effect outbox dispatch now claims both BullMQ queue events and collaboration side-effect events.
 - Notification side effects are idempotent across DB success followed by Redis publish retry.
 - Invite create/accept flows now write practical domain mutations, activity, email/realtime outbox records, and member-joined side effects transactionally.
@@ -157,10 +168,12 @@ Input Idea.md:
 - After producing this file, verify if the file is clear, concise, and without any contradictions or anything that blocks from moving to the next step of the system.
 
 **Inputs:**
+
 - `ResearchX_PRD.md`
 - `ResearchX_PDR.md`
 
 **Output:**
+
 - `system_build_guide.md`
 
 **Build Guide Reference:** This file IS the build guide (Sections 0-14)
@@ -169,6 +182,7 @@ Input Idea.md:
 <summary>How to automate this step with an LLM</summary>
 
 - System prompt:
+
 ```text
 You are a Solution Architect. Using the PRD and PDR, produce `system_build_guide.md`:
 - Define layers, responsibilities, interfaces, data contracts, and technology choices
@@ -177,7 +191,9 @@ You are a Solution Architect. Using the PRD and PDR, produce `system_build_guide
 - End with a self-review: list contradictions, ambiguities, and blockers; propose fixes
 Return Markdown suitable for `system_build_guide.md`.
 ```
+
 - User prompt template:
+
 ```text
 Input PRD:
 <paste contents of `ResearchX_PRD.md` here>
@@ -185,6 +201,7 @@ Input PRD:
 Input PDR:
 <paste contents of `ResearchX_PDR.md` here>
 ```
+
 - Deliverables:
   - `system_build_guide.md` draft + list of issues/resolutions
 - Review checklist:
@@ -197,6 +214,7 @@ Input PDR:
 </details>
 
 **Status:**
+
 - [ ] To-Do
 - [ ] In Progress
 - [x] Done
@@ -210,9 +228,11 @@ Input PDR:
 - Document each layer's purpose, boundaries, interfaces, and tech stack.
 
 **Input:**
+
 - `system_build_guide.md`
 
 **Output:**
+
 - `Layers_Guide/*_Guide.md` files (7 files total)
 
 **Build Guide Reference:** Section 2.2 (Logical Layer Design)
@@ -221,17 +241,22 @@ Input PDR:
 <summary>How to automate this step with an LLM</summary>
 
 - System prompt:
+
 ```text
 You are documenting a multi-layer architecture. From `system_build_guide.md`, create one Markdown file per layer:
 `Layers_Guide/<LayerName>_Layer_Guide.md` containing: purpose, responsibilities, inbound/outbound interfaces, data models/schemas, tech stack, constraints, failure modes, observability, and test strategy.
 Return the set of file contents separated by headings with their target filenames.
 ```
+
 - User prompt template:
+
 ```text
 Input system_build_guide.md:
 <paste contents of `system_build_guide.md` here>
 ```
+
 - Minimal file template:
+
 ```text
 # <LayerName> Layer Guide
 Purpose
@@ -244,6 +269,7 @@ Observability (logs/metrics/traces)
 Test Strategy
 Open Questions and Risks
 ```
+
 - Deliverables:
   - One guide per layer under `Layers_Guide/`
 - Review checklist:
@@ -256,11 +282,13 @@ Open Questions and Risks
 </details>
 
 **Verification Checklist:**
-- [X] All 7 layers documented
-- [X] Interfaces align across adjacent layers
-- [X] No conflicting responsibilities between layers
+
+- [x] All 7 layers documented
+- [x] Interfaces align across adjacent layers
+- [x] No conflicting responsibilities between layers
 
 **Status:**
+
 - [ ] To-Do
 - [ ] In Progress
 - [x] Done
@@ -274,9 +302,11 @@ Open Questions and Risks
 - Resolve contradictions and ensure nothing blocks the next steps.
 
 **Input:**
+
 - `system_build_guide.md`
 
 **Output:**
+
 - Review notes and decisions (see `review.md`)
 
 **Build Guide Reference:** All sections (comprehensive review)
@@ -285,14 +315,18 @@ Open Questions and Risks
 <summary>How to automate this step with an LLM</summary>
 
 - System prompt:
+
 ```text
 You are an Architecture Reviewer. Critique `system_build_guide.md`: identify contradictions, ambiguities, missing decisions, and risky assumptions. Propose concrete fixes and revised sections. Provide a prioritized list of blockers and suggested resolutions.
 ```
+
 - User prompt template:
+
 ```text
 Input system_build_guide.md:
 <paste contents of `system_build_guide.md` here>
 ```
+
 - Deliverables:
   - Defect list with severity and proposed fixes
   - Optional revised excerpts ready to merge
@@ -305,6 +339,7 @@ Input system_build_guide.md:
 </details>
 
 **Status:**
+
 - [ ] To-Do
 - [ ] In Progress
 - [x] Done
@@ -313,7 +348,7 @@ Input system_build_guide.md:
 
 ## Phase 1: Development Environment Setup
 
-*Set up the foundational development environment before implementing any components.*
+_Set up the foundational development environment before implementing any components._
 
 ---
 
@@ -326,9 +361,11 @@ Input system_build_guide.md:
 - Initialize all package configurations and tooling.
 
 **Inputs:**
+
 - `system_build_guide.md` (Section 11.1)
 
 **Outputs:**
+
 - Working development environment
 - `docker-compose.yml` for local services
 - Project scaffolding with all packages initialized
@@ -340,6 +377,7 @@ Input system_build_guide.md:
 <summary>How to automate this step with an LLM</summary>
 
 - System prompt:
+
 ```text
 You are a DevOps Engineer setting up a TypeScript monorepo for a full-stack application.
 Create:
@@ -354,7 +392,9 @@ Create:
 
 Use Node.js 20 LTS, pnpm or npm workspaces. Follow best practices for monorepo structure.
 ```
+
 - User prompt template:
+
 ```text
 Project name: researchx
 Tech stack from system_build_guide.md Section 6.1:
@@ -363,6 +403,7 @@ Tech stack from system_build_guide.md Section 6.1:
 - Database: PostgreSQL 15, Redis
 - Queue: BullMQ
 ```
+
 - Deliverables:
   - Complete project scaffolding
   - Docker configuration
@@ -372,6 +413,7 @@ Tech stack from system_build_guide.md Section 6.1:
 </details>
 
 **Verification Checklist:**
+
 - [x] `docker-compose up` starts PostgreSQL and Redis successfully
 - [x] `npm install` (or `pnpm install`) completes without errors
 - [x] `npm run lint` passes
@@ -380,6 +422,7 @@ Tech stack from system_build_guide.md Section 6.1:
 - [x] README explains how to start the development environment
 
 **Status:**
+
 - [ ] To-Do
 - [ ] In Progress
 - [x] Done
@@ -388,7 +431,7 @@ Tech stack from system_build_guide.md Section 6.1:
 
 ## Phase 2: Working Skeleton (Week 1)
 
-*Build a minimal end-to-end flow to validate architecture before building all features.*
+_Build a minimal end-to-end flow to validate architecture before building all features._
 
 **Strategy Reference:** `docs/AI_BUILD_STRATEGY.md` Phase 1
 
@@ -403,10 +446,12 @@ Tech stack from system_build_guide.md Section 6.1:
 - Initialize shared types and utilities
 
 **Inputs:**
+
 - `system_build_guide.md` Section 8.1.1 (Database Schema)
 - `AI_BUILD_STRATEGY.md` Step 1.1
 
 **Outputs:**
+
 - Complete Prisma schema (all tables)
 - Initial migration
 - Seed script with test data
@@ -417,6 +462,7 @@ Tech stack from system_build_guide.md Section 6.1:
 **AI Prompt:** See `AI_BUILD_STRATEGY.md` Step 1.1
 
 **Verification Checklist:**
+
 - [x] `npx prisma migrate dev` runs successfully
 - [x] All tables created with indexes
 - [x] Health endpoint returns 200
@@ -424,6 +470,7 @@ Tech stack from system_build_guide.md Section 6.1:
 - [x] Seed script creates test data
 
 **Status:**
+
 - [ ] To-Do
 - [ ] In Progress
 - [x] Done
@@ -438,10 +485,12 @@ Tech stack from system_build_guide.md Section 6.1:
 - Skip OAuth, MFA, password reset for now (add later)
 
 **Inputs:**
+
 - `system_build_guide.md` Section 3.2.1, 7.1.1
 - `AI_BUILD_STRATEGY.md` Step 1.2
 
 **Outputs:**
+
 - `POST /api/v1/auth/register`
 - `POST /api/v1/auth/login`
 - `POST /api/v1/auth/refresh`
@@ -453,6 +502,7 @@ Tech stack from system_build_guide.md Section 6.1:
 **AI Prompt:** See `AI_BUILD_STRATEGY.md` Step 1.2
 
 **Verification Checklist:**
+
 - [x] User can register with email/password
 - [x] User can login and receive JWT
 - [x] Protected route requires valid JWT
@@ -460,6 +510,7 @@ Tech stack from system_build_guide.md Section 6.1:
 - [x] Basic refresh token rotation works
 
 **Status:**
+
 - [ ] To-Do
 - [ ] In Progress
 - [x] Done
@@ -474,10 +525,12 @@ Tech stack from system_build_guide.md Section 6.1:
 - Prove architecture works before adding real LLM calls
 
 **Inputs:**
+
 - `system_build_guide.md` Section 5.1 (Research Generation Flow)
 - `AI_BUILD_STRATEGY.md` Step 1.3
 
 **Outputs:**
+
 - `POST /api/v1/research/submit`
 - BullMQ queues: `research:submissions`, `research:tasks`, `research:synthesis`, `pdf:generation`
 - Mock Project Manager AI (hardcoded task list)
@@ -491,6 +544,7 @@ Tech stack from system_build_guide.md Section 6.1:
 **AI Prompt:** See `AI_BUILD_STRATEGY.md` Step 1.3
 
 **Verification Checklist:**
+
 - [x] User can submit research project
 - [x] Job enqueued and processed
 - [x] Mock agents return structured output
@@ -499,6 +553,7 @@ Tech stack from system_build_guide.md Section 6.1:
 - [x] Full flow works end-to-end
 
 **Status:**
+
 - [ ] To-Do
 - [ ] In Progress
 - [x] Done
@@ -513,10 +568,12 @@ Tech stack from system_build_guide.md Section 6.1:
 - No fancy UI, just functional
 
 **Inputs:**
+
 - `system_build_guide.md` Section 6.1.1 (Frontend Tech)
 - `AI_BUILD_STRATEGY.md` Step 1.4
 
 **Outputs:**
+
 - Login page
 - Dashboard (list research projects)
 - Project detail page (view PDF)
@@ -526,6 +583,7 @@ Tech stack from system_build_guide.md Section 6.1:
 **AI Prompt:** See `AI_BUILD_STRATEGY.md` Step 1.4
 
 **Verification Checklist:**
+
 - [x] User can login
 - [x] Dashboard shows research projects
 - [x] User can view project details
@@ -533,6 +591,7 @@ Tech stack from system_build_guide.md Section 6.1:
 - [x] Basic error handling works
 
 **Status:**
+
 - [ ] To-Do
 - [ ] In Progress
 - [x] Done
@@ -547,19 +606,23 @@ Tech stack from system_build_guide.md Section 6.1:
 - Verify full skeleton works
 
 **Inputs:**
+
 - Completed skeleton (Steps 7-10)
 
 **Outputs:**
+
 - E2E test suite
 - Test results
 
 **Verification Checklist:**
+
 - [x] E2E test passes
 - [x] All integration points work
 - [x] No critical bugs
 - [x] Architecture validated
 
 **Status:**
+
 - [ ] To-Do
 - [ ] In Progress
 - [x] Done
@@ -568,7 +631,7 @@ Tech stack from system_build_guide.md Section 6.1:
 
 ## Phase 3: Create Reusable Templates (Week 2)
 
-*Build templates for 80% of components instead of individual prompts.*
+_Build templates for 80% of components instead of individual prompts._
 
 **Strategy Reference:** `docs/AI_BUILD_STRATEGY.md` Phase 2
 
@@ -583,11 +646,13 @@ Tech stack from system_build_guide.md Section 6.1:
 - Document template usage
 
 **Inputs:**
+
 - `AI_BUILD_STRATEGY.md` Phase 2
 - `PRACTICAL_APPROACH.md` (template examples)
 - Completed skeleton (validates patterns)
 
 **Outputs:**
+
 - `templates/nestjs-service.template.ts`
 - `templates/nestjs-controller.template.ts`
 - `templates/bullmq-worker.template.ts`
@@ -642,6 +707,7 @@ Tech stack from system_build_guide.md Section 6.1:
    - Cleanup after tests
 
 **AI Prompt:**
+
 ```
 I'm creating reusable templates for ResearchX development.
 
@@ -665,6 +731,7 @@ Make templates practical and immediately usable.
 ```
 
 **Verification Checklist:**
+
 - [ ] All 6 templates created
 - [ ] Templates tested with 2-3 components
 - [ ] Templates documented with usage examples
@@ -672,15 +739,17 @@ Make templates practical and immediately usable.
 - [ ] Placeholders clearly marked
 
 **Status:**
+
 - [ ] To-Do
 - [ ] In Progress
 - [ ] Done
 - [x] Unnecessary
+
 ---
 
 ## Phase 4: Incremental Feature Building (Week 3+)
 
-*Build features one at a time, test, integrate, move on. Use templates for 80% of components.*
+_Build features one at a time, test, integrate, move on. Use templates for 80% of components._
 
 **Strategy Reference:** `docs/AI_BUILD_STRATEGY.md` Phase 3
 
@@ -696,11 +765,13 @@ Make templates practical and immediately usable.
 - Implement password change and account deletion
 
 **Inputs:**
+
 - `system_build_guide.md` Section 3.2.1, 7.1.1, 9.1.1, 9.1.3
 - `AI_BUILD_STRATEGY.md` Step 3.1
 - Templates from Step 12
 
 **Outputs:**
+
 - OAuth integration (Google, GitHub)
 - Password reset flow
 - Email verification
@@ -712,6 +783,7 @@ Make templates practical and immediately usable.
 **Build Guide Reference:** Section 3.2.1 (Authentication Service), Section 7.1.1 (Auth Endpoints), Section 9.1.2 (Authorization), Section 9.1.3 (Session Management)
 
 **API Endpoints to Implement:**
+
 ```
 POST   /api/v1/auth/oauth/{provider}  # Google, GitHub
 POST   /api/v1/auth/forgot-password
@@ -723,6 +795,7 @@ DELETE /api/v1/users/me
 ```
 
 **How to Build:**
+
 1. Use NestJS Service Template for auth services (for now skip this process)
 2. Use NestJS Controller Template for auth endpoints (for now skip this process)
 3. Reference `system_build_guide.md` for requirements
@@ -736,12 +809,14 @@ DELETE /api/v1/users/me
    - After 30 days: hard-delete all user data, research projects, S3 artifacts
 
 **Refresh Token Family Tracking:**
+
 - Store refresh tokens as hashes in `refresh_tokens` table
 - Rotate on every refresh (revoke old, issue new in same `family_id`)
 - If revoked token presented again, revoke entire family (sign-out everywhere)
 - On subscription tier change, revoke all refresh tokens to force re-auth
 
 **Verification Checklist:**
+
 - [x] OAuth login works for Google and GitHub
 - [x] Password reset flow complete
 - [x] Email verification works
@@ -755,6 +830,7 @@ DELETE /api/v1/users/me
 - [x] Tier change revokes all refresh tokens
 
 **Status:**
+
 - [ ] To-Do
 - [ ] In Progress
 - [x] Done
@@ -771,11 +847,13 @@ DELETE /api/v1/users/me
 - Add vector cleanup on version updates
 
 **Inputs:**
+
 - `system_build_guide.md` Section 3.1 (Research Orchestration), Section 4.1.10 (Iterative Refinement), Section 5.3 (Refinement Flow)
 - `AI_BUILD_STRATEGY.md` Step 3.2
 - Expert AI Agent Template
 
 **Outputs:**
+
 - Project Manager AI (real LLM calls)
 - Expert AI Agent Framework
 - 2-3 Expert Agents (Market Intelligence, Finance, Engineering)
@@ -789,6 +867,7 @@ DELETE /api/v1/users/me
 **Build Guide Reference:** Section 3.1 (Research Orchestration), Section 4.1.10 (Iterative Refinement), Section 5.1 (Research Generation Flow), Section 5.3 (Refinement Flow), Section 6.1.3 (AI/ML Layer), Section 8.1.3 (Pinecone)
 
 **API Endpoints to Implement:**
+
 ```
 POST   /api/v1/research/{id}/refine
 GET    /api/v1/research/{id}/versions
@@ -797,10 +876,12 @@ POST   /api/v1/research/{id}/export
 ```
 
 **Job Queues to Implement:**
+
 - `research:refinements` - Section refinement requests
 - `exports:generation` - DOCX/MD/HTML exports
 
 **How to Build:**
+
 1. **LLM Adapter Service** (complex - use detailed prompt)
    - Provider-agnostic interface (`LLMProvider` interface from Section 6.1.3)
    - Fallback chain: OpenAI → Anthropic → Gemini (for cost/availability)
@@ -861,6 +942,7 @@ POST   /api/v1/research/{id}/export
    - Return presigned S3 URL for download
 
 **AI Prompt for Complex Components:**
+
 ```
 I'm implementing [Component Name] for ResearchX.
 
@@ -876,6 +958,7 @@ Follow patterns from skeleton code.
 ```
 
 **Verification Checklist:**
+
 - [x] Project Manager AI generates valid task lists
 - [x] Expert AI Framework executes agents correctly
 - [x] Expert Agents return structured output
@@ -891,6 +974,7 @@ Follow patterns from skeleton code.
 - [x] Export files stored in S3 and accessible via presigned URLs
 
 **Status:**
+
 - [ ] To-Do
 - [ ] In Progress
 - [x] Done
@@ -905,9 +989,11 @@ Follow patterns from skeleton code.
 - Handle attachment metadata storage
 
 **Inputs:**
+
 - `system_build_guide.md` Section 7.1.8 (Files & Uploads Endpoints), Section 8.1.4 (AWS S3)
 
 **Outputs:**
+
 - S3 presigned URL generation
 - File upload completion flow
 - Attachment metadata storage
@@ -915,6 +1001,7 @@ Follow patterns from skeleton code.
 **Build Guide Reference:** Section 7.1.8 (Files & Uploads Endpoints), Section 8.1.4 (AWS S3)
 
 **API Endpoints to Implement:**
+
 ```
 POST   /api/v1/files/presign-upload        # returns S3 presigned URL + attachment_id
 POST   /api/v1/files/complete-upload       # finalize metadata, optional checksum validation
@@ -922,26 +1009,40 @@ GET    /api/v1/files/{attachmentId}        # metadata (authz enforced)
 ```
 
 **How to Build:**
-1. Use NestJS Service Template for files service - for now skip this process and create your own 
-2. Use NestJS Controller Template for endpoints - for now skip this process and create your own 
+
+1. Use NestJS Service Template for files service - for now skip this process and create your own
+2. Use NestJS Controller Template for endpoints - for now skip this process and create your own
 3. Implement S3 presigned URL generation:
-   - Generate presigned PUT URL with expiration (15 minutes)
+   - Generate presigned POST policy with expiration (15 minutes)
+   - Enforce exact key, exact content type, and `content-length-range` in the S3 POST policy
+   - Configure bucket CORS for browser direct uploads: allow only configured frontend origins, allow `POST`, `GET`, and `HEAD`, allow required upload headers, and expose `ETag`
    - Create `attachments` row with `kind=user_upload`, `status=pending`
-   - Return presigned URL + `attachment_id` to client
+   - Return presigned POST URL, form fields, and `attachment_id` to client
 4. Implement upload completion:
    - Validate file size, type, checksum (optional)
-   - Update `attachments` row with final metadata
+   - Update `attachments` row with final metadata using a conditional `pending` → `completed` transition
    - Set `status=completed`
 5. Implement file retrieval:
-   - Check user has access to research project
+   - Check user has centralized attachment capability on the research project
    - Return attachment metadata
    - Optionally return presigned GET URL for download
 6. Local development must use LocalStack S3 via AWS SDK endpoint configuration:
    - `AWS_ENDPOINT_URL=http://localhost:4566`
    - `S3_FORCE_PATH_STYLE=true`
    - Keep files service and worker interfaces unchanged so AWS production switch is env-only
+7. Files authorization policy:
+   - `owner`/`editor`: upload and complete user uploads
+   - `owner`/`editor`/`viewer`: read attachment metadata and request download URLs
+   - `commenter`: no attachment upload/read/download access
+8. Abuse and lifecycle controls:
+   - Presign requests are Redis rate-limited per user
+   - Pending uploads are capped per user and project under a short Redis lock so concurrent presign requests cannot bypass limits
+   - Pending upload caps only count active pending rows inside `FILES_PENDING_UPLOAD_TTL_SECONDS`; abandoned/expired presigns must not block users indefinitely
+   - Stale pending uploads are marked `failed` and their S3 objects are deleted by the files cleanup service; cleanup lock failures must not prevent API startup
+   - User uploads reject active content types such as `text/html` and `image/svg+xml` unless a future sanitizer and isolated serving policy are introduced
 
 **S3 Bucket Structure:**
+
 ```
 researchx-prod-documents/
 ├── attachments/{research_id}/
@@ -950,6 +1051,7 @@ researchx-prod-documents/
 ```
 
 **Verification Checklist:**
+
 - [x] Presigned URL generation works
 - [x] Client can upload file to S3
 - [x] Upload completion updates metadata
@@ -958,6 +1060,7 @@ researchx-prod-documents/
 - [x] File size limits enforced
 
 **Status:**
+
 - [ ] To-Do
 - [ ] In Progress
 - [x] Done (LocalStack-backed)
@@ -971,10 +1074,12 @@ researchx-prod-documents/
 - Add remaining Expert AI Agents using template
 
 **Inputs:**
+
 - Expert AI Agent Template
 - `system_build_guide.md` Section 3.1.2
 
 **Outputs:**
+
 - Consumer Psychology AI
 - Legal/Policy AI
 - Marketing AI
@@ -982,18 +1087,21 @@ researchx-prod-documents/
 - OSINT AI (Premium+)
 
 **How to Build:**
+
 1. Use the ready-to-use **AI Prompt for Remaining Expert Agents** in `AI_BUILD_STRATEGY.md` § 3.4 (follows existing Market Intelligence, Finance, Engineering agent pattern).
 2. Implement the five missing agents: Consumer Psychology, Legal/Policy, Marketing, Risk Analysis, OSINT (Premium+).
 3. Copy pattern from `backend/src/modules/ai/agents/implementations/market-intelligence-agent.ts` (and finance-agent, engineering-agent); wire each in `agent-initializer.service.ts` and remove from mock list.
 4. Test individually, then integrate with orchestration.
 
 **Verification Checklist:**
+
 - [x] All agents execute successfully
 - [x] Agents return domain-appropriate output
 - [x] Agents integrate with orchestration flow
 - [x] OSINT AI restricted to Premium+ tier
 
 **Status:**
+
 - [ ] To-Do
 - [ ] In Progress
 - [x] Done
@@ -1007,10 +1115,12 @@ researchx-prod-documents/
 - Add team invites, comments, activity feed, WebSocket
 
 **Inputs:**
+
 - `system_build_guide.md` Section 3.4 (Collaboration), Section 5.2 (Collaborative Editing Flow), Section 7.1.3 (Collaboration Endpoints), Section 7.2 (WebSocket Endpoints)
 - Templates from Step 12
 
 **Outputs:**
+
 - Team management endpoints
 - Comment system with threading
 - Activity logging
@@ -1019,6 +1129,7 @@ researchx-prod-documents/
 **Build Guide Reference:** Section 3.4 (Collaboration), Section 5.2 (Collaborative Editing Flow), Section 7.1.3 (Collaboration Endpoints), Section 7.2 (WebSocket Endpoints)
 
 **API Endpoints to Implement:**
+
 ```
 POST   /api/v1/research/{id}/invite
 POST   /api/v1/research/invites/accept
@@ -1035,6 +1146,7 @@ GET    /api/v1/research/{id}/activity
 ```
 
 **WebSocket Endpoints to Implement:**
+
 ```
 Socket.io path: /ws
 Namespace: /research/{id}/progress        # Real-time progress updates
@@ -1043,12 +1155,14 @@ Namespace: /notifications                 # User notifications
 ```
 
 **WebSocket Events:**
+
 - `comment:created`, `comment:updated`, `comment:deleted`
 - `member:joined`, `member:left`, `member:role_changed`
 - `activity:new`
 - `progress_update`
 
 **How to Build:**
+
 1. Use the ready-to-use **AI Prompt for Collaboration Features** in `AI_BUILD_STRATEGY.md` § 3.5 (comprehensive prompt covering all endpoints, WebSocket, Redis Pub/Sub, activity logging).
 2. Implement team invite system:
    - Invite tokens: Generate 32-byte random, hash with bcrypt (cost 12), store ONLY hash in `project_invites.token_hash`
@@ -1065,12 +1179,13 @@ Namespace: /notifications                 # User notifications
    - Unauthorized project access: structured `connect_error` `{ code: 4003, message: 'Forbidden' }`.
    - Room naming: `research:{project_id}` for project namespaces and `user:{user_id}:notifications` for notifications
    - Use Redis Pub/Sub for cross-server WebSocket distribution:
-     * Publish events to Redis channels: `collaboration:{research_project_id}`, `progress:{research_project_id}`, `notifications:{user_id}`
-     * WebSocket gateway subscribes to Redis channels and broadcasts to Socket.io rooms
+     - Publish events to Redis channels: `collaboration:{research_project_id}`, `progress:{research_project_id}`, `notifications:{user_id}`
+     - WebSocket gateway subscribes to Redis channels and broadcasts to Socket.io rooms
    - Broadcast events: comment:created/updated/deleted, member:joined/left/role_changed, activity:new, progress_update
 6. Reference build guide sections 3.4, 5.2, 7.1.3, 7.2 for detailed specifications.
 
 **Verification Checklist:**
+
 - [x] Invite email sends correctly
 - [x] Invite acceptance creates team member
 - [x] Role changes persist and enforce correctly
@@ -1082,6 +1197,7 @@ Namespace: /notifications                 # User notifications
 - [x] Redis Pub/Sub works for cross-server distribution
 
 **Status:**
+
 - [ ] To-Do
 - [ ] In Progress
 - [x] Done
@@ -1095,10 +1211,12 @@ Namespace: /notifications                 # User notifications
 - Integrate Stripe, implement tier enforcement, handle webhooks
 
 **Inputs:**
+
 - `system_build_guide.md` Section 3.2.3 (Subscription Management), Section 7.1.7 (Billing Endpoints), Section 9.1.3 (Session Management)
 - Templates from Step 12
 
 **Outputs:**
+
 - Stripe subscription endpoints
 - Webhook handler with idempotency
 - Tier enforcement middleware
@@ -1108,6 +1226,7 @@ Namespace: /notifications                 # User notifications
 **Build Guide Reference:** Section 3.2.3 (Subscription Management), Section 7.1.7 (Billing Endpoints), Section 8.3.2 (Data Retention Policy)
 
 **API Endpoints to Implement:**
+
 ```
 POST   /api/v1/billing/subscribe
 PUT    /api/v1/billing/update
@@ -1126,6 +1245,7 @@ POST   /api/v1/billing/webhooks/stripe
 | Enterprise | Custom | Custom | Unlimited |
 
 **How to Build:**
+
 1. Use NestJS Service Template for billing service
 2. Use NestJS Controller Template for endpoints
 3. Implement Stripe checkout session creation
@@ -1149,6 +1269,7 @@ POST   /api/v1/billing/webhooks/stripe
    - Schedule `retention-cleanup` job daily (see Step 19.5)
 
 **Verification Checklist:**
+
 - [x] Stripe checkout creates subscription
 - [x] Webhook handles all supported events
 - [x] Webhook signature verification works
@@ -1161,12 +1282,14 @@ POST   /api/v1/billing/webhooks/stripe
 - [x] Subscription change revokes refresh tokens
 
 **Status:**
+
 - [ ] To-Do
 - [ ] In Progress
 - [x] Done-mocked
 - [ ] postponed
 
 **Validation Notes (2026-04-19):**
+
 - Billing guards were wired into `Research`, `Chat`, `Monitoring`, and `Collaboration` controllers for tier/feature/usage enforcement.
 - Backend gates are green after the billing integration: `typecheck`, `build`, `test`, and billing-module ESLint.
 - Stripe preflight passed: provider fail-fast on missing `STRIPE_SECRET_KEY`, provider bootstrap succeeds when Stripe env keys are present, and invalid webhook signatures are rejected.
@@ -1182,10 +1305,12 @@ POST   /api/v1/billing/webhooks/stripe
 - Build RAG system, monitoring workers, alert system
 
 **Inputs:**
+
 - `system_build_guide.md` Section 4.1.8 (AI Research Assistant), Section 4.1.12 (Live Market Monitoring), Section 5.4 (AI Chat Flow), Section 7.1.5 (AI Chat Assistant Endpoints), Section 7.1.6 (Monitoring Endpoints)
 - Templates from Step 12
 
 **Outputs:**
+
 - Pinecone integration
 - Embedding generation worker
 - RAG chat endpoint
@@ -1195,6 +1320,7 @@ POST   /api/v1/billing/webhooks/stripe
 **Build Guide Reference:** Section 4.1.8 (AI Research Assistant), Section 4.1.12 (Live Market Monitoring), Section 5.4 (AI Chat Flow), Section 8.1.3 (Pinecone)
 
 **API Endpoints to Implement:**
+
 ```
 POST   /api/v1/research/{id}/chat
 GET    /api/v1/research/{id}/chat/history
@@ -1207,12 +1333,14 @@ PUT    /api/v1/research/{id}/monitoring/alerts/{alertId}/read
 ```
 
 **Job Queues to Implement:**
+
 - `embeddings:generate` - Chunk and embed MRP content
 - `monitoring:scrape` - Web scraping tasks
 - `digests:weekly` - Weekly alert digests
 - `notifications:email` - Email delivery
 
 **How to Build:**
+
 1. **RAG System:**
    - Use BullMQ Worker Template for embedding worker
    - Chunking strategy: section-based, 1000 tokens max, 50 token overlap
@@ -1240,6 +1368,7 @@ PUT    /api/v1/research/{id}/monitoring/alerts/{alertId}/read
    - Send via `notifications:email` queue
 
 **Verification Checklist:**
+
 - [x] Embeddings generate after report completion
 - [x] Chat retrieves relevant context
 - [x] Chat responses cite sources
@@ -1251,6 +1380,7 @@ PUT    /api/v1/research/{id}/monitoring/alerts/{alertId}/read
 - [x] Weekly digests generate and send
 
 **Remediation Evidence (2026-05-17):**
+
 - Added DTO validation for chat history, monitoring preferences, and alert filters.
 - Added normalized `monitoring_targets`, alert fingerprints, typed queue payload schemas, deterministic RAG source metadata, and canonical Gemini embedding/chat contract.
 - Added project-level frontend Chat and Monitoring panels; remaining frontend UX/test work is deferred by user scope decision.
@@ -1258,6 +1388,7 @@ PUT    /api/v1/research/{id}/monitoring/alerts/{alertId}/read
 - Focused backend and worker coverage now clears the 90% gate for the current backend/worker scope: backend branches 92.48%, monitoring worker branches 92.63%, digest worker branches 100%, email worker branches 91.86%.
 
 **Status:**
+
 - [ ] To-Do
 - [ ] In Progress
 - [x] Done
@@ -1272,9 +1403,11 @@ PUT    /api/v1/research/{id}/monitoring/alerts/{alertId}/read
 - Clean up expired research projects and S3 artifacts
 
 **Inputs:**
+
 - `system_build_guide.md` Section 8.3.2 (Data Retention Policy), Section 7.3.4 (Job Payloads - retention-cleanup)
 
 **Outputs:**
+
 - Retention cleanup worker
 - Scheduled cleanup jobs
 - Per-user deletion support
@@ -1282,9 +1415,11 @@ PUT    /api/v1/research/{id}/monitoring/alerts/{alertId}/read
 **Build Guide Reference:** Section 8.3.2 (Data Retention Policy), Section 7.3.4 (Job Payloads)
 
 **Job Queue to Implement:**
+
 - `retention-cleanup` - Data retention enforcement
 
 **How to Build:**
+
 1. Use BullMQ Worker Template for retention cleanup worker
 2. **Mode 1: Per-user deletion** (triggered by `DELETE /users/me`):
    - If `hard_delete: false`: Soft-delete and anonymize PII
@@ -1313,6 +1448,7 @@ PUT    /api/v1/research/{id}/monitoring/alerts/{alertId}/read
    - Enterprise: Custom (no automatic cleanup)
 
 **Verification Checklist:**
+
 - [x] Per-user deletion soft-deletes correctly
 - [x] Per-user deletion hard-deletes after 30 days
 - [x] Batch cleanup processes expired projects
@@ -1322,11 +1458,13 @@ PUT    /api/v1/research/{id}/monitoring/alerts/{alertId}/read
 - [x] No orphaned records remain
 
 **Status:**
+
 - [ ] To-Do
 - [ ] In Progress
 - [x] Done
 
 ---
+
 ### Step 19.1 Colab on Research
 
 ### Step 19.2 Frontend Polish (Week 10+)
@@ -1336,10 +1474,12 @@ PUT    /api/v1/research/{id}/monitoring/alerts/{alertId}/read
 - Add shadcn/ui components, better UX, charts, mobile responsiveness
 
 **Inputs:**
+
 - `system_build_guide.md` Section 6.1.1
 - Frontend Page Template
 
 **Outputs:**
+
 - Complete React SPA with all pages
 - shadcn/ui components
 - Charts and visualizations
@@ -1348,6 +1488,7 @@ PUT    /api/v1/research/{id}/monitoring/alerts/{alertId}/read
 **Build Guide Reference:** Section 6.1.1 (Frontend Tech), Section 2.2.1 (Frontend Layer)
 
 **How to Build:**
+
 1. Use Frontend Page Template for all pages
 2. Add shadcn/ui components gradually
 3. Implement charts with Recharts
@@ -1355,6 +1496,7 @@ PUT    /api/v1/research/{id}/monitoring/alerts/{alertId}/read
 5. Polish UX based on testing
 
 **Verification Checklist:**
+
 - [ ] All pages render without errors
 - [ ] UI is professional and modern
 - [ ] Charts render correctly
@@ -1362,6 +1504,7 @@ PUT    /api/v1/research/{id}/monitoring/alerts/{alertId}/read
 - [ ] Accessibility standards met
 
 **Status:**
+
 - [ ] To-Do
 - [ ] In Progress
 - [ ] Done
@@ -1370,7 +1513,7 @@ PUT    /api/v1/research/{id}/monitoring/alerts/{alertId}/read
 
 ## Phase 5: Integration & Testing
 
-*Verify all implementations and ensure system-wide quality.*
+_Verify all implementations and ensure system-wide quality._
 
 **Strategy Reference:** `docs/AI_BUILD_STRATEGY.md` Quality Gates
 
@@ -1385,10 +1528,12 @@ PUT    /api/v1/research/{id}/monitoring/alerts/{alertId}/read
 - Fix issues before proceeding
 
 **Inputs:**
+
 - Implemented components (Steps 13-19)
 - `system_build_guide.md` (requirements)
 
 **Outputs:**
+
 - Verification results per component
 - Bug fixes applied
 - Additional tests added
@@ -1396,6 +1541,7 @@ PUT    /api/v1/research/{id}/monitoring/alerts/{alertId}/read
 **Build Guide Reference:** Section 14.4 (Component Verification Checklist)
 
 **Verification Checklist:**
+
 - [ ] All components work in isolation
 - [ ] Interface contracts match build guide exactly
 - [ ] Error handling covers all cases
@@ -1403,6 +1549,7 @@ PUT    /api/v1/research/{id}/monitoring/alerts/{alertId}/read
 - [ ] No critical issues remain
 
 **Status:**
+
 - [ ] To-Do
 - [ ] In Progress
 - [ ] Done
@@ -1418,9 +1565,11 @@ PUT    /api/v1/research/{id}/monitoring/alerts/{alertId}/read
 - Validate end-to-end flows
 
 **Inputs:**
+
 - Verified components
 
 **Outputs:**
+
 - Fully integrated system
 - Integration test suite
 - Documented configuration
@@ -1428,6 +1577,7 @@ PUT    /api/v1/research/{id}/monitoring/alerts/{alertId}/read
 **Build Guide Reference:** Section 5 (Data Flow & System Integration)
 
 **End-to-End Flows to Verify:**
+
 1. User registration → email verification → login
 2. Research submission → orchestration → PDF generation → download
 3. Refinement request → delta update → new version
@@ -1436,6 +1586,7 @@ PUT    /api/v1/research/{id}/monitoring/alerts/{alertId}/read
 6. Subscription → tier enforcement → limit hit → upgrade prompt
 
 **Verification Checklist:**
+
 - [ ] All environment variables documented and set
 - [ ] All flows from Section 5 work end-to-end
 - [ ] Error propagation works correctly
@@ -1443,6 +1594,7 @@ PUT    /api/v1/research/{id}/monitoring/alerts/{alertId}/read
 - [ ] Job queues process reliably
 
 **Status:**
+
 - [ ] To-Do
 - [ ] In Progress
 - [ ] Done
@@ -1458,9 +1610,11 @@ PUT    /api/v1/research/{id}/monitoring/alerts/{alertId}/read
 - Fix any issues found
 
 **Inputs:**
+
 - Fully integrated system
 
 **Outputs:**
+
 - E2E test results
 - Performance test results
 - Issues fixed
@@ -1468,6 +1622,7 @@ PUT    /api/v1/research/{id}/monitoring/alerts/{alertId}/read
 **Build Guide Reference:** Section 12 (Validation & Testing Strategy), Section 10.1 (Performance Metrics)
 
 **Test Types:**
+
 1. **E2E Tests (Playwright)**
    - All critical user flows
    - Cross-browser testing
@@ -1482,12 +1637,14 @@ PUT    /api/v1/research/{id}/monitoring/alerts/{alertId}/read
    - WebSocket latency: < 100ms
 
 **Verification Checklist:**
+
 - [ ] All E2E tests pass
 - [ ] Performance targets met
 - [ ] No critical bugs found
 - [ ] Load test completes without errors
 
 **Status:**
+
 - [ ] To-Do
 - [ ] In Progress
 - [ ] Done
@@ -1496,7 +1653,7 @@ PUT    /api/v1/research/{id}/monitoring/alerts/{alertId}/read
 
 ## Phase 6: Deployment
 
-*Deploy to staging and then production.*
+_Deploy to staging and then production._
 
 ---
 
@@ -1510,10 +1667,12 @@ PUT    /api/v1/research/{id}/monitoring/alerts/{alertId}/read
 - Validate with real external APIs (sandbox mode)
 
 **Inputs:**
+
 - Tested system
 - Infrastructure code (Terraform)
 
 **Outputs:**
+
 - Running staging environment
 - Smoke test results
 - Staging documentation
@@ -1521,6 +1680,7 @@ PUT    /api/v1/research/{id}/monitoring/alerts/{alertId}/read
 **Build Guide Reference:** Section 13.1.2 (Environment Configuration)
 
 **Infrastructure to Set Up:**
+
 - ECS Fargate cluster
 - RDS PostgreSQL (smaller instance for staging)
 - ElastiCache Redis
@@ -1531,6 +1691,7 @@ PUT    /api/v1/research/{id}/monitoring/alerts/{alertId}/read
 <summary>How to automate this step with an LLM</summary>
 
 - System prompt:
+
 ```text
 You are a DevOps Engineer.
 Create:
@@ -1546,6 +1707,7 @@ Smaller instance sizes for staging.
 </details>
 
 **Verification Checklist:**
+
 - [ ] All services deploy successfully
 - [ ] Database migrations run
 - [ ] Health checks pass
@@ -1554,6 +1716,7 @@ Smaller instance sizes for staging.
 - [ ] SSL certificates configured
 
 **Status:**
+
 - [ ] To-Do
 - [ ] In Progress
 - [ ] Done
@@ -1570,10 +1733,12 @@ Smaller instance sizes for staging.
 - Create runbook and rollback plan
 
 **Inputs:**
+
 - Validated staging deployment
 - Production configuration
 
 **Outputs:**
+
 - Running production environment
 - Monitoring dashboards
 - Operational documentation
@@ -1581,6 +1746,7 @@ Smaller instance sizes for staging.
 **Build Guide Reference:** Section 13 (Deployment & Operations)
 
 **Production Checklist:**
+
 - [ ] Multi-AZ deployment
 - [ ] Database read replicas
 - [ ] Auto-scaling configured
@@ -1595,6 +1761,7 @@ Smaller instance sizes for staging.
 <summary>How to automate this step with an LLM</summary>
 
 - System prompt:
+
 ```text
 You are a DevOps Engineer deploying to production.
 Create:
@@ -1611,6 +1778,7 @@ Follow Section 13 for all requirements.
 </details>
 
 **Verification Checklist:**
+
 - [ ] All production infrastructure deployed
 - [ ] DNS configured
 - [ ] SSL certificates valid
@@ -1621,6 +1789,7 @@ Follow Section 13 for all requirements.
 - [ ] Rollback procedure documented
 
 **Status:**
+
 - [ ] To-Do
 - [ ] In Progress
 - [ ] Done
@@ -1664,7 +1833,7 @@ Follow Section 13 for all requirements.
                               │   CHAT & MONITORING (Step 18)   │
                               │ RAG │ Pinecone │ Alerts         │
                               └─────────────────────────────────┘
-                                              
+
 ┌─────────────────────────────────────────────────────────────────┐
 │                    FRONTEND (Step 10, 19)                        │
 │  Basic UI (Step 10) │ Full SPA (Step 19)                        │
@@ -1675,7 +1844,7 @@ Follow Section 13 for all requirements.
 
 ## Phase 5: Integration & Testing
 
-*Verify all implementations and ensure system-wide quality.*
+_Verify all implementations and ensure system-wide quality._
 
 **Strategy Reference:** `docs/AI_BUILD_STRATEGY.md` Quality Gates
 
@@ -1690,10 +1859,12 @@ Follow Section 13 for all requirements.
 - Fix issues before proceeding
 
 **Inputs:**
+
 - Implemented components
 - `Component_Builder_Prompts/`
 
 **Outputs:**
+
 - Verification results per component
 - Bug fixes applied
 - Additional tests added
@@ -1704,6 +1875,7 @@ Follow Section 13 for all requirements.
 <summary>How to automate this step with an LLM</summary>
 
 - System prompt:
+
 ```text
 You are a Code Reviewer and QA Engineer.
 For each implemented component:
@@ -1719,6 +1891,7 @@ Output: Issue list with severity, fixes, and test additions.
 </details>
 
 **Verification Checklist:**
+
 - [ ] All acceptance criteria met per builder prompt
 - [ ] Interface contracts match build guide exactly
 - [ ] Error handling covers all cases
@@ -1726,6 +1899,7 @@ Output: Issue list with severity, fixes, and test additions.
 - [ ] No critical issues remain
 
 **Status:**
+
 - [ ] To-Do
 - [ ] In Progress
 - [ ] Done
@@ -1741,9 +1915,11 @@ Output: Issue list with severity, fixes, and test additions.
 - Validate end-to-end flows
 
 **Inputs:**
+
 - Verified components
 
 **Outputs:**
+
 - Fully integrated system
 - Integration test suite
 - Documented configuration
@@ -1751,6 +1927,7 @@ Output: Issue list with severity, fixes, and test additions.
 **Build Guide Reference:** Section 5 (Data Flow & System Integration)
 
 **End-to-End Flows to Verify:**
+
 1. User registration → email verification → login
 2. Research submission → orchestration → PDF generation → download
 3. Refinement request → delta update → new version
@@ -1762,6 +1939,7 @@ Output: Issue list with severity, fixes, and test additions.
 <summary>How to automate this step with an LLM</summary>
 
 - System prompt:
+
 ```text
 You are an Integration Engineer.
 Define:
@@ -1776,6 +1954,7 @@ Verify backward compatibility and error propagation.
 </details>
 
 **Verification Checklist:**
+
 - [ ] All environment variables documented and set
 - [ ] All flows from Section 5 work end-to-end
 - [ ] Error propagation works correctly
@@ -1783,6 +1962,7 @@ Verify backward compatibility and error propagation.
 - [ ] Job queues process reliably
 
 **Status:**
+
 - [ ] To-Do
 - [ ] In Progress
 - [ ] Done
@@ -1798,9 +1978,11 @@ Verify backward compatibility and error propagation.
 - Fix any issues found
 
 **Inputs:**
+
 - Fully integrated system
 
 **Outputs:**
+
 - E2E test results
 - Performance test results
 - Issues fixed
@@ -1808,6 +1990,7 @@ Verify backward compatibility and error propagation.
 **Build Guide Reference:** Section 12 (Validation & Testing Strategy), Section 10.1 (Performance Metrics)
 
 **Test Types:**
+
 1. **E2E Tests (Playwright)**
    - All critical user flows
    - Cross-browser testing
@@ -1825,6 +2008,7 @@ Verify backward compatibility and error propagation.
 <summary>How to automate this step with an LLM</summary>
 
 - System prompt:
+
 ```text
 You are a Test Lead.
 Create:
@@ -1840,12 +2024,14 @@ Include resiliency/chaos test suggestions.
 </details>
 
 **Verification Checklist:**
+
 - [ ] All E2E tests pass
 - [ ] Performance targets met
 - [ ] No critical bugs found
 - [ ] Load test completes without errors
 
 **Status:**
+
 - [ ] To-Do
 - [ ] In Progress
 - [ ] Done
@@ -1854,7 +2040,7 @@ Include resiliency/chaos test suggestions.
 
 ## Phase 6: Deployment
 
-*Deploy to staging and then production.*
+_Deploy to staging and then production._
 
 ---
 
@@ -1868,10 +2054,12 @@ Include resiliency/chaos test suggestions.
 - Validate with real external APIs (sandbox mode)
 
 **Inputs:**
+
 - Tested system
 - Infrastructure code (Terraform)
 
 **Outputs:**
+
 - Running staging environment
 - Smoke test results
 - Staging documentation
@@ -1879,6 +2067,7 @@ Include resiliency/chaos test suggestions.
 **Build Guide Reference:** Section 13.1.2 (Environment Configuration)
 
 **Infrastructure to Set Up:**
+
 - ECS Fargate cluster
 - RDS PostgreSQL (smaller instance for staging)
 - ElastiCache Redis
@@ -1889,6 +2078,7 @@ Include resiliency/chaos test suggestions.
 <summary>How to automate this step with an LLM</summary>
 
 - System prompt:
+
 ```text
 You are a DevOps Engineer.
 Create:
@@ -1904,6 +2094,7 @@ Smaller instance sizes for staging.
 </details>
 
 **Verification Checklist:**
+
 - [ ] All services deploy successfully
 - [ ] Database migrations run
 - [ ] Health checks pass
@@ -1912,6 +2103,7 @@ Smaller instance sizes for staging.
 - [ ] SSL certificates configured
 
 **Status:**
+
 - [ ] To-Do
 - [ ] In Progress
 - [ ] Done
@@ -1928,10 +2120,12 @@ Smaller instance sizes for staging.
 - Create runbook and rollback plan
 
 **Inputs:**
+
 - Validated staging deployment
 - Production configuration
 
 **Outputs:**
+
 - Running production environment
 - Monitoring dashboards
 - Operational documentation
@@ -1939,6 +2133,7 @@ Smaller instance sizes for staging.
 **Build Guide Reference:** Section 13 (Deployment & Operations)
 
 **Production Checklist:**
+
 - [ ] Multi-AZ deployment
 - [ ] Database read replicas
 - [ ] Auto-scaling configured
@@ -1953,6 +2148,7 @@ Smaller instance sizes for staging.
 <summary>How to automate this step with an LLM</summary>
 
 - System prompt:
+
 ```text
 You are a DevOps Engineer deploying to production.
 Create:
@@ -1969,6 +2165,7 @@ Follow Section 13 for all requirements.
 </details>
 
 **Verification Checklist:**
+
 - [ ] All production infrastructure deployed
 - [ ] DNS configured
 - [ ] SSL certificates valid
@@ -1979,6 +2176,7 @@ Follow Section 13 for all requirements.
 - [ ] Rollback procedure documented
 
 **Status:**
+
 - [ ] To-Do
 - [ ] In Progress
 - [ ] Done
@@ -2020,7 +2218,7 @@ Follow Section 13 for all requirements.
                               │   CHAT & MONITORING (10G)       │
                               │ RAG │ Pinecone │ Alerts         │
                               └─────────────────────────────────┘
-                                              
+
 ┌─────────────────────────────────────────────────────────────────┐
 │                    FRONTEND (10H)                               │
 │  Can start after 10B, incrementally integrates with backend    │
@@ -2034,6 +2232,7 @@ Follow Section 13 for all requirements.
 Track implementation status of all MVP API endpoints.
 
 ### Auth Endpoints
+
 - [ ] `POST /api/v1/auth/register`
 - [ ] `POST /api/v1/auth/login`
 - [ ] `POST /api/v1/auth/logout`
@@ -2048,6 +2247,7 @@ Track implementation status of all MVP API endpoints.
 - [ ] `DELETE /api/v1/users/me`
 
 ### Research Endpoints
+
 - [ ] `POST /api/v1/research/submit`
 - [ ] `GET /api/v1/research/{id}`
 - [ ] `GET /api/v1/research/{id}/status`
@@ -2061,6 +2261,7 @@ Track implementation status of all MVP API endpoints.
 - [ ] `DELETE /api/v1/research/{id}`
 
 ### Collaboration Endpoints
+
 - [ ] `POST /api/v1/research/{id}/invite`
 - [ ] `POST /api/v1/research/invites/accept`
 - [ ] `POST /api/v1/research/{id}/invites/{inviteId}/revoke`
@@ -2074,11 +2275,13 @@ Track implementation status of all MVP API endpoints.
 - [ ] `DELETE /api/v1/research/{id}/comments/{commentId}`
 
 ### Chat Endpoints
+
 - [ ] `POST /api/v1/research/{id}/chat`
 - [ ] `GET /api/v1/research/{id}/chat/history`
 - [ ] `DELETE /api/v1/research/{id}/chat/history`
 
 ### Monitoring Endpoints
+
 - [ ] `POST /api/v1/research/{id}/monitoring/enable`
 - [ ] `PUT /api/v1/research/{id}/monitoring/preferences`
 - [ ] `DELETE /api/v1/research/{id}/monitoring/disable`
@@ -2086,6 +2289,7 @@ Track implementation status of all MVP API endpoints.
 - [ ] `PUT /api/v1/research/{id}/monitoring/alerts/{alertId}/read`
 
 ### Billing Endpoints
+
 - [ ] `POST /api/v1/billing/subscribe`
 - [ ] `PUT /api/v1/billing/update`
 - [ ] `POST /api/v1/billing/cancel`
@@ -2094,11 +2298,13 @@ Track implementation status of all MVP API endpoints.
 - [ ] `POST /api/v1/billing/webhooks/stripe`
 
 ### Files Endpoints
+
 - [ ] `POST /api/v1/files/presign-upload`
 - [ ] `POST /api/v1/files/complete-upload`
 - [ ] `GET /api/v1/files/{attachmentId}`
 
 ### Ops Endpoints
+
 - [ ] `GET /api/v1/health`
 - [ ] `GET /api/v1/ready`
 - [ ] `GET /api/v1/metrics`
@@ -2110,6 +2316,7 @@ Track implementation status of all MVP API endpoints.
 Track implementation status of all database tables from Section 8.1.1.
 
 ### Core Tables
+
 - [ ] `users`
 - [ ] `subscriptions`
 - [ ] `research_projects`
@@ -2117,31 +2324,37 @@ Track implementation status of all database tables from Section 8.1.1.
 - [ ] `benchmark_scores`
 
 ### Auth Tables
+
 - [ ] `refresh_tokens`
 - [ ] `email_verification_tokens`
 - [ ] `password_reset_tokens`
 - [ ] `oauth_accounts`
 
 ### Collaboration Tables
+
 - [ ] `team_members`
 - [ ] `project_invites`
 - [ ] `comments`
 - [ ] `activity_log`
 
 ### Reports Tables
+
 - [ ] `attachments`
 - [ ] `report_versions`
 
 ### Monitoring Tables
+
 - [ ] `monitoring_configs`
 - [ ] `monitoring_alerts`
 - [ ] `notifications`
 
 ### Chat Tables
+
 - [ ] `chat_messages`
 - [ ] `mrp_chunks`
 
 ### Billing Tables
+
 - [ ] `stripe_events`
 
 ---
@@ -2169,12 +2382,14 @@ Track implementation status of all BullMQ queues.
 Required environment variables for the system. See `.env.example` for full list.
 
 ### Core
+
 - `NODE_ENV` - development | staging | production
 - `PORT` - API server port
 - `DATABASE_URL` - PostgreSQL connection string
 - `REDIS_URL` - Redis connection string
 
 ### Auth
+
 - `JWT_SECRET` - JWT signing secret
 - `JWT_EXPIRES_IN` - Access token expiry (e.g., "1h")
 - `REFRESH_TOKEN_EXPIRES_IN` - Refresh token expiry (e.g., "30d")
@@ -2184,6 +2399,7 @@ Required environment variables for the system. See `.env.example` for full list.
 - `GITHUB_CLIENT_SECRET` - GitHub OAuth secret
 
 ### AI/LLM
+
 - `OPENAI_API_KEY` - OpenAI API key
 - `ANTHROPIC_API_KEY` - Anthropic API key
 - `PINECONE_API_KEY` - Pinecone API key
@@ -2191,25 +2407,29 @@ Required environment variables for the system. See `.env.example` for full list.
 - `PINECONE_INDEX_NAME` - Pinecone index name
 
 ### Storage
+
 - `AWS_ACCESS_KEY_ID` - AWS access key
 - `AWS_SECRET_ACCESS_KEY` - AWS secret key
 - `AWS_REGION` - AWS region
 - `S3_BUCKET_NAME` - S3 bucket for documents
 
 ### Payments
+
 - `STRIPE_SECRET_KEY` - Stripe secret key
 - `STRIPE_WEBHOOK_SECRET` - Stripe webhook signing secret
 - `STRIPE_PRICE_BASIC` - Stripe price ID for Basic tier
 - `STRIPE_PRICE_PREMIUM` - Stripe price ID for Premium tier
 
 ### Email
+
 - `SENDGRID_API_KEY` - SendGrid API key
 - `FROM_EMAIL` - Default sender email address
 
 ### Frontend
+
 - `VITE_API_URL` - Backend API URL
 - `VITE_WS_URL` - WebSocket URL
 
 ---
 
-*This roadmap serves as the project manager for AI-assisted development of the ResearchX platform. Follow the phases and steps in order, verifying completion before proceeding.*
+_This roadmap serves as the project manager for AI-assisted development of the ResearchX platform. Follow the phases and steps in order, verifying completion before proceeding._
