@@ -19,7 +19,10 @@ import {
 } from '../errors/llm.errors';
 import { LLMProviderPolicy } from './llm-provider-policy';
 
-function makeProvider(response: any, capabilities: Record<string, boolean> = {}) {
+function makeProvider(
+  response: any,
+  capabilities: Record<string, boolean> = {}
+) {
   return {
     chat: jest.fn().mockResolvedValue(response),
     embed: jest.fn().mockResolvedValue(response),
@@ -47,7 +50,9 @@ function makeAdapter(deps?: { providerResponse?: any; tokenUsage?: any }) {
     recordUsage: jest.fn().mockResolvedValue(undefined),
   };
   const rateLimiter = {
-    acquireConcurrency: jest.fn().mockResolvedValue({ release: jest.fn().mockResolvedValue(undefined) }),
+    acquireConcurrency: jest
+      .fn()
+      .mockResolvedValue({ release: jest.fn().mockResolvedValue(undefined) }),
     acquire: jest.fn().mockResolvedValue(undefined),
     recordRateLimitError: jest.fn().mockResolvedValue(undefined),
   };
@@ -66,10 +71,23 @@ function makeAdapter(deps?: { providerResponse?: any; tokenUsage?: any }) {
     openrouterProvider as any,
     tokenUsage as any,
     rateLimiter as any,
-    modelSelector as any,
+    modelSelector as any
+  );
+  adapter.setProviderPolicy(
+    new LLMProviderPolicy({
+      LLM_PROVIDER_CHAIN: 'google,groq,openrouter',
+    } as NodeJS.ProcessEnv)
   );
 
-  return { adapter, tokenUsage, rateLimiter, modelSelector, googleProvider, groqProvider, openrouterProvider };
+  return {
+    adapter,
+    tokenUsage,
+    rateLimiter,
+    modelSelector,
+    googleProvider,
+    groqProvider,
+    openrouterProvider,
+  };
 }
 
 describe('LLMAdapterService — circuit breaker injection (Step 8)', () => {
@@ -145,7 +163,9 @@ describe('LLMAdapterService — circuit breaker injection (Step 8)', () => {
     // on to groq (or further), proving the async breaker gate actually short-
     // circuits provider attempts.
     expect(calls[0]).toEqual({ provider: 'google', allowed: false });
-    expect(stub.recordSuccess).toHaveBeenCalledWith(expect.not.stringMatching('google'));
+    expect(stub.recordSuccess).toHaveBeenCalledWith(
+      expect.not.stringMatching('google')
+    );
     expect(incrementMetric).toHaveBeenCalledWith('llm_provider_skipped_total', {
       provider: 'google',
       to_provider: 'groq',
@@ -163,7 +183,7 @@ describe('LLMAdapterService — circuit breaker injection (Step 8)', () => {
     failingProvider.chat = jest
       .fn()
       .mockRejectedValue(
-        new LLMProviderValidationError('google', 'unauthorized', 401),
+        new LLMProviderValidationError('google', 'unauthorized', 401)
       );
 
     const succeedingProvider = makeProvider({
@@ -175,7 +195,9 @@ describe('LLMAdapterService — circuit breaker injection (Step 8)', () => {
 
     const tokenUsage = { recordUsage: jest.fn().mockResolvedValue(undefined) };
     const rateLimiter = {
-      acquireConcurrency: jest.fn().mockResolvedValue({ release: jest.fn().mockResolvedValue(undefined) }),
+      acquireConcurrency: jest
+        .fn()
+        .mockResolvedValue({ release: jest.fn().mockResolvedValue(undefined) }),
       acquire: jest.fn().mockResolvedValue(undefined),
       recordRateLimitError: jest.fn().mockResolvedValue(undefined),
     };
@@ -191,7 +213,12 @@ describe('LLMAdapterService — circuit breaker injection (Step 8)', () => {
       succeedingProvider as any,
       tokenUsage as any,
       rateLimiter as any,
-      modelSelector as any,
+      modelSelector as any
+    );
+    adapter.setProviderPolicy(
+      new LLMProviderPolicy({
+        LLM_PROVIDER_CHAIN: 'google,groq,openrouter',
+      } as NodeJS.ProcessEnv)
     );
 
     const recordFailure = jest.fn().mockResolvedValue(undefined);
@@ -231,8 +258,8 @@ describe('LLMAdapterService — circuit breaker injection (Step 8)', () => {
         .mockRejectedValueOnce(
           new LLMRateLimiterTimeoutError(
             'google',
-            'LLM concurrency acquisition timeout for google tenant project-1',
-          ),
+            'LLM concurrency acquisition timeout for google tenant project-1'
+          )
         )
         .mockResolvedValueOnce({ release }),
       acquire: jest.fn().mockResolvedValue(undefined),
@@ -248,7 +275,12 @@ describe('LLMAdapterService — circuit breaker injection (Step 8)', () => {
         selectModel: jest.fn().mockReturnValue('m'),
         getLargerModel: jest.fn().mockReturnValue(null),
         getFallbackModel: jest.fn().mockReturnValue(null),
-      } as any,
+      } as any
+    );
+    adapter.setProviderPolicy(
+      new LLMProviderPolicy({
+        LLM_PROVIDER_CHAIN: 'google,groq,openrouter',
+      } as NodeJS.ProcessEnv)
     );
 
     const response = await adapter.chat({
@@ -273,7 +305,10 @@ describe('LLMAdapterService — structured output negotiation (Step T2)', () => 
         type: 'json_schema',
         json_schema: {
           name: 'ResearchOutput',
-          schema: { type: 'object', properties: { answer: { type: 'string' } } },
+          schema: {
+            type: 'object',
+            properties: { answer: { type: 'string' } },
+          },
         },
       },
     });
@@ -281,7 +316,7 @@ describe('LLMAdapterService — structured output negotiation (Step T2)', () => 
     expect(googleProvider.chat).toHaveBeenCalledWith(
       expect.objectContaining({
         response_format: expect.objectContaining({ type: 'json_schema' }),
-      }),
+      })
     );
     expect(response.structured_output_mode).toBe('json_schema');
   });
@@ -308,14 +343,15 @@ describe('LLMAdapterService — structured output negotiation (Step T2)', () => 
     });
 
     expect(googleProvider.chat).toHaveBeenCalledWith(
-      expect.objectContaining({ response_format: { type: 'json_object' } }),
+      expect.objectContaining({ response_format: { type: 'json_object' } })
     );
     expect(groqProvider.chat).not.toHaveBeenCalled();
     expect(response.structured_output_mode).toBe('json_object');
   });
 
   test('skips providers that cannot satisfy required strict JSON schema', async () => {
-    const { adapter, googleProvider, groqProvider, openrouterProvider } = makeAdapter();
+    const { adapter, googleProvider, groqProvider, openrouterProvider } =
+      makeAdapter();
     googleProvider.getCapabilities.mockReturnValue({
       jsonObject: true,
       jsonSchema: true,
@@ -347,7 +383,7 @@ describe('LLMAdapterService — structured output negotiation (Step T2)', () => 
           },
         },
         structured_output: { requirement: 'required' },
-      }),
+      })
     ).rejects.toThrow(/strict JSON schema/);
 
     expect(googleProvider.chat).not.toHaveBeenCalled();
@@ -360,7 +396,9 @@ describe('LLMAdapterService — model retry selection', () => {
   test('tries a larger model on provider resource-limit errors before failing over', async () => {
     const { adapter, googleProvider, modelSelector } = makeAdapter();
     googleProvider.chat
-      .mockRejectedValueOnce(new LLMProviderValidationError('google', 'request too large', 413))
+      .mockRejectedValueOnce(
+        new LLMProviderValidationError('google', 'request too large', 413)
+      )
       .mockResolvedValueOnce({
         content: 'ok',
         model: 'gemini-large',
@@ -376,14 +414,16 @@ describe('LLMAdapterService — model retry selection', () => {
     expect(response.model).toBe('gemini-large');
     expect(googleProvider.chat).toHaveBeenNthCalledWith(
       2,
-      expect.objectContaining({ model: 'gemini-large' }),
+      expect.objectContaining({ model: 'gemini-large' })
     );
   });
 
   test('tries provider fallback model when the selected model is not found', async () => {
     const { adapter, googleProvider, modelSelector } = makeAdapter();
     googleProvider.chat
-      .mockRejectedValueOnce(new LLMProviderValidationError('google', 'model not found', 404))
+      .mockRejectedValueOnce(
+        new LLMProviderValidationError('google', 'model not found', 404)
+      )
       .mockResolvedValueOnce({
         content: 'ok',
         model: 'gemini-fallback',
@@ -399,7 +439,7 @@ describe('LLMAdapterService — model retry selection', () => {
     expect(response.model).toBe('gemini-fallback');
     expect(googleProvider.chat).toHaveBeenNthCalledWith(
       2,
-      expect.objectContaining({ model: 'gemini-fallback' }),
+      expect.objectContaining({ model: 'gemini-fallback' })
     );
   });
 });
@@ -421,7 +461,7 @@ describe('LLMAdapterService — Step 10 concurrency context', () => {
         tenantId: 'tenant-1',
         tenantTier: 'premium',
         fallback: false,
-      }),
+      })
     );
   });
 
@@ -430,7 +470,7 @@ describe('LLMAdapterService — Step 10 concurrency context', () => {
     const incrementMetric = jest.fn();
     adapter.setMetrics({ increment: incrementMetric });
     googleProvider.chat.mockRejectedValueOnce(
-      new LLMProviderValidationError('google', 'model not found', 404),
+      new LLMProviderValidationError('google', 'model not found', 404)
     );
 
     await adapter.chat({
@@ -442,11 +482,11 @@ describe('LLMAdapterService — Step 10 concurrency context', () => {
 
     expect(rateLimiter.acquireConcurrency).toHaveBeenNthCalledWith(
       1,
-      expect.objectContaining({ provider: 'google', fallback: false }),
+      expect.objectContaining({ provider: 'google', fallback: false })
     );
     expect(rateLimiter.acquireConcurrency).toHaveBeenNthCalledWith(
       2,
-      expect.objectContaining({ provider: 'groq', fallback: true }),
+      expect.objectContaining({ provider: 'groq', fallback: true })
     );
     expect(incrementMetric).toHaveBeenCalledWith(
       'llm_provider_failover_total',
@@ -455,21 +495,22 @@ describe('LLMAdapterService — Step 10 concurrency context', () => {
         to_provider: 'groq',
         primary_provider: 'google',
         reason: 'provider_validation',
-      },
+      }
     );
     expect(incrementMetric).toHaveBeenCalledWith(
       'llm_provider_fallback_used_total',
       {
         primary_provider: 'google',
         provider: 'groq',
-      },
+      }
     );
   });
 });
 
 describe('LLMAdapterService — Step 20 provider privacy policy', () => {
   test('skips denied providers and does not call them during chat failover', async () => {
-    const { adapter, googleProvider, groqProvider, openrouterProvider } = makeAdapter();
+    const { adapter, googleProvider, groqProvider, openrouterProvider } =
+      makeAdapter();
     const incrementMetric = jest.fn();
     openrouterProvider.chat.mockResolvedValueOnce({
       content: 'ok',
@@ -482,7 +523,7 @@ describe('LLMAdapterService — Step 20 provider privacy policy', () => {
       new LLMProviderPolicy({
         LLM_PROVIDER_CHAIN: 'google,groq,openrouter',
         LLM_PROVIDERS_DENIED: 'google,groq',
-      } as NodeJS.ProcessEnv),
+      } as NodeJS.ProcessEnv)
     );
 
     const response = await adapter.chat({
@@ -498,8 +539,12 @@ describe('LLMAdapterService — Step 20 provider privacy policy', () => {
       raw_prompt_logging_enabled: false,
       cache_hit: false,
     });
-    expect(response.llm_audit?.research_project_id_hash).toMatch(/^[0-9a-f]{64}$/);
-    expect(JSON.stringify(response.llm_audit)).not.toContain('founder@example.com');
+    expect(response.llm_audit?.research_project_id_hash).toMatch(
+      /^[0-9a-f]{64}$/
+    );
+    expect(JSON.stringify(response.llm_audit)).not.toContain(
+      'founder@example.com'
+    );
     expect(googleProvider.chat).not.toHaveBeenCalled();
     expect(groqProvider.chat).not.toHaveBeenCalled();
     expect(openrouterProvider.chat).toHaveBeenCalledTimes(1);
@@ -518,11 +563,12 @@ describe('LLMAdapterService — Step 20 provider privacy policy', () => {
   });
 
   test('uses the first registered and allowed provider as runtime primary', async () => {
-    const { adapter, rateLimiter, googleProvider, groqProvider } = makeAdapter();
+    const { adapter, rateLimiter, googleProvider, groqProvider } =
+      makeAdapter();
     adapter.setProviderPolicy(
       new LLMProviderPolicy({
         LLM_PROVIDER_CHAIN: 'openai,google,groq',
-      } as NodeJS.ProcessEnv),
+      } as NodeJS.ProcessEnv)
     );
 
     await adapter.chat({
@@ -539,12 +585,18 @@ describe('LLMAdapterService — Step 20 provider privacy policy', () => {
         tenantId: 'tenant-1',
         tenantTier: 'basic',
         fallback: false,
-      }),
+      })
     );
   });
 
   test('allowlist narrows provider calls and runtime primary', async () => {
-    const { adapter, googleProvider, groqProvider, openrouterProvider, rateLimiter } = makeAdapter();
+    const {
+      adapter,
+      googleProvider,
+      groqProvider,
+      openrouterProvider,
+      rateLimiter,
+    } = makeAdapter();
     const incrementMetric = jest.fn();
     groqProvider.chat.mockResolvedValueOnce({
       content: 'ok',
@@ -557,7 +609,7 @@ describe('LLMAdapterService — Step 20 provider privacy policy', () => {
       new LLMProviderPolicy({
         LLM_PROVIDER_CHAIN: 'google,groq,openrouter',
         LLM_PROVIDERS_ALLOWED: 'groq',
-      } as NodeJS.ProcessEnv),
+      } as NodeJS.ProcessEnv)
     );
 
     const response = await adapter.chat({
@@ -569,7 +621,7 @@ describe('LLMAdapterService — Step 20 provider privacy policy', () => {
     expect(groqProvider.chat).toHaveBeenCalledTimes(1);
     expect(openrouterProvider.chat).not.toHaveBeenCalled();
     expect(rateLimiter.acquireConcurrency).toHaveBeenCalledWith(
-      expect.objectContaining({ provider: 'groq', fallback: false }),
+      expect.objectContaining({ provider: 'groq', fallback: false })
     );
     expect(incrementMetric).toHaveBeenCalledWith('llm_provider_skipped_total', {
       provider: 'google',
@@ -587,7 +639,7 @@ describe('LLMAdapterService — Step 20 provider privacy policy', () => {
     adapter.setProviderPolicy(
       new LLMProviderPolicy({
         LLM_RESPONSE_CACHE_MAX_TTL_SECONDS: '60',
-      } as NodeJS.ProcessEnv),
+      } as NodeJS.ProcessEnv)
     );
 
     await adapter.chat({
@@ -600,22 +652,27 @@ describe('LLMAdapterService — Step 20 provider privacy policy', () => {
       },
     } as any);
 
-    expect(setSpy).toHaveBeenCalledWith(expect.any(String), expect.any(Object), 60);
+    expect(setSpy).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.any(Object),
+      60
+    );
   });
 
   test('fails permanently when policy blocks every chat provider', async () => {
-    const { adapter, googleProvider, groqProvider, openrouterProvider } = makeAdapter();
+    const { adapter, googleProvider, groqProvider, openrouterProvider } =
+      makeAdapter();
     adapter.setProviderPolicy(
       new LLMProviderPolicy({
         LLM_PROVIDER_CHAIN: 'google,groq,openrouter',
         LLM_PROVIDERS_DENIED: 'google,groq,openrouter',
-      } as NodeJS.ProcessEnv),
+      } as NodeJS.ProcessEnv)
     );
 
     await expect(
       adapter.chat({
         messages: [{ role: 'user', content: 'hi' }],
-      } as any),
+      } as any)
     ).rejects.toBeInstanceOf(LLMPermanentError);
 
     expect(googleProvider.chat).not.toHaveBeenCalled();
@@ -626,24 +683,27 @@ describe('LLMAdapterService — Step 20 provider privacy policy', () => {
 
 describe('LLMAdapterService — embeddings provider observability', () => {
   test('embed skips providers denied by policy before provider calls', async () => {
-    const { adapter, googleProvider, groqProvider, openrouterProvider } = makeAdapter({
-      providerResponse: {
-        embeddings: [[0.1]],
-        model: 'embedding-model',
-        provider: 'openrouter',
-        usage: { total_tokens: 3 },
-      },
-    });
+    const { adapter, googleProvider, groqProvider, openrouterProvider } =
+      makeAdapter({
+        providerResponse: {
+          embeddings: [[0.1]],
+          model: 'embedding-model',
+          provider: 'openrouter',
+          usage: { total_tokens: 3 },
+        },
+      });
     const incrementMetric = jest.fn();
     adapter.setMetrics({ increment: incrementMetric });
     adapter.setProviderPolicy(
       new LLMProviderPolicy({
         LLM_PROVIDER_CHAIN: 'google,groq,openrouter',
         LLM_PROVIDERS_DENIED: 'google,groq,openrouter',
-      } as NodeJS.ProcessEnv),
+      } as NodeJS.ProcessEnv)
     );
 
-    await expect(adapter.embed({ input: 'hello' })).rejects.toBeInstanceOf(LLMPermanentError);
+    await expect(adapter.embed({ input: 'hello' })).rejects.toBeInstanceOf(
+      LLMPermanentError
+    );
 
     expect(googleProvider.embed).not.toHaveBeenCalled();
     expect(groqProvider.embed).not.toHaveBeenCalled();
@@ -660,7 +720,9 @@ describe('LLMAdapterService — embeddings provider observability', () => {
     const failingProvider = makeProvider(undefined);
     failingProvider.embed = jest
       .fn()
-      .mockRejectedValue(new LLMProviderValidationError('google', 'model not found', 404));
+      .mockRejectedValue(
+        new LLMProviderValidationError('google', 'model not found', 404)
+      );
     const openrouterProvider = makeProvider({
       embeddings: [[0.1, 0.2]],
       model: 'openrouter-embedding',
@@ -669,7 +731,9 @@ describe('LLMAdapterService — embeddings provider observability', () => {
     });
     const tokenUsage = { recordUsage: jest.fn().mockResolvedValue(undefined) };
     const rateLimiter = {
-      acquireConcurrency: jest.fn().mockResolvedValue({ release: jest.fn().mockResolvedValue(undefined) }),
+      acquireConcurrency: jest
+        .fn()
+        .mockResolvedValue({ release: jest.fn().mockResolvedValue(undefined) }),
       acquire: jest.fn().mockResolvedValue(undefined),
       recordRateLimitError: jest.fn().mockResolvedValue(undefined),
     };
@@ -684,7 +748,12 @@ describe('LLMAdapterService — embeddings provider observability', () => {
       openrouterProvider as any,
       tokenUsage as any,
       rateLimiter as any,
-      modelSelector as any,
+      modelSelector as any
+    );
+    adapter.setProviderPolicy(
+      new LLMProviderPolicy({
+        LLM_PROVIDER_CHAIN: 'google,groq,openrouter',
+      } as NodeJS.ProcessEnv)
     );
     const incrementMetric = jest.fn();
     adapter.setMetrics({ increment: incrementMetric });
@@ -703,7 +772,7 @@ describe('LLMAdapterService — embeddings provider observability', () => {
         tenantId: 'tenant-1',
         tenantTier: 'premium',
         fallback: false,
-      }),
+      })
     );
     expect(rateLimiter.acquireConcurrency).toHaveBeenNthCalledWith(
       2,
@@ -712,30 +781,36 @@ describe('LLMAdapterService — embeddings provider observability', () => {
         tenantId: 'tenant-1',
         tenantTier: 'premium',
         fallback: true,
-      }),
+      })
     );
-    expect(incrementMetric).toHaveBeenCalledWith('llm_provider_failover_total', {
-      from_provider: 'google',
-      to_provider: 'groq',
-      primary_provider: 'google',
-      reason: 'provider_validation',
-    });
+    expect(incrementMetric).toHaveBeenCalledWith(
+      'llm_provider_failover_total',
+      {
+        from_provider: 'google',
+        to_provider: 'groq',
+        primary_provider: 'google',
+        reason: 'provider_validation',
+      }
+    );
     expect(incrementMetric).toHaveBeenCalledWith('llm_provider_skipped_total', {
       provider: 'groq',
       to_provider: 'openrouter',
       primary_provider: 'google',
       reason: 'embedding_unsupported',
     });
-    expect(incrementMetric).toHaveBeenCalledWith('llm_provider_fallback_used_total', {
-      primary_provider: 'google',
-      provider: 'openrouter',
-    });
+    expect(incrementMetric).toHaveBeenCalledWith(
+      'llm_provider_fallback_used_total',
+      {
+        primary_provider: 'google',
+        provider: 'openrouter',
+      }
+    );
     expect(tokenUsage.recordUsage).toHaveBeenCalledWith(
       expect.objectContaining({
         provider: 'openrouter',
         operation: 'embed',
         totalTokens: 8,
-      }),
+      })
     );
   });
 
@@ -751,7 +826,9 @@ describe('LLMAdapterService — embeddings provider observability', () => {
     const incrementMetric = jest.fn();
     adapter.setMetrics({ increment: incrementMetric });
     adapter.setCircuitBreaker({
-      isAvailable: jest.fn().mockImplementation(async (provider: string) => provider !== 'google'),
+      isAvailable: jest
+        .fn()
+        .mockImplementation(async (provider: string) => provider !== 'google'),
       recordSuccess: jest.fn().mockResolvedValue(undefined),
       recordFailure: jest.fn().mockResolvedValue(undefined),
       getState: jest.fn().mockResolvedValue('open'),
@@ -777,7 +854,9 @@ describe('LLMAdapterService — provider health', () => {
       healthy: true,
       responseTimeMs: 12,
     });
-    groqProvider.checkHealth.mockRejectedValueOnce(new Error('health check failed'));
+    groqProvider.checkHealth.mockRejectedValueOnce(
+      new Error('health check failed')
+    );
 
     const health = await adapter.checkHealth();
 
@@ -793,22 +872,23 @@ describe('LLMAdapterService — provider health', () => {
           status: 'down',
           error: 'health check failed',
         }),
-      ]),
+      ])
     );
   });
 
   test('does not call health checks for providers blocked by policy', async () => {
-    const { adapter, googleProvider, groqProvider, openrouterProvider } = makeAdapter();
+    const { adapter, googleProvider, groqProvider, openrouterProvider } =
+      makeAdapter();
     adapter.setProviderPolicy(
       new LLMProviderPolicy({
         LLM_PROVIDER_CHAIN: 'google,groq,openrouter',
         LLM_PROVIDERS_DENIED: 'google,openrouter',
-      } as NodeJS.ProcessEnv),
+      } as NodeJS.ProcessEnv)
     );
 
     const health = await adapter.checkHealth();
 
-    expect(health.map((entry) => entry.provider)).toEqual(['groq']);
+    expect(health.map(entry => entry.provider)).toEqual(['groq']);
     expect(googleProvider.checkHealth).not.toHaveBeenCalled();
     expect(groqProvider.checkHealth).toHaveBeenCalledTimes(1);
     expect(openrouterProvider.checkHealth).not.toHaveBeenCalled();
@@ -951,7 +1031,9 @@ describe('LLMAdapterService — per-key cost emission (PR 5)', () => {
 
     await adapter.chat({ messages: [{ role: 'user', content: 'hi' }] } as any);
 
-    const tokenMetrics = calls.filter((c) => c.name === 'llm_keypool_tokens_total');
+    const tokenMetrics = calls.filter(
+      c => c.name === 'llm_keypool_tokens_total'
+    );
     expect(tokenMetrics).toHaveLength(1);
     expect(tokenMetrics[0]!.labels).toEqual({
       provider: 'google',
@@ -1001,12 +1083,14 @@ describe('LLMAdapterService — per-key cost emission (PR 5)', () => {
     const { adapter } = makeAdapter();
     const calls: Array<{ name: string }> = [];
     adapter.setMetrics({
-      increment: (name) => calls.push({ name }),
+      increment: name => calls.push({ name }),
     });
 
     await adapter.chat({ messages: [{ role: 'user', content: 'hi' }] } as any);
 
-    expect(calls.find((c) => c.name === 'llm_keypool_tokens_total')).toBeUndefined();
+    expect(
+      calls.find(c => c.name === 'llm_keypool_tokens_total')
+    ).toBeUndefined();
   });
 
   test('emits per-key metric on the embed path too', async () => {
@@ -1019,14 +1103,20 @@ describe('LLMAdapterService — per-key cost emission (PR 5)', () => {
         key_id: 'xyz98765',
       },
     });
-    const calls: Array<{ name: string; labels?: Record<string, unknown>; value?: number }> = [];
+    const calls: Array<{
+      name: string;
+      labels?: Record<string, unknown>;
+      value?: number;
+    }> = [];
     adapter.setMetrics({
       increment: (name, labels, value) => calls.push({ name, labels, value }),
     });
 
     await adapter.embed({ input: 'hi' } as any);
 
-    const tokenMetrics = calls.filter((c) => c.name === 'llm_keypool_tokens_total');
+    const tokenMetrics = calls.filter(
+      c => c.name === 'llm_keypool_tokens_total'
+    );
     expect(tokenMetrics).toHaveLength(1);
     expect(tokenMetrics[0]!.labels).toEqual({
       provider: 'google',
@@ -1059,7 +1149,7 @@ describe('LLMAdapterService — llm.chat span enrichment (PR 6)', () => {
     await adapter.chat({ messages: [{ role: 'user', content: 'hi' }] } as any);
 
     const spanLog = logs.find(
-      (l) => l.includes('"span":"llm.chat"') && l.includes('"status":"ok"'),
+      l => l.includes('"span":"llm.chat"') && l.includes('"status":"ok"')
     );
     expect(spanLog).toBeDefined();
     expect(spanLog).toContain('"keyId":"abc12345"');
@@ -1077,7 +1167,7 @@ describe('LLMAdapterService — llm.chat span enrichment (PR 6)', () => {
     await adapter.chat({ messages: [{ role: 'user', content: 'hi' }] } as any);
 
     const spanLog = logs.find(
-      (l) => l.includes('"span":"llm.chat"') && l.includes('"status":"ok"'),
+      l => l.includes('"span":"llm.chat"') && l.includes('"status":"ok"')
     );
     expect(spanLog).toBeDefined();
     expect(spanLog).not.toContain('"keyId"');
@@ -1087,8 +1177,15 @@ describe('LLMAdapterService — llm.chat span enrichment (PR 6)', () => {
     const { LLMProviderKeysExhaustedError } = require('../errors/llm.errors');
     const exhausted = new LLMProviderKeysExhaustedError(
       'google',
-      { provider: 'google', total: 5, available: 0, cooling: 3, long_cool: 2, revoked: 0 },
-      45,
+      {
+        provider: 'google',
+        total: 5,
+        available: 0,
+        cooling: 3,
+        long_cool: 2,
+        revoked: 0,
+      },
+      45
     );
 
     const { adapter } = makeAdapter();
@@ -1115,16 +1212,18 @@ describe('LLMAdapterService — llm.chat span enrichment (PR 6)', () => {
     };
 
     try {
-      await adapter.chat({ messages: [{ role: 'user', content: 'hi' }] } as any);
+      await adapter.chat({
+        messages: [{ role: 'user', content: 'hi' }],
+      } as any);
     } catch {
       /* expected — provider chain may fail over to others which also error */
     }
 
     const exhaustedSpan = logs.find(
-      (l) =>
+      l =>
         l.includes('"span":"llm.chat"') &&
         l.includes('"status":"error"') &&
-        l.includes('"keyPoolExhausted":true'),
+        l.includes('"keyPoolExhausted":true')
     );
     expect(exhaustedSpan).toBeDefined();
     expect(exhaustedSpan).toContain('"keyPoolSnapshot"');
