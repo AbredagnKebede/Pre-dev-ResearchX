@@ -135,6 +135,7 @@ export class AuthService {
         tier: 'free',
         firstName: result.firstName,
         lastName: result.lastName,
+        emailVerified: result.emailVerified,
       },
       access_token: accessToken,
     };
@@ -227,6 +228,7 @@ export class AuthService {
         tier,
         firstName: user.firstName,
         lastName: user.lastName,
+        emailVerified: user.emailVerified,
       },
       access_token: accessToken,
       refresh_token: refreshToken, // Return for cookie setting
@@ -643,6 +645,7 @@ export class AuthService {
         tier,
         firstName: user.firstName,
         lastName: user.lastName,
+        emailVerified: user.emailVerified,
       },
       access_token: accessToken,
       refresh_token: refreshToken,
@@ -1023,6 +1026,34 @@ export class AuthService {
     });
 
     return { message: 'Password changed successfully' };
+  }
+
+  /**
+   * End the current browser session by revoking the refresh token carried in
+   * the httpOnly cookie. Idempotent when the cookie is missing or already
+   * revoked so logout never fails the client UX.
+   */
+  async logout(refreshToken?: string): Promise<{ message: string }> {
+    if (!refreshToken) {
+      return { message: 'Logged out successfully' };
+    }
+
+    const refreshTokenHash = this.hashRefreshToken(refreshToken);
+    const refreshTokenRecord = await this.prisma.refreshToken.findFirst({
+      where: {
+        tokenHash: refreshTokenHash,
+        revokedAt: null,
+      },
+    });
+
+    if (refreshTokenRecord) {
+      await this.prisma.refreshToken.update({
+        where: { id: refreshTokenRecord.id },
+        data: { revokedAt: new Date() },
+      });
+    }
+
+    return { message: 'Logged out successfully' };
   }
 
   /**

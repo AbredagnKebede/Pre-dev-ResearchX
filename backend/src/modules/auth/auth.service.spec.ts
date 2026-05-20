@@ -531,4 +531,29 @@ describe('AuthService', () => {
       service.resendVerificationEmail('another-rate-limit@example.com'),
     ).rejects.toBeInstanceOf(HttpException);
   });
+
+  it('logout revokes the active refresh token when a cookie value is provided', async () => {
+    prisma.refreshToken.findFirst.mockResolvedValue({
+      id: 'refresh-logout-1',
+      tokenHash: 'hashed',
+      revokedAt: null,
+    });
+    prisma.refreshToken.update.mockResolvedValue(undefined);
+
+    await expect(service.logout('cookie-refresh-token')).resolves.toEqual({
+      message: 'Logged out successfully',
+    });
+
+    expect(prisma.refreshToken.update).toHaveBeenCalledWith({
+      where: { id: 'refresh-logout-1' },
+      data: { revokedAt: expect.any(Date) },
+    });
+  });
+
+  it('logout is idempotent when no refresh cookie is present', async () => {
+    await expect(service.logout(undefined)).resolves.toEqual({
+      message: 'Logged out successfully',
+    });
+    expect(prisma.refreshToken.findFirst).not.toHaveBeenCalled();
+  });
 });

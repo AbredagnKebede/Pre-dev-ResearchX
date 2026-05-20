@@ -15,6 +15,9 @@ export class UserResponseDto {
 
   @ApiProperty({ example: 'Doe', required: false })
   lastName?: string;
+
+  @ApiProperty({ example: false })
+  emailVerified!: boolean;
 }
 
 export class AuthResponseDto {
