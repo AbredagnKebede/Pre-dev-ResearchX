@@ -29,6 +29,7 @@ import { VerifyEmailDto } from './dto/verify-email.dto';
 import { ResendVerificationDto } from './dto/resend-verification.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
 import { AuthResponseDto, RefreshResponseDto } from './dto/auth-response.dto';
+import { LogoutResponseDto } from './dto/logout-response.dto';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { CurrentUser } from './decorators/current-user.decorator';
 import { User } from '@prisma/client';
@@ -132,6 +133,34 @@ export class AuthController {
     // Remove refresh_token from response body
     const { refresh_token, ...response } = result;
     return response;
+  }
+
+  @Post('logout')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Logout and clear refresh token session' })
+  @ApiResponse({
+    status: 200,
+    description: 'Session ended and refresh cookie cleared',
+    type: LogoutResponseDto,
+  })
+  async logout(
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<LogoutResponseDto> {
+    const jwtConfig = this.configService.get('jwt');
+    const cookieName = jwtConfig?.refreshCookieName || 'refresh_token';
+    const refreshToken = req.cookies?.[cookieName] as string | undefined;
+
+    const result = await this.authService.logout(refreshToken);
+
+    res.clearCookie(cookieName, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax',
+      path: '/api/v1/auth/refresh',
+    });
+
+    return result;
   }
 
   @Get('me')
