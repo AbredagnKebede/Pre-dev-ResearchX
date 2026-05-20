@@ -6,6 +6,10 @@ describe('collaboration controllers', () => {
   it('TeamManagementController passes requester to member listing and invite role to service', async () => {
     const inviteService = {
       createInvite: jest.fn().mockResolvedValue({ invite_id: 'invite-1' }),
+      listInvites: jest.fn().mockResolvedValue({
+        data: [],
+        pagination: { page: 1, limit: 20, total: 0, total_pages: 0 },
+      }),
       acceptInvite: jest.fn().mockResolvedValue({ success: true }),
       revokeInvite: jest.fn().mockResolvedValue({ success: true }),
       resendInvite: jest.fn().mockResolvedValue({ success: true }),
@@ -18,6 +22,7 @@ describe('collaboration controllers', () => {
     const controller = new TeamManagementController(inviteService as any, memberService as any);
 
     await controller.createInvite('project-1', { email: 'a@example.com', role: 'viewer' }, 'owner-1');
+    await controller.listInvites('project-1', { page: 1, limit: 20 }, 'owner-1');
     await controller.getMembers('project-1', { page: 2, limit: 10 }, 'viewer-1');
 
     expect(inviteService.createInvite).toHaveBeenCalledWith(
@@ -25,6 +30,13 @@ describe('collaboration controllers', () => {
       'a@example.com',
       'viewer',
       'owner-1',
+    );
+    expect(inviteService.listInvites).toHaveBeenCalledWith(
+      'project-1',
+      'owner-1',
+      1,
+      20,
+      undefined,
     );
     expect(memberService.getMembers).toHaveBeenCalledWith('project-1', 'viewer-1', 2, 10);
   });
