@@ -87,7 +87,7 @@ describe('ChatService', () => {
       llmAdapter.embed.mock.invocationCallOrder[0]!,
     );
     expect(llmAdapter.embed).toHaveBeenCalledWith(
-      expect.objectContaining({ model: 'text-embedding-004' }),
+      expect.objectContaining({ model: 'gemini-embedding-001' }),
     );
     expect(pineconeService.queryVectors).toHaveBeenCalledWith(
       [0.1, 0.2, 0.3],

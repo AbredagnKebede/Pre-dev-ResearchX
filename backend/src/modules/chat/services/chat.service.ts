@@ -14,8 +14,9 @@ import {
   ChatResponseDto,
   PaginatedChatHistoryDto,
 } from '../dto/chat-message.dto';
+import { GEMINI_EMBED } from '../../ai/llm/constants/model-ids';
 
-const RAG_EMBEDDING_MODEL = 'text-embedding-004';
+const RAG_EMBEDDING_MODEL = GEMINI_EMBED;
 const RAG_CHAT_MODEL = 'gemini-2.5-flash';
 
 @Injectable()
