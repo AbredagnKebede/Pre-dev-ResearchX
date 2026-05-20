@@ -329,6 +329,74 @@ export class TeamInviteService {
   }
 
   /**
+   * List project invites for owner management views.
+   */
+  async listInvites(
+    researchProjectId: string,
+    userId: string,
+    page: number = 1,
+    limit: number = 20,
+    status?: 'pending' | 'accepted' | 'revoked' | 'expired',
+  ) {
+    await this.rbacService.ensureOwner(researchProjectId, userId);
+
+    const skip = (page - 1) * limit;
+    const where: {
+      researchProjectId: string;
+      status?: string;
+    } = { researchProjectId };
+
+    if (status) {
+      where.status = status;
+    }
+
+    const [invites, total] = await Promise.all([
+      this.prisma.projectInvite.findMany({
+        where,
+        include: {
+          inviter: {
+            select: {
+              id: true,
+              email: true,
+              firstName: true,
+              lastName: true,
+            },
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take: limit,
+      }),
+      this.prisma.projectInvite.count({ where }),
+    ]);
+
+    return {
+      data: invites.map((invite) => ({
+        invite_id: invite.id,
+        email: invite.email,
+        role: invite.role,
+        status: invite.status,
+        expires_at: invite.expiresAt.toISOString(),
+        created_at: invite.createdAt.toISOString(),
+        invited_by: invite.inviter
+          ? {
+              id: invite.inviter.id,
+              email: invite.inviter.email,
+              first_name: invite.inviter.firstName || undefined,
+              last_name: invite.inviter.lastName || undefined,
+            }
+          : undefined,
+      })),
+      pagination: {
+        page,
+        limit,
+        total,
+        total_pages: total === 0 ? 0 : Math.ceil(total / limit),
+      },
+    };
+  }
+
+  /**
    * Revoke an invite
    */
   async revokeInvite(inviteId: string, researchProjectId: string, revokedBy: string) {

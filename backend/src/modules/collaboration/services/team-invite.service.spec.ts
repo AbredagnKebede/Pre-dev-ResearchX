@@ -36,6 +36,8 @@ describe('TeamInviteService domain rules', () => {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         findFirst: jest.fn().mockResolvedValue(null),
         findUnique: jest.fn(),
+        findMany: jest.fn().mockResolvedValue([]),
+        count: jest.fn().mockResolvedValue(0),
         update: jest.fn().mockResolvedValue({}),
         create: jest.fn().mockResolvedValue({
           id: 'invite-1',
@@ -113,7 +115,8 @@ describe('TeamInviteService domain rules', () => {
     await expect(service.acceptInvite('token', undefined, 'user-1')).rejects.toBeInstanceOf(
       BadRequestException,
     );
-    expect(prisma.projectInvite.findMany).toBeUndefined();
+    expect(prisma.projectInvite.findUnique).not.toHaveBeenCalled();
+    expect(prisma.projectInvite.findMany).not.toHaveBeenCalled();
   });
 
   it('maps duplicate pending invite races to conflict responses', async () => {
@@ -193,6 +196,48 @@ describe('TeamInviteService domain rules', () => {
     await expect(service.acceptInvite('token', 'invite-1', 'other-user')).rejects.toBeInstanceOf(
       BadRequestException,
     );
+  });
+
+  it('lists invites for project owners with optional status filtering', async () => {
+    prisma.projectInvite.findMany.mockResolvedValue([
+      {
+        id: 'invite-1',
+        email: 'invitee@example.com',
+        role: 'viewer',
+        status: 'pending',
+        expiresAt: new Date('2026-01-08T00:00:00.000Z'),
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        inviter: {
+          id: 'owner-1',
+          email: 'owner@example.com',
+          firstName: 'Owner',
+          lastName: 'User',
+        },
+      },
+    ]);
+    prisma.projectInvite.count.mockResolvedValue(1);
+
+    const result = await service.listInvites('project-1', 'owner-1', 1, 20, 'pending');
+
+    expect(rbacService.ensureOwner).toHaveBeenCalledWith('project-1', 'owner-1');
+    expect(prisma.projectInvite.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { researchProjectId: 'project-1', status: 'pending' },
+        skip: 0,
+        take: 20,
+      }),
+    );
+    expect(result.data[0]).toMatchObject({
+      invite_id: 'invite-1',
+      status: 'pending',
+      invited_by: {
+        id: 'owner-1',
+        email: 'owner@example.com',
+        first_name: 'Owner',
+        last_name: 'User',
+      },
+    });
+    expect(result.pagination.total_pages).toBe(1);
   });
 
   it('revokes pending invites and notifies existing invitees', async () => {

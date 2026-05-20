@@ -19,6 +19,8 @@ import { CreateInviteDto } from '../dto/team-management/create-invite.dto';
 import { AcceptInviteDto } from '../dto/team-management/accept-invite.dto';
 import { UpdateMemberRoleDto } from '../dto/team-management/update-member-role.dto';
 import { InviteResponseDto } from '../dto/team-management/invite-response.dto';
+import { InviteListQueryDto } from '../dto/team-management/invite-list-query.dto';
+import { PaginatedInvitesResponseDto } from '../dto/team-management/paginated-invites-response.dto';
 import { PaginatedMembersResponseDto } from '../dto/team-management/paginated-members-response.dto';
 import { PaginationQueryDto } from '../dto/pagination-query.dto';
 
@@ -67,6 +69,36 @@ export class TeamManagementController {
       acceptInviteDto.token,
       acceptInviteDto.invite_id,
       userId,
+    );
+  }
+
+  @Get(':id/invites')
+  @ApiOperation({ summary: 'List project invites (owner only)' })
+  @ApiParam({ name: 'id', description: 'Research project ID' })
+  @ApiQuery({ name: 'page', required: false, type: Number, example: 1 })
+  @ApiQuery({ name: 'limit', required: false, type: Number, example: 20 })
+  @ApiQuery({
+    name: 'status',
+    required: false,
+    enum: ['pending', 'accepted', 'revoked', 'expired'],
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'Paginated invite list',
+    type: PaginatedInvitesResponseDto,
+  })
+  @ApiResponse({ status: 403, description: 'Forbidden' })
+  async listInvites(
+    @Param('id', ParseUUIDPipe) researchProjectId: string,
+    @Query() query: InviteListQueryDto,
+    @CurrentUser('sub') userId: string,
+  ): Promise<PaginatedInvitesResponseDto> {
+    return this.teamInviteService.listInvites(
+      researchProjectId,
+      userId,
+      query.page,
+      query.limit,
+      query.status,
     );
   }
 
