@@ -33,6 +33,13 @@ import { WebhookService } from './services/webhook.service';
 import { SubscribeDto } from './dto/subscribe.dto';
 import { UpdateSubscriptionDto } from './dto/update-subscription.dto';
 import { SimulateWebhookDto } from './dto/simulate-webhook.dto';
+import {
+  CancelSubscriptionResponseDto,
+  InvoicesListResponseDto,
+  SubscribeResponseDto,
+  SubscriptionResponseDto,
+  UpdateSubscriptionResponseDto,
+} from './dto/billing-response.dto';
 
 type RawBodyRequest = Request & { rawBody?: Buffer };
 
@@ -49,7 +56,7 @@ export class BillingController {
   @ApiBearerAuth()
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({ summary: 'Create a new subscription' })
-  @ApiResponse({ status: 201, description: 'Subscription created' })
+  @ApiResponse({ status: 201, description: 'Subscription created', type: SubscribeResponseDto })
   @ApiResponse({ status: 400, description: 'Invalid tier' })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
   @ApiResponse({ status: 409, description: 'Already subscribed' })
@@ -62,7 +69,7 @@ export class BillingController {
   @ApiBearerAuth()
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Update subscription tier' })
-  @ApiResponse({ status: 200, description: 'Subscription updated' })
+  @ApiResponse({ status: 200, description: 'Subscription updated', type: UpdateSubscriptionResponseDto })
   @ApiResponse({ status: 400, description: 'Invalid tier or same tier' })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
   @ApiResponse({ status: 404, description: 'No active subscription' })
@@ -78,7 +85,7 @@ export class BillingController {
   @ApiBearerAuth()
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Cancel subscription at period end' })
-  @ApiResponse({ status: 200, description: 'Cancellation scheduled' })
+  @ApiResponse({ status: 200, description: 'Cancellation scheduled', type: CancelSubscriptionResponseDto })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
   @ApiResponse({ status: 404, description: 'No active subscription' })
   async cancelSubscription(@CurrentUser() user: User) {
@@ -89,7 +96,7 @@ export class BillingController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Get current subscription details' })
-  @ApiResponse({ status: 200, description: 'Subscription details' })
+  @ApiResponse({ status: 200, description: 'Subscription details', type: SubscriptionResponseDto })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
   async getSubscription(@CurrentUser() user: User) {
     return this.billingService.getSubscription(user.id);
@@ -100,7 +107,7 @@ export class BillingController {
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Get invoice history' })
   @ApiQuery({ name: 'limit', required: false, type: Number })
-  @ApiResponse({ status: 200, description: 'Invoice list' })
+  @ApiResponse({ status: 200, description: 'Invoice list', type: InvoicesListResponseDto })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
   async getInvoices(
     @CurrentUser() user: User,
