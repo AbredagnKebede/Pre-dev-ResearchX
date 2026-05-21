@@ -486,4 +486,39 @@ describe('MonitoringService', () => {
       service.markAlertAsRead('project-1', 'alert-1', 'viewer-1'),
     ).rejects.toThrow('Alert not found');
   });
+
+  it('returns saved monitoring preferences for viewers', async () => {
+    prisma.monitoringConfig.findUnique.mockResolvedValue({
+      id: 'config-1',
+      researchProjectId: 'project-1',
+      enabled: true,
+      config: {
+        competitors: ['https://example.com'],
+        keywords: ['AI'],
+        regulatory_jurisdictions: [],
+        alert_thresholds: { medium: true, high: true },
+        frequency: MonitoringFrequency.WEEKLY,
+      },
+    });
+
+    const result = await service.getPreferences('project-1', 'viewer-1');
+
+    expect(rbacService.checkMinimumRole).toHaveBeenCalledWith(
+      'project-1',
+      'viewer-1',
+      'viewer',
+    );
+    expect(result).toMatchObject({
+      id: 'config-1',
+      enabled: true,
+    });
+  });
+
+  it('returns 404 when monitoring has never been enabled', async () => {
+    prisma.monitoringConfig.findUnique.mockResolvedValue(null);
+
+    await expect(service.getPreferences('project-1', 'viewer-1')).rejects.toThrow(
+      'Monitoring config not found',
+    );
+  });
 });

@@ -140,6 +140,20 @@ export class MonitoringService {
     return saved;
   }
 
+  async getPreferences(researchProjectId: string, userId: string) {
+    await this.rbacService.checkMinimumRole(researchProjectId, userId, 'viewer');
+
+    const monitoringConfig = await this.prisma.monitoringConfig.findUnique({
+      where: { researchProjectId },
+    });
+
+    if (!monitoringConfig) {
+      throw new NotFoundException('Monitoring config not found. Enable monitoring first.');
+    }
+
+    return monitoringConfig;
+  }
+
   async disableMonitoring(researchProjectId: string, userId: string): Promise<void> {
     await this.rbacService.checkMinimumRole(researchProjectId, userId, 'editor');
 
