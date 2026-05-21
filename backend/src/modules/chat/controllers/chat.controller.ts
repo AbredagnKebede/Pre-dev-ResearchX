@@ -10,7 +10,13 @@ import {
   HttpCode,
   HttpStatus,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBearerAuth,
+  ApiOperation,
+  ApiParam,
+  ApiResponse,
+  ApiTags,
+} from '@nestjs/swagger';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../../auth/decorators/current-user.decorator';
 import { ChatService } from '../services/chat.service';
@@ -34,6 +40,9 @@ export class ChatController {
   @UseGuards(UsageLimitGuard)
   @CheckChatLimit()
   @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Send a RAG-grounded chat message' })
+  @ApiParam({ name: 'id', description: 'Research project ID' })
+  @ApiResponse({ status: 200, type: ChatResponseDto })
   async sendMessage(
     @Param('id') researchProjectId: string,
     @CurrentUser('id') userId: string,
@@ -43,6 +52,9 @@ export class ChatController {
   }
 
   @Get('history')
+  @ApiOperation({ summary: 'Get paginated chat history for the current user' })
+  @ApiParam({ name: 'id', description: 'Research project ID' })
+  @ApiResponse({ status: 200, type: PaginatedChatHistoryDto })
   async getChatHistory(
     @Param('id') researchProjectId: string,
     @CurrentUser('id') userId: string,
@@ -58,6 +70,12 @@ export class ChatController {
 
   @Delete('history')
   @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Clear chat history for the current user' })
+  @ApiParam({ name: 'id', description: 'Research project ID' })
+  @ApiResponse({
+    status: 200,
+    schema: { example: { success: true } },
+  })
   async clearChatHistory(
     @Param('id') researchProjectId: string,
     @CurrentUser('id') userId: string,
