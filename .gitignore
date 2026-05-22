@@ -78,3 +78,5 @@ Feature_Arichtecture/
 experimental_files/
 project-lesson*/
 CLAUDE.md
+graphify-out/
+.claude/
