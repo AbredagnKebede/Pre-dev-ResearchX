@@ -74,5 +74,5 @@ export function readBackendResilienceFlags(): BackendResilienceFlags {
  * behaviour across a single process.
  */
 export const BACKEND_FLAGS: BackendResilienceFlags = Object.freeze(
-  readBackendResilienceFlags(),
+  readBackendResilienceFlags()
 );
