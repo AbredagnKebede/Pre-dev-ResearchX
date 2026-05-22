@@ -19,5 +19,4 @@ export const QUEUE_NAMES = {
   DEAD_LETTER: 'dead-letter',
 } as const;
 
-export type QueueName = typeof QUEUE_NAMES[keyof typeof QUEUE_NAMES];
-
+export type QueueName = (typeof QUEUE_NAMES)[keyof typeof QUEUE_NAMES];
