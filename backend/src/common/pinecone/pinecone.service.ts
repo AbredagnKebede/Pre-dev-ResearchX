@@ -16,10 +16,14 @@ export class PineconeService implements OnModuleInit {
    */
   async init(): Promise<void> {
     const apiKey = this.configService.get<string>('PINECONE_API_KEY');
-    this.indexName = this.configService.get<string>('PINECONE_INDEX_NAME') || 'researchx-mrp-embeddings';
+    this.indexName =
+      this.configService.get<string>('PINECONE_INDEX_NAME') ||
+      'researchx-mrp-embeddings';
 
     if (!apiKey) {
-      this.logger.warn('PINECONE_API_KEY not set - Pinecone service will not be available');
+      this.logger.warn(
+        'PINECONE_API_KEY not set - Pinecone service will not be available'
+      );
       return;
     }
 
@@ -35,12 +39,12 @@ export class PineconeService implements OnModuleInit {
       const indexExists = indexes.indexes?.some(i => i.name === this.indexName);
       if (!indexExists && indexNames !== 'none') {
         this.logger.warn(
-          `Index "${this.indexName}" not found. Available indexes: ${indexNames}. Please create the index or update PINECONE_INDEX_NAME.`,
+          `Index "${this.indexName}" not found. Available indexes: ${indexNames}. Please create the index or update PINECONE_INDEX_NAME.`
         );
       }
     } catch (error) {
       this.logger.error(
-        `Failed to initialize Pinecone: ${error instanceof Error ? error.message : String(error)}`,
+        `Failed to initialize Pinecone: ${error instanceof Error ? error.message : String(error)}`
       );
       this.client = null;
     }
@@ -79,10 +83,12 @@ export class PineconeService implements OnModuleInit {
       id: string;
       values: number[];
       metadata?: RecordMetadata;
-    }>,
+    }>
   ): Promise<void> {
     if (!this.client) {
-      this.logger.warn('Pinecone client not initialized - skipping vector upsert');
+      this.logger.warn(
+        'Pinecone client not initialized - skipping vector upsert'
+      );
       return;
     }
     if (vectors.length === 0) {
@@ -95,23 +101,35 @@ export class PineconeService implements OnModuleInit {
     let upserted = 0;
     for (let i = 0; i < subBatches.length; i++) {
       const batch = subBatches[i]!;
-      await this.upsertOneBatchWithRetry(index, batch, i + 1, subBatches.length);
+      await this.upsertOneBatchWithRetry(
+        index,
+        batch,
+        i + 1,
+        subBatches.length
+      );
       upserted += batch.length;
     }
     this.logger.log(
-      `Upserted ${upserted} vectors into index ${this.indexName} (${subBatches.length} request${subBatches.length === 1 ? '' : 's'})`,
+      `Upserted ${upserted} vectors into index ${this.indexName} (${subBatches.length} request${subBatches.length === 1 ? '' : 's'})`
     );
   }
 
   private partitionVectorsByBytes(
-    vectors: Array<{ id: string; values: number[]; metadata?: RecordMetadata }>,
+    vectors: Array<{ id: string; values: number[]; metadata?: RecordMetadata }>
   ): Array<Array<{ id: string; values: number[]; metadata?: RecordMetadata }>> {
-    const batches: Array<Array<{ id: string; values: number[]; metadata?: RecordMetadata }>> = [];
-    let current: Array<{ id: string; values: number[]; metadata?: RecordMetadata }> = [];
+    const batches: Array<
+      Array<{ id: string; values: number[]; metadata?: RecordMetadata }>
+    > = [];
+    let current: Array<{
+      id: string;
+      values: number[];
+      metadata?: RecordMetadata;
+    }> = [];
     let currentBytes = 0;
     for (const v of vectors) {
       const recordBytes = this.estimateVectorBytes(v);
-      const wouldOverflowBytes = currentBytes + recordBytes > PineconeService.UPSERT_MAX_BYTES;
+      const wouldOverflowBytes =
+        currentBytes + recordBytes > PineconeService.UPSERT_MAX_BYTES;
       const wouldOverflowCount =
         current.length >= PineconeService.UPSERT_MAX_VECTORS_PER_REQUEST;
       if (current.length > 0 && (wouldOverflowBytes || wouldOverflowCount)) {
@@ -150,28 +168,28 @@ export class PineconeService implements OnModuleInit {
     index: ReturnType<NonNullable<Pinecone['index']>>,
     batch: Array<{ id: string; values: number[]; metadata?: RecordMetadata }>,
     batchNum: number,
-    totalBatches: number,
+    totalBatches: number
   ): Promise<void> {
     const maxAttempts = PineconeService.UPSERT_RETRY_DELAYS_MS.length + 1;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
         await index.upsert(
-          batch.map((v) => ({ id: v.id, values: v.values, metadata: v.metadata })),
+          batch.map(v => ({ id: v.id, values: v.values, metadata: v.metadata }))
         );
         return;
       } catch (error) {
         const last = attempt === maxAttempts;
         if (last || !this.isTransientUpsertError(error)) {
           this.logger.error(
-            `Failed to upsert vectors (batch ${batchNum}/${totalBatches}, attempt ${attempt}/${maxAttempts}, ${batch.length} vectors): ${error instanceof Error ? error.message : String(error)}`,
+            `Failed to upsert vectors (batch ${batchNum}/${totalBatches}, attempt ${attempt}/${maxAttempts}, ${batch.length} vectors): ${error instanceof Error ? error.message : String(error)}`
           );
           throw error;
         }
         const delayMs = PineconeService.UPSERT_RETRY_DELAYS_MS[attempt - 1]!;
         this.logger.warn(
-          `Transient Pinecone upsert error on batch ${batchNum}/${totalBatches} (attempt ${attempt}/${maxAttempts}). Retrying in ${delayMs}ms: ${error instanceof Error ? error.message : String(error)}`,
+          `Transient Pinecone upsert error on batch ${batchNum}/${totalBatches} (attempt ${attempt}/${maxAttempts}). Retrying in ${delayMs}ms: ${error instanceof Error ? error.message : String(error)}`
         );
-        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        await new Promise(resolve => setTimeout(resolve, delayMs));
       }
     }
   }
@@ -189,8 +207,19 @@ export class PineconeService implements OnModuleInit {
     const name = error instanceof Error ? error.name : '';
     if (/\b50[0234]\b/.test(msg)) return true;
     if (/Status:\s*5\d{2}/i.test(msg)) return true;
-    if (msg.includes('Bad Gateway') || msg.includes('Service Unavailable') || msg.includes('Gateway Timeout')) return true;
-    if (msg.includes('ECONNRESET') || msg.includes('ETIMEDOUT') || msg.includes('EAI_AGAIN') || msg.includes('socket hang up')) return true;
+    if (
+      msg.includes('Bad Gateway') ||
+      msg.includes('Service Unavailable') ||
+      msg.includes('Gateway Timeout')
+    )
+      return true;
+    if (
+      msg.includes('ECONNRESET') ||
+      msg.includes('ETIMEDOUT') ||
+      msg.includes('EAI_AGAIN') ||
+      msg.includes('socket hang up')
+    )
+      return true;
     if (msg.includes('fetch failed')) return true;
     if (name === 'PineconeUnmappedHttpError') return true;
     return false;
@@ -208,7 +237,9 @@ export class PineconeService implements OnModuleInit {
    */
   async deleteVectorsByReportVersion(reportVersionId: string): Promise<number> {
     if (!this.client) {
-      this.logger.warn('Pinecone client not initialized - skipping vector deletion');
+      this.logger.warn(
+        'Pinecone client not initialized - skipping vector deletion'
+      );
       return 0;
     }
 
@@ -244,7 +275,7 @@ export class PineconeService implements OnModuleInit {
         } catch (deleteErr) {
           if (this.isPinecone404(deleteErr)) {
             this.logger.warn(
-              `Pinecone delete returned 404 for report version ${reportVersionId} (serverless index may use different delete API). Continuing.`,
+              `Pinecone delete returned 404 for report version ${reportVersionId} (serverless index may use different delete API). Continuing.`
             );
             return 0;
           }
@@ -256,17 +287,19 @@ export class PineconeService implements OnModuleInit {
         }
       }
 
-      this.logger.log(`Deleted ${deletedCount} vectors for report version ${reportVersionId}`);
+      this.logger.log(
+        `Deleted ${deletedCount} vectors for report version ${reportVersionId}`
+      );
       return deletedCount;
     } catch (error) {
       if (this.isPinecone404(error)) {
         this.logger.warn(
-          `Pinecone returned 404 for report version ${reportVersionId}. Continuing without Pinecone deletion.`,
+          `Pinecone returned 404 for report version ${reportVersionId}. Continuing without Pinecone deletion.`
         );
         return 0;
       }
       this.logger.error(
-        `Failed to delete vectors for report version ${reportVersionId}: ${error instanceof Error ? error.message : String(error)}`,
+        `Failed to delete vectors for report version ${reportVersionId}: ${error instanceof Error ? error.message : String(error)}`
       );
       throw error;
     }
@@ -286,7 +319,7 @@ export class PineconeService implements OnModuleInit {
       report_version_id?: string;
       section_name?: string;
     },
-    topK: number = 5,
+    topK: number = 5
   ) {
     if (!this.client) {
       throw new Error('Pinecone client not initialized');
@@ -295,7 +328,7 @@ export class PineconeService implements OnModuleInit {
     try {
       const index = this.client.index(this.indexName);
 
-      const filter: Record<string, any> = {};
+      const filter: Record<string, unknown> = {};
       if (filters?.research_project_id) {
         filter.research_project_id = { $eq: filters.research_project_id };
       }
@@ -316,7 +349,9 @@ export class PineconeService implements OnModuleInit {
 
       return queryResponse;
     } catch (error) {
-      this.logger.error(`Failed to query vectors: ${error instanceof Error ? error.message : String(error)}`);
+      this.logger.error(
+        `Failed to query vectors: ${error instanceof Error ? error.message : String(error)}`
+      );
       throw error;
     }
   }
@@ -327,7 +362,9 @@ export class PineconeService implements OnModuleInit {
    */
   async deleteVectorsByIds(vectorIds: string[]): Promise<number> {
     if (!this.client) {
-      this.logger.warn('Pinecone client not initialized - skipping vector deletion');
+      this.logger.warn(
+        'Pinecone client not initialized - skipping vector deletion'
+      );
       return 0;
     }
 
@@ -348,7 +385,7 @@ export class PineconeService implements OnModuleInit {
         } catch (err) {
           if (this.isPinecone404(err)) {
             this.logger.warn(
-              'Pinecone delete by IDs returned 404 (serverless index). Skipping vector deletion.',
+              'Pinecone delete by IDs returned 404 (serverless index). Skipping vector deletion.'
             );
             return 0;
           }
@@ -360,11 +397,13 @@ export class PineconeService implements OnModuleInit {
       return deletedCount;
     } catch (error) {
       if (this.isPinecone404(error)) {
-        this.logger.warn('Pinecone delete by IDs returned 404. Skipping vector deletion.');
+        this.logger.warn(
+          'Pinecone delete by IDs returned 404. Skipping vector deletion.'
+        );
         return 0;
       }
       this.logger.error(
-        `Failed to delete vectors by IDs: ${error instanceof Error ? error.message : String(error)}`,
+        `Failed to delete vectors by IDs: ${error instanceof Error ? error.message : String(error)}`
       );
       throw error;
     }
@@ -377,4 +416,3 @@ export class PineconeService implements OnModuleInit {
     return this.client !== null;
   }
 }
-
