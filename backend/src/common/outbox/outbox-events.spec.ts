@@ -1,3 +1,5 @@
+import type { Queue } from 'bullmq';
+
 import {
   buildQueueOutboxPayload,
   claimNextOutboxEvent,
@@ -6,6 +8,29 @@ import {
   dispatchOutboxBatch,
   dispatchOutboxEvent,
 } from './outbox-events';
+
+type PrismaLike = {
+  outboxEvent: {
+    upsert(args: unknown): Promise<unknown>;
+    createMany(args: unknown): Promise<unknown>;
+    findFirst(args: unknown): Promise<unknown>;
+    findUnique(args: unknown): Promise<unknown>;
+    updateMany(args: unknown): Promise<{ count: number }>;
+    update(args: unknown): Promise<unknown>;
+  };
+  notification?: {
+    upsert(args: unknown): Promise<{
+      id: string;
+      userId: string;
+      type: string;
+      title: string;
+      body: string | null;
+      data: unknown;
+      isRead: boolean;
+      createdAt: Date;
+    }>;
+  };
+};
 
 function makePrismaMock() {
   return {
@@ -23,11 +48,16 @@ function makePrismaMock() {
 describe('Step 11 — outbox events', () => {
   it('creates queue outbox events idempotently by idempotency key', async () => {
     const prisma = makePrismaMock();
-    const payload = buildQueueOutboxPayload('research-submissions', 'process-submission', {
-      research_project_id: 'project-1',
-    }, { jobId: 'submission-project-1' });
+    const payload = buildQueueOutboxPayload(
+      'research-submissions',
+      'process-submission',
+      {
+        research_project_id: 'project-1',
+      },
+      { jobId: 'submission-project-1' }
+    );
 
-    await createQueueOutboxEvent(prisma as any, {
+    await createQueueOutboxEvent(prisma as unknown as PrismaLike, {
       idempotencyKey: 'submission-project-1',
       aggregateType: 'research_project',
       aggregateId: 'project-1',
@@ -43,19 +73,21 @@ describe('Step 11 — outbox events', () => {
           status: 'pending',
         }),
         update: {},
-      }),
+      })
     );
   });
 
   it('creates many outbox events with skipDuplicates for idempotent task fan-out', async () => {
     const prisma = makePrismaMock();
 
-    await createQueueOutboxEvents(prisma as any, [
+    await createQueueOutboxEvents(prisma as unknown as PrismaLike, [
       {
         idempotencyKey: 'task-1',
         aggregateType: 'research_task',
         aggregateId: 'task-1',
-        payload: buildQueueOutboxPayload('research-tasks', 'process-task', { task_row_id: 'task-1' }),
+        payload: buildQueueOutboxPayload('research-tasks', 'process-task', {
+          task_row_id: 'task-1',
+        }),
       },
     ]);
 
@@ -68,7 +100,7 @@ describe('Step 11 — outbox events', () => {
             status: 'pending',
           }),
         ],
-      }),
+      })
     );
   });
 
@@ -81,10 +113,12 @@ describe('Step 11 — outbox events', () => {
       idempotencyKey: 'task-1',
       eventType: 'bullmq.queue.publish',
       attemptsMade: 1,
-      payload: buildQueueOutboxPayload('research-tasks', 'process-task', { task_row_id: 'task-1' }),
+      payload: buildQueueOutboxPayload('research-tasks', 'process-task', {
+        task_row_id: 'task-1',
+      }),
     });
 
-    const event = await claimNextOutboxEvent(prisma as any);
+    const event = await claimNextOutboxEvent(prisma as unknown as PrismaLike);
 
     expect(event).toMatchObject({ id: 'event-1', attemptsMade: 1 });
     expect(prisma.outboxEvent.updateMany).toHaveBeenCalledWith(
@@ -99,7 +133,7 @@ describe('Step 11 — outbox events', () => {
           status: 'publishing',
           attemptsMade: { increment: 1 },
         }),
-      }),
+      })
     );
   });
 
@@ -112,10 +146,12 @@ describe('Step 11 — outbox events', () => {
       idempotencyKey: 'task-1',
       eventType: 'bullmq.queue.publish',
       attemptsMade: 2,
-      payload: buildQueueOutboxPayload('research-tasks', 'process-task', { task_row_id: 'task-1' }),
+      payload: buildQueueOutboxPayload('research-tasks', 'process-task', {
+        task_row_id: 'task-1',
+      }),
     });
 
-    const event = await claimNextOutboxEvent(prisma as any, {
+    const event = await claimNextOutboxEvent(prisma as unknown as PrismaLike, {
       stalePublishingAfterMs: 60_000,
     });
 
@@ -123,7 +159,9 @@ describe('Step 11 — outbox events', () => {
     expect(prisma.outboxEvent.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
-          eventType: { in: ['bullmq.queue.publish', 'collaboration.side_effect'] },
+          eventType: {
+            in: ['bullmq.queue.publish', 'collaboration.side_effect'],
+          },
           OR: expect.arrayContaining([
             expect.objectContaining({
               status: 'publishing',
@@ -131,7 +169,7 @@ describe('Step 11 — outbox events', () => {
             }),
           ]),
         }),
-      }),
+      })
     );
   });
 
@@ -140,7 +178,9 @@ describe('Step 11 — outbox events', () => {
     prisma.outboxEvent.findFirst.mockResolvedValue({ id: 'event-1' });
     prisma.outboxEvent.updateMany.mockResolvedValue({ count: 0 });
 
-    await expect(claimNextOutboxEvent(prisma as any)).resolves.toBeNull();
+    await expect(
+      claimNextOutboxEvent(prisma as unknown as PrismaLike)
+    ).resolves.toBeNull();
     expect(prisma.outboxEvent.findUnique).not.toHaveBeenCalled();
   });
 
@@ -152,18 +192,31 @@ describe('Step 11 — outbox events', () => {
       idempotencyKey: 'task-1',
       eventType: 'bullmq.queue.publish',
       attemptsMade: 1,
-      payload: buildQueueOutboxPayload('research-tasks', 'process-task', { task_row_id: 'task-1' }, { jobId: 'task-1' }),
+      payload: buildQueueOutboxPayload(
+        'research-tasks',
+        'process-task',
+        { task_row_id: 'task-1' },
+        { jobId: 'task-1' }
+      ),
     };
 
-    const result = await dispatchOutboxEvent(prisma as any, { 'research-tasks': queue as any }, event);
+    const result = await dispatchOutboxEvent(
+      prisma as unknown as PrismaLike,
+      { 'research-tasks': queue as unknown as Queue },
+      event
+    );
 
     expect(result).toBe('published');
-    expect(queue.add).toHaveBeenCalledWith('process-task', { task_row_id: 'task-1' }, { jobId: 'task-1' });
+    expect(queue.add).toHaveBeenCalledWith(
+      'process-task',
+      { task_row_id: 'task-1' },
+      { jobId: 'task-1' }
+    );
     expect(prisma.outboxEvent.update).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { id: 'event-1' },
         data: expect.objectContaining({ status: 'published' }),
-      }),
+      })
     );
   });
 
@@ -172,30 +225,34 @@ describe('Step 11 — outbox events', () => {
     const queue = { add: jest.fn().mockRejectedValue(new Error('Redis down')) };
 
     const retry = await dispatchOutboxEvent(
-      prisma as any,
-      { 'research-tasks': queue as any },
+      prisma as unknown as PrismaLike,
+      { 'research-tasks': queue as unknown as Queue },
       {
         id: 'event-1',
         idempotencyKey: 'task-1',
         eventType: 'bullmq.queue.publish',
         attemptsMade: 1,
-        payload: buildQueueOutboxPayload('research-tasks', 'process-task', { task_row_id: 'task-1' }),
+        payload: buildQueueOutboxPayload('research-tasks', 'process-task', {
+          task_row_id: 'task-1',
+        }),
       },
-      { maxAttempts: 2 },
+      { maxAttempts: 2 }
     );
     expect(retry).toBe('retry_scheduled');
 
     const dead = await dispatchOutboxEvent(
-      prisma as any,
-      { 'research-tasks': queue as any },
+      prisma as unknown as PrismaLike,
+      { 'research-tasks': queue as unknown as Queue },
       {
         id: 'event-2',
         idempotencyKey: 'task-2',
         eventType: 'bullmq.queue.publish',
         attemptsMade: 2,
-        payload: buildQueueOutboxPayload('research-tasks', 'process-task', { task_row_id: 'task-2' }),
+        payload: buildQueueOutboxPayload('research-tasks', 'process-task', {
+          task_row_id: 'task-2',
+        }),
       },
-      { maxAttempts: 2 },
+      { maxAttempts: 2 }
     );
     expect(dead).toBe('dead_letter');
   });
@@ -211,13 +268,15 @@ describe('Step 11 — outbox events', () => {
       idempotencyKey: 'task-1',
       eventType: 'bullmq.queue.publish',
       attemptsMade: 1,
-      payload: buildQueueOutboxPayload('research-tasks', 'process-task', { task_row_id: 'task-1' }),
+      payload: buildQueueOutboxPayload('research-tasks', 'process-task', {
+        task_row_id: 'task-1',
+      }),
     });
     const queue = { add: jest.fn().mockResolvedValue(undefined) };
 
     const result = await dispatchOutboxBatch({
-      prisma: prisma as any,
-      queues: { 'research-tasks': queue as any },
+      prisma: prisma as unknown as PrismaLike,
+      queues: { 'research-tasks': queue as unknown as Queue },
       batchSize: 5,
     });
 
@@ -239,19 +298,24 @@ describe('Step 11 — outbox events', () => {
       },
     };
 
-    const result = await dispatchOutboxEvent(prisma as any, {}, event, {
-      sideEffects: { redis },
-    });
+    const result = await dispatchOutboxEvent(
+      prisma as unknown as PrismaLike,
+      {},
+      event,
+      {
+        sideEffects: { redis },
+      }
+    );
 
     expect(result).toBe('published');
     expect(redis.publish).toHaveBeenCalledWith(
       'collaboration:project-1',
-      JSON.stringify(event.payload.message),
+      JSON.stringify(event.payload.message)
     );
   });
 
   it('upserts notification side effects with event id before publishing realtime payload', async () => {
-    const prisma = makePrismaMock() as any;
+    const prisma = makePrismaMock() as unknown as PrismaLike;
     const createdAt = new Date('2026-01-01T00:00:00.000Z');
     prisma.notification = {
       upsert: jest.fn().mockResolvedValue({
@@ -284,12 +348,15 @@ describe('Step 11 — outbox events', () => {
         },
       },
       {
-        sideEffects: { prisma, redis },
-      },
+        sideEffects: {
+          prisma: prisma as Required<Pick<PrismaLike, 'notification'>>,
+          redis,
+        },
+      }
     );
 
     expect(result).toBe('published');
-    expect(prisma.notification.upsert).toHaveBeenCalledWith(
+    expect(prisma.notification!.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { id: '22222222-2222-4222-8222-222222222222' },
         create: expect.objectContaining({
@@ -297,11 +364,11 @@ describe('Step 11 — outbox events', () => {
           userId: 'user-1',
         }),
         update: {},
-      }),
+      })
     );
     expect(redis.publish).toHaveBeenCalledWith(
       'notifications:user-1',
-      expect.stringContaining('"notificationType":"invite"'),
+      expect.stringContaining('"notificationType":"invite"')
     );
   });
 
@@ -319,21 +386,27 @@ describe('Step 11 — outbox events', () => {
         idempotencyKey: 'task-1',
         eventType: 'bullmq.queue.publish',
         attemptsMade: 1,
-        payload: buildQueueOutboxPayload('research-tasks', 'process-task', { task_row_id: 'task-1' }),
+        payload: buildQueueOutboxPayload('research-tasks', 'process-task', {
+          task_row_id: 'task-1',
+        }),
       })
       .mockResolvedValueOnce({
         id: 'event-2',
         idempotencyKey: 'task-2',
         eventType: 'bullmq.queue.publish',
         attemptsMade: 1,
-        payload: buildQueueOutboxPayload('research-tasks', 'process-task', { task_row_id: 'task-2' }),
+        payload: buildQueueOutboxPayload('research-tasks', 'process-task', {
+          task_row_id: 'task-2',
+        }),
       })
       .mockResolvedValueOnce({
         id: 'event-3',
         idempotencyKey: 'task-3',
         eventType: 'bullmq.queue.publish',
         attemptsMade: 2,
-        payload: buildQueueOutboxPayload('research-tasks', 'process-task', { task_row_id: 'task-3' }),
+        payload: buildQueueOutboxPayload('research-tasks', 'process-task', {
+          task_row_id: 'task-3',
+        }),
       });
     const queue = {
       add: jest
@@ -345,8 +418,8 @@ describe('Step 11 — outbox events', () => {
     const metrics = { increment: jest.fn() };
 
     const result = await dispatchOutboxBatch({
-      prisma: prisma as any,
-      queues: { 'research-tasks': queue as any },
+      prisma: prisma as unknown as PrismaLike,
+      queues: { 'research-tasks': queue as unknown as Queue },
       batchSize: 5,
       maxAttempts: 2,
       metrics,
@@ -358,28 +431,39 @@ describe('Step 11 — outbox events', () => {
       retryScheduled: 1,
       deadLetter: 1,
     });
-    expect(metrics.increment).toHaveBeenCalledWith('outbox_event_dispatch_total', {
-      queue_name: 'research-tasks',
-      event_type: 'bullmq.queue.publish',
-      status: 'published',
-    });
-    expect(metrics.increment).toHaveBeenCalledWith('outbox_event_dispatch_total', {
-      queue_name: 'research-tasks',
-      event_type: 'bullmq.queue.publish',
-      status: 'retry_scheduled',
-    });
-    expect(metrics.increment).toHaveBeenCalledWith('outbox_event_dispatch_total', {
-      queue_name: 'research-tasks',
-      event_type: 'bullmq.queue.publish',
-      status: 'dead_letter',
-    });
+    expect(metrics.increment).toHaveBeenCalledWith(
+      'outbox_event_dispatch_total',
+      {
+        queue_name: 'research-tasks',
+        event_type: 'bullmq.queue.publish',
+        status: 'published',
+      }
+    );
+    expect(metrics.increment).toHaveBeenCalledWith(
+      'outbox_event_dispatch_total',
+      {
+        queue_name: 'research-tasks',
+        event_type: 'bullmq.queue.publish',
+        status: 'retry_scheduled',
+      }
+    );
+    expect(metrics.increment).toHaveBeenCalledWith(
+      'outbox_event_dispatch_total',
+      {
+        queue_name: 'research-tasks',
+        event_type: 'bullmq.queue.publish',
+        status: 'dead_letter',
+      }
+    );
   });
 });
 
 describe('Step 18 — outbox dispatch chaos simulation', () => {
   it('keeps BullMQ publish options intact when Redis enqueue fails and the event is retried', async () => {
     const prisma = makePrismaMock();
-    const queue = { add: jest.fn().mockRejectedValue(new Error('Redis enqueue failed')) };
+    const queue = {
+      add: jest.fn().mockRejectedValue(new Error('Redis enqueue failed')),
+    };
     const payload = buildQueueOutboxPayload(
       'research-tasks',
       'process-task',
@@ -393,12 +477,12 @@ describe('Step 18 — outbox dispatch chaos simulation', () => {
         jobId: 'task-1',
         attempts: 5,
         priority: 1,
-      },
+      }
     );
 
     const result = await dispatchOutboxEvent(
-      prisma as any,
-      { 'research-tasks': queue as any },
+      prisma as unknown as PrismaLike,
+      { 'research-tasks': queue as unknown as Queue },
       {
         id: 'event-1',
         idempotencyKey: 'task-1',
@@ -406,11 +490,15 @@ describe('Step 18 — outbox dispatch chaos simulation', () => {
         attemptsMade: 1,
         payload,
       },
-      { maxAttempts: 3, baseBackoffMs: 1000 },
+      { maxAttempts: 3, baseBackoffMs: 1000 }
     );
 
     expect(result).toBe('retry_scheduled');
-    expect(queue.add).toHaveBeenCalledWith('process-task', payload.data, payload.options);
+    expect(queue.add).toHaveBeenCalledWith(
+      'process-task',
+      payload.data,
+      payload.options
+    );
     expect(prisma.outboxEvent.update).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { id: 'event-1' },
@@ -419,7 +507,7 @@ describe('Step 18 — outbox dispatch chaos simulation', () => {
           lastError: 'Redis enqueue failed',
           nextAttemptAt: expect.any(Date),
         }),
-      }),
+      })
     );
   });
 });
