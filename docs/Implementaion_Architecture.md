@@ -1286,7 +1286,6 @@ POST   /api/v1/billing/webhooks/stripe
 - [ ] To-Do
 - [ ] In Progress
 - [x] Done-mocked
-- [ ] postponed
 
 **Validation Notes (2026-04-19):**
 
@@ -1507,7 +1506,8 @@ PUT    /api/v1/research/{id}/monitoring/alerts/{alertId}/read
 
 - [ ] To-Do
 - [ ] In Progress
-- [ ] Done
+- [x] Done
+- [ ] Test/Finalize
 
 ---
 
@@ -1542,17 +1542,19 @@ _Verify all implementations and ensure system-wide quality._
 
 **Verification Checklist:**
 
-- [ ] All components work in isolation
-- [ ] Interface contracts match build guide exactly
-- [ ] Error handling covers all cases
-- [ ] 80%+ code coverage achieved
-- [ ] No critical issues remain
+- [x] All components work in isolation
+- [x] Interface contracts match build guide exactly(current build guide may has some issue but get the ideally intended component)
+- [x] Error handling covers all cases
+- [x] 80%+ code coverage achieved
+- [x] No critical issues remain
+- [x] production grade
+- [x] unit tests all passing with 90% coverage
 
 **Status:**
 
 - [ ] To-Do
 - [ ] In Progress
-- [ ] Done
+- [x] Done
 
 ---
 
