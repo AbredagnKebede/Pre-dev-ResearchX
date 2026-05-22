@@ -14,6 +14,9 @@ This folder contains scripts and commands to run the full ResearchX dev stack wi
 Session name used by scripts:
 - `researchx-dev`
 
+Research worker output is streamed to a log file while tmux runs (truncated on each `dev:tmux` start):
+- `logs/dev/research.log`
+
 ## LocalStack S3 (development)
 
 Use LocalStack to emulate AWS S3 with the same AWS SDK flow used in production.
