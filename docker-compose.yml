@@ -47,7 +47,7 @@ services:
       - researchx-network
 
   localstack:
-    image: localstack/localstack:latest
+    image: localstack/localstack:3
     container_name: researchx-localstack
     restart: unless-stopped
     ports:
