@@ -15,7 +15,8 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
       this.client = new IORedis({
         host: process.env.REDIS_HOST || 'localhost',
         port: parseInt(process.env.REDIS_PORT || '6379', 10),
-        password: process.env.BULLMQ_REDIS_PASSWORD || process.env.REDIS_PASSWORD,
+        password:
+          process.env.BULLMQ_REDIS_PASSWORD || process.env.REDIS_PASSWORD,
         maxRetriesPerRequest: null,
       });
     }
@@ -29,16 +30,10 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     await this.client.quit();
   }
 
-  /**
-   * Get value from Redis
-   */
   async get(key: string): Promise<string | null> {
     return this.client.get(key);
   }
 
-  /**
-   * Set value in Redis with optional TTL
-   */
   async set(key: string, value: string, ttlSeconds?: number): Promise<void> {
     if (ttlSeconds) {
       await this.client.setex(key, ttlSeconds, value);
@@ -47,9 +42,6 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  /**
-   * Increment counter and return new value
-   */
   async increment(key: string, ttlSeconds?: number): Promise<number> {
     const value = await this.client.incr(key);
     if (ttlSeconds && value === 1) {
@@ -58,16 +50,10 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     return value;
   }
 
-  /**
-   * Decrement counter and return new value
-   */
   async decrement(key: string): Promise<number> {
     return this.client.decr(key);
   }
 
-  /**
-   * Delete key from Redis
-   */
   async delete(key: string): Promise<void> {
     await this.client.del(key);
   }
@@ -98,7 +84,7 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   async checkRateLimit(
     key: string,
     maxRequests: number,
-    windowSeconds: number,
+    windowSeconds: number
   ): Promise<boolean> {
     const count = await this.increment(key, windowSeconds);
     return count > maxRequests;
@@ -111,4 +97,3 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
     return this.client;
   }
 }
-
