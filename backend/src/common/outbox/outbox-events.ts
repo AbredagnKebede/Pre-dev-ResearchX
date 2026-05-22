@@ -77,7 +77,7 @@ export function buildQueueOutboxPayload(
   queueName: string,
   jobName: string,
   data: Record<string, unknown>,
-  options?: JobsOptions,
+  options?: JobsOptions
 ): QueueOutboxPayload {
   return {
     queueName,
@@ -89,7 +89,7 @@ export function buildQueueOutboxPayload(
 
 export async function createQueueOutboxEvent(
   prisma: PrismaLike,
-  input: QueueOutboxEventInput,
+  input: QueueOutboxEventInput
 ): Promise<void> {
   await prisma.outboxEvent.upsert({
     where: { idempotencyKey: input.idempotencyKey },
@@ -108,7 +108,7 @@ export async function createQueueOutboxEvent(
 
 export async function createCollaborationOutboxEvent(
   prisma: PrismaLike,
-  input: CollaborationOutboxEventInput,
+  input: CollaborationOutboxEventInput
 ): Promise<void> {
   await prisma.outboxEvent.upsert({
     where: { idempotencyKey: input.idempotencyKey },
@@ -127,12 +127,12 @@ export async function createCollaborationOutboxEvent(
 
 export async function createQueueOutboxEvents(
   prisma: PrismaLike,
-  inputs: QueueOutboxEventInput[],
+  inputs: QueueOutboxEventInput[]
 ): Promise<void> {
   if (inputs.length === 0) return;
 
   await prisma.outboxEvent.createMany({
-    data: inputs.map((input) => ({
+    data: inputs.map(input => ({
       idempotencyKey: input.idempotencyKey,
       aggregateType: input.aggregateType,
       aggregateId: input.aggregateId,
@@ -147,15 +147,17 @@ export async function createQueueOutboxEvents(
 
 export async function claimNextOutboxEvent(
   prisma: PrismaLike,
-  options: { stalePublishingAfterMs?: number } = {},
+  options: { stalePublishingAfterMs?: number } = {}
 ): Promise<OutboxEventRecord | null> {
   const now = new Date();
   const stalePublishingCutoff = new Date(
-    now.getTime() - (options.stalePublishingAfterMs ?? 5 * 60_000),
+    now.getTime() - (options.stalePublishingAfterMs ?? 5 * 60_000)
   );
-  const candidate = await prisma.outboxEvent.findFirst({
+  const candidate = (await prisma.outboxEvent.findFirst({
     where: {
-      eventType: { in: [OUTBOX_QUEUE_EVENT_TYPE, OUTBOX_COLLABORATION_EVENT_TYPE] },
+      eventType: {
+        in: [OUTBOX_QUEUE_EVENT_TYPE, OUTBOX_COLLABORATION_EVENT_TYPE],
+      },
       OR: [
         {
           status: { in: ['pending', 'failed'] },
@@ -168,7 +170,7 @@ export async function claimNextOutboxEvent(
       ],
     },
     orderBy: [{ nextAttemptAt: 'asc' }, { createdAt: 'asc' }],
-  }) as { id: string } | null;
+  })) as { id: string } | null;
 
   if (!candidate) return null;
 
@@ -195,9 +197,9 @@ export async function claimNextOutboxEvent(
 
   if (claimed.count !== 1) return null;
 
-  const event = await prisma.outboxEvent.findUnique({
+  const event = (await prisma.outboxEvent.findUnique({
     where: { id: candidate.id },
-  }) as {
+  })) as {
     id: string;
     idempotencyKey: string;
     eventType: string;
@@ -232,7 +234,7 @@ export async function dispatchOutboxEvent(
         };
       };
     };
-  } = {},
+  } = {}
 ): Promise<'published' | 'retry_scheduled' | 'dead_letter'> {
   const maxAttempts = options.maxAttempts ?? 5;
   const baseBackoffMs = options.baseBackoffMs ?? 30_000;
@@ -245,18 +247,14 @@ export async function dispatchOutboxEvent(
         throw new Error(`No BullMQ queue registered for ${payload.queueName}`);
       }
 
-      await queue.add(
-        payload.jobName,
-        payload.data,
-        payload.options,
-      );
+      await queue.add(payload.jobName, payload.data, payload.options);
     } else if (event.eventType === OUTBOX_COLLABORATION_EVENT_TYPE) {
       const payload = event.payload as CollaborationOutboxPayload;
       await dispatchCollaborationSideEffect(
         payload.kind === 'notification.create' && !payload.notificationId
           ? { ...payload, notificationId: event.id }
           : payload,
-        options.sideEffects,
+        options.sideEffects
       );
     } else {
       throw new Error(`Unsupported outbox event type ${event.eventType}`);
@@ -277,7 +275,7 @@ export async function dispatchOutboxEvent(
     const exhausted = event.attemptsMade >= maxAttempts;
     const nextDelayMs = Math.min(
       baseBackoffMs * Math.pow(2, Math.max(0, event.attemptsMade - 1)),
-      15 * 60_000,
+      15 * 60_000
     );
 
     await prisma.outboxEvent.update({
@@ -318,9 +316,18 @@ export async function dispatchOutboxBatch(args: {
     };
   };
   metrics?: {
-    increment(name: string, labels?: Record<string, string | number | boolean | undefined>, value?: number): void;
+    increment(
+      name: string,
+      labels?: Record<string, string | number | boolean | undefined>,
+      value?: number
+    ): void;
   };
-}): Promise<{ processed: number; published: number; retryScheduled: number; deadLetter: number }> {
+}): Promise<{
+  processed: number;
+  published: number;
+  retryScheduled: number;
+  deadLetter: number;
+}> {
   const batchSize = args.batchSize ?? 25;
   const result = {
     processed: 0,
@@ -342,9 +349,10 @@ export async function dispatchOutboxBatch(args: {
       sideEffects: args.sideEffects,
     });
     const labels = {
-      queue_name: event.eventType === OUTBOX_QUEUE_EVENT_TYPE
-        ? (event.payload as QueueOutboxPayload).queueName
-        : (event.payload as CollaborationOutboxPayload).kind,
+      queue_name:
+        event.eventType === OUTBOX_QUEUE_EVENT_TYPE
+          ? (event.payload as QueueOutboxPayload).queueName
+          : (event.payload as CollaborationOutboxPayload).kind,
       event_type: event.eventType,
       status: outcome,
     };
@@ -360,27 +368,33 @@ export async function dispatchOutboxBatch(args: {
 
 async function dispatchCollaborationSideEffect(
   payload: CollaborationOutboxPayload,
-  sideEffects: {
-    redis?: { publish(channel: string, message: string): Promise<unknown> };
-    prisma?: {
-      notification: {
-        upsert(args: unknown): Promise<{
-          id: string;
-          userId: string;
-          type: string;
-          title: string;
-          body: string | null;
-          data: unknown;
-          isRead: boolean;
-          createdAt: Date;
-        }>;
-      };
-    };
-  } | undefined,
+  sideEffects:
+    | {
+        redis?: { publish(channel: string, message: string): Promise<unknown> };
+        prisma?: {
+          notification: {
+            upsert(args: unknown): Promise<{
+              id: string;
+              userId: string;
+              type: string;
+              title: string;
+              body: string | null;
+              data: unknown;
+              isRead: boolean;
+              createdAt: Date;
+            }>;
+          };
+        };
+      }
+    | undefined
 ): Promise<void> {
   if (payload.kind === 'redis.publish') {
-    if (!sideEffects?.redis) throw new Error('Redis side effect dispatcher is not configured');
-    await sideEffects.redis.publish(payload.channel, JSON.stringify(payload.message));
+    if (!sideEffects?.redis)
+      throw new Error('Redis side effect dispatcher is not configured');
+    await sideEffects.redis.publish(
+      payload.channel,
+      JSON.stringify(payload.message)
+    );
     return;
   }
 
@@ -390,7 +404,9 @@ async function dispatchCollaborationSideEffect(
 
   const notificationId = payload.notificationId;
   if (!notificationId) {
-    throw new Error('Notification side effect is missing an idempotency notification id');
+    throw new Error(
+      'Notification side effect is missing an idempotency notification id'
+    );
   }
 
   const created = await sideEffects.prisma.notification.upsert({
@@ -421,6 +437,6 @@ async function dispatchCollaborationSideEffect(
         isRead: created.isRead,
         createdAt: created.createdAt.toISOString(),
       },
-    }),
+    })
   );
 }
