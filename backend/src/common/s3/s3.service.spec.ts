@@ -5,6 +5,7 @@ import {
   GetObjectCommand,
   HeadObjectCommand,
   PutObjectCommand,
+  S3Client,
 } from '@aws-sdk/client-s3';
 import { createPresignedPost } from '@aws-sdk/s3-presigned-post';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
@@ -17,6 +18,8 @@ jest.mock('@aws-sdk/s3-request-presigner', () => ({
 jest.mock('@aws-sdk/s3-presigned-post', () => ({
   createPresignedPost: jest.fn(),
 }));
+
+type S3Internals = { s3Client: S3Client };
 
 function makeService(overrides: Record<string, string | undefined> = {}) {
   const values: Record<string, string | undefined> = {
@@ -34,7 +37,9 @@ function makeService(overrides: Record<string, string | undefined> = {}) {
 
   const service = new S3Service(config);
   const send = jest.fn();
-  (service as any).s3Client = { send };
+  (service as unknown as S3Internals).s3Client = {
+    send,
+  } as unknown as S3Client;
 
   return { service, send, config };
 }
