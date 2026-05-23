@@ -55,7 +55,8 @@ TODO: add analysis
 placeholder text goes here
 `;
 
-const LOW_STRUCTURE_MARKDOWN = 'Some content without any headings or lists. '.repeat(50);
+const LOW_STRUCTURE_MARKDOWN =
+  'Some content without any headings or lists. '.repeat(50);
 
 // ─── §7.14.a — deterministic scores ──────────────────────────────────────────
 
@@ -128,8 +129,18 @@ describe('Step 16.a — length_score feature', () => {
 
   it('respects custom target word range', () => {
     const text = 'word '.repeat(100); // 100 words
-    const inRange = scoreOutput(text, 'agent', {}, { targetWordRange: [50, 200] });
-    const outRange = scoreOutput(text, 'agent', {}, { targetWordRange: [300, 3000] });
+    const inRange = scoreOutput(
+      text,
+      'agent',
+      {},
+      { targetWordRange: [50, 200] }
+    );
+    const outRange = scoreOutput(
+      text,
+      'agent',
+      {},
+      { targetWordRange: [300, 3000] }
+    );
     expect(inRange.features.length_score).toBe(1.0);
     expect(outRange.features.length_score).toBeLessThan(1.0);
   });
@@ -144,40 +155,60 @@ describe('Step 16.a — completeness_score feature', () => {
   });
 
   it('returns 1.0 when all optional fields are populated', () => {
-    const result = scoreOutput(GOOD_MARKDOWN, 'agent', {
-      competitors: ['A', 'B'],
-      market_size: '4B',
-    }, {
-      optionalFields: ['competitors', 'market_size'],
-    });
+    const result = scoreOutput(
+      GOOD_MARKDOWN,
+      'agent',
+      {
+        competitors: ['A', 'B'],
+        market_size: '4B',
+      },
+      {
+        optionalFields: ['competitors', 'market_size'],
+      }
+    );
     expect(result.features.completeness_score).toBe(1.0);
   });
 
   it('returns 0.5 when half the optional fields are missing', () => {
-    const result = scoreOutput(GOOD_MARKDOWN, 'agent', {
-      competitors: ['A', 'B'],
-      market_size: null,
-    }, {
-      optionalFields: ['competitors', 'market_size'],
-    });
+    const result = scoreOutput(
+      GOOD_MARKDOWN,
+      'agent',
+      {
+        competitors: ['A', 'B'],
+        market_size: null,
+      },
+      {
+        optionalFields: ['competitors', 'market_size'],
+      }
+    );
     expect(result.features.completeness_score).toBe(0.5);
   });
 
   it('treats empty strings as missing', () => {
-    const result = scoreOutput(GOOD_MARKDOWN, 'agent', {
-      title: '',
-    }, {
-      optionalFields: ['title'],
-    });
+    const result = scoreOutput(
+      GOOD_MARKDOWN,
+      'agent',
+      {
+        title: '',
+      },
+      {
+        optionalFields: ['title'],
+      }
+    );
     expect(result.features.completeness_score).toBe(0);
   });
 
   it('treats empty arrays as missing', () => {
-    const result = scoreOutput(GOOD_MARKDOWN, 'agent', {
-      items: [],
-    }, {
-      optionalFields: ['items'],
-    });
+    const result = scoreOutput(
+      GOOD_MARKDOWN,
+      'agent',
+      {
+        items: [],
+      },
+      {
+        optionalFields: ['items'],
+      }
+    );
     expect(result.features.completeness_score).toBe(0);
   });
 });
@@ -207,7 +238,9 @@ describe('Step 16.a — placeholder_score feature', () => {
 
   it('never goes below 0', () => {
     // Multiple placeholders in one document
-    const manyPlaceholders = Array(20).fill('[TODO] [INSERT] [TBD] [PLACEHOLDER]').join('\n');
+    const manyPlaceholders = Array(20)
+      .fill('[TODO] [INSERT] [TBD] [PLACEHOLDER]')
+      .join('\n');
     const result = scoreOutput(manyPlaceholders, 'agent', {});
     expect(result.features.placeholder_score).toBeGreaterThanOrEqual(0);
   });
@@ -264,14 +297,20 @@ describe('Step 16.b §7.14.b — belowThreshold flag drives quality-gate decisio
   it('respects custom threshold override', () => {
     // LOW_STRUCTURE_MARKDOWN has citation_score=0 and structure_score=0,
     // giving an average of ~0.6. A threshold of 0.8 reliably catches it.
-    const result = scoreOutput(LOW_STRUCTURE_MARKDOWN, 'agent', {}, { threshold: 0.8 });
+    const result = scoreOutput(
+      LOW_STRUCTURE_MARKDOWN,
+      'agent',
+      {},
+      { threshold: 0.8 }
+    );
     expect(result.belowThreshold).toBe(true);
   });
 });
 
 describe('Step 8 — structured quality findings for targeted repair', () => {
   it('returns deterministic findings for missing sections, placeholders, sources, and empty fields', () => {
-    const markdown = '# Market Analysis\n\n[TODO]\n\nRecommendation: consider improving growth.';
+    const markdown =
+      '# Market Analysis\n\n[TODO]\n\nRecommendation: consider improving growth.';
     const resultData = {
       competitors: [],
       sources: [],
@@ -320,7 +359,7 @@ describe('Step 8 — structured quality findings for targeted repair', () => {
           type: 'vague_recommendation',
           path: 'markdown_report.recommendations',
         }),
-      ]),
+      ])
     );
   });
 });
@@ -338,7 +377,7 @@ describe('Step 16.c §7.14.c — caller-side guard: bound below-threshold retrie
   function shouldRerun(
     result: QualityResult,
     attemptsMade: number,
-    maxAttempts: number,
+    maxAttempts: number
   ): boolean {
     return result.belowThreshold && attemptsMade < maxAttempts;
   }
