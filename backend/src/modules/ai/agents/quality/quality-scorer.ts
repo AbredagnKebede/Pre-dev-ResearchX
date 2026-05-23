@@ -101,7 +101,8 @@ function isPopulated(value: unknown): boolean {
   if (value === null || value === undefined) return false;
   if (typeof value === 'string') return value.trim().length > 0;
   if (Array.isArray(value)) return value.length > 0;
-  if (typeof value === 'object') return Object.keys(value as Record<string, unknown>).length > 0;
+  if (typeof value === 'object')
+    return Object.keys(value as Record<string, unknown>).length > 0;
   return true;
 }
 
@@ -125,17 +126,17 @@ function scoreLength(text: string, targetRange: [number, number]): number {
 
 function scoreCompleteness(
   output: Record<string, unknown>,
-  optionalFields: string[],
+  optionalFields: string[]
 ): number {
   if (optionalFields.length === 0) return 1.0;
 
-  const populated = optionalFields.filter((field) => isPopulated(output[field]));
+  const populated = optionalFields.filter(field => isPopulated(output[field]));
 
   return populated.length / optionalFields.length;
 }
 
 function scorePlaceholders(text: string): number {
-  const hits = PLACEHOLDER_PATTERNS.filter((p) => p.test(text)).length;
+  const hits = PLACEHOLDER_PATTERNS.filter(p => p.test(text)).length;
   // Each detected placeholder subtracts 0.2; never below 0
   return Math.max(0, 1 - hits * 0.2);
 }
@@ -185,7 +186,7 @@ export function scoreOutput(
   markdown: string,
   agentId: string,
   resultData: Record<string, unknown>,
-  options: ScorerOptions = {},
+  options: ScorerOptions = {}
 ): QualityResult {
   const threshold = options.threshold ?? DEFAULT_THRESHOLD;
   const targetWordRange = options.targetWordRange ?? DEFAULT_TARGET_WORD_RANGE;
@@ -205,7 +206,10 @@ export function scoreOutput(
     const w = weights[name] ?? 1;
     return sum + features[name] * w;
   }, 0);
-  const totalWeight = featureNames.reduce((sum, name) => sum + (weights[name] ?? 1), 0);
+  const totalWeight = featureNames.reduce(
+    (sum, name) => sum + (weights[name] ?? 1),
+    0
+  );
 
   const score = totalWeight > 0 ? weightedSum / totalWeight : 0;
 
@@ -224,18 +228,24 @@ function normalizeHeading(value: string): string {
     .toLowerCase();
 }
 
-function getSources(output: Record<string, unknown>): Array<Record<string, unknown>> {
+function getSources(
+  output: Record<string, unknown>
+): Array<Record<string, unknown>> {
   return Array.isArray(output.sources)
-    ? output.sources.filter((source): source is Record<string, unknown> =>
-        typeof source === 'object' && source !== null,
+    ? output.sources.filter(
+        (source): source is Record<string, unknown> =>
+          typeof source === 'object' && source !== null
       )
     : [];
 }
 
-function getClaims(output: Record<string, unknown>): Array<Record<string, unknown>> {
+function getClaims(
+  output: Record<string, unknown>
+): Array<Record<string, unknown>> {
   return Array.isArray(output.claims)
-    ? output.claims.filter((claim): claim is Record<string, unknown> =>
-        typeof claim === 'object' && claim !== null,
+    ? output.claims.filter(
+        (claim): claim is Record<string, unknown> =>
+          typeof claim === 'object' && claim !== null
       )
     : [];
 }
@@ -249,7 +259,7 @@ export function createQualityFindings(
   markdown: string,
   resultData: Record<string, unknown>,
   qualityResult: QualityResult,
-  options: ScorerOptions = {},
+  options: ScorerOptions = {}
 ): QualityFinding[] {
   const findings: QualityFinding[] = [];
   const normalizedMarkdown = markdown.toLowerCase();
@@ -284,7 +294,8 @@ export function createQualityFindings(
       severity: 'error',
       path: 'markdown_report',
       message: 'Output contains placeholder or template text.',
-      repairInstruction: 'Replace placeholders with specific researched analysis.',
+      repairInstruction:
+        'Replace placeholders with specific researched analysis.',
     });
   }
 
@@ -296,39 +307,46 @@ export function createQualityFindings(
       severity: 'error',
       path: 'sources',
       message: `Expected at least ${minSources} source(s), found ${sources.length}.`,
-      repairInstruction: 'Add only valid source records from the provided evidence set.',
+      repairInstruction:
+        'Add only valid source records from the provided evidence set.',
     });
   }
 
   const sourceIds = new Set(
     sources
-      .map((source) => source.id)
-      .filter((id): id is string => typeof id === 'string' && id.trim().length > 0),
+      .map(source => source.id)
+      .filter(
+        (id): id is string => typeof id === 'string' && id.trim().length > 0
+      )
   );
   for (const [index, claim] of getClaims(resultData).entries()) {
-    const evidenceIds = Array.isArray(claim.evidence_ids) ? claim.evidence_ids : [];
+    const evidenceIds = Array.isArray(claim.evidence_ids)
+      ? claim.evidence_ids
+      : [];
     const hasUnsupportedEvidence =
       evidenceIds.length === 0 ||
-      evidenceIds.some((id) => typeof id !== 'string' || !sourceIds.has(id));
+      evidenceIds.some(id => typeof id !== 'string' || !sourceIds.has(id));
     if (hasUnsupportedEvidence) {
       findings.push({
         type: 'unsupported_claim',
         severity: 'error',
         path: `claims.${index}.evidence_ids`,
         message: `Claim ${index + 1} lacks valid supporting evidence IDs.`,
-        repairInstruction: 'Attach valid evidence_ids from sources or rewrite the claim as an assumption.',
+        repairInstruction:
+          'Attach valid evidence_ids from sources or rewrite the claim as an assumption.',
       });
     }
   }
 
   const recommendationLines = markdown
     .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => /recommend|next step|action/i.test(line));
-  const vagueRecommendation = recommendationLines.find((line) =>
-    VAGUE_RECOMMENDATION_PATTERNS.some((pattern) => pattern.test(line)) &&
-    !URL_REGEX.test(line) &&
-    !/\d/.test(line),
+    .map(line => line.trim())
+    .filter(line => /recommend|next step|action/i.test(line));
+  const vagueRecommendation = recommendationLines.find(
+    line =>
+      VAGUE_RECOMMENDATION_PATTERNS.some(pattern => pattern.test(line)) &&
+      !URL_REGEX.test(line) &&
+      !/\d/.test(line)
   );
   if (vagueRecommendation) {
     findings.push({
@@ -336,7 +354,8 @@ export function createQualityFindings(
       severity: 'warning',
       path: 'markdown_report.recommendations',
       message: `Recommendation is too vague: ${vagueRecommendation.substring(0, 160)}`,
-      repairInstruction: 'Replace vague recommendation wording with specific actions, constraints, and evidence.',
+      repairInstruction:
+        'Replace vague recommendation wording with specific actions, constraints, and evidence.',
     });
   }
 
@@ -346,7 +365,8 @@ export function createQualityFindings(
       severity: 'warning',
       path: 'markdown_report',
       message: `Quality score ${qualityResult.score.toFixed(3)} is below threshold without a single dominant feature failure.`,
-      repairInstruction: 'Strengthen only the weakest sections with concrete, sourced, task-specific detail.',
+      repairInstruction:
+        'Strengthen only the weakest sections with concrete, sourced, task-specific detail.',
     });
   }
 
