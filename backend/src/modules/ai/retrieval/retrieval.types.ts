@@ -60,7 +60,10 @@ export interface RetrievalResult {
 export interface RetrievalAdapter {
   readonly providerName: string;
   isConfigured(): boolean;
-  search(query: string, options?: { limit?: number }): Promise<RetrievalSearchResult[]>;
+  search(
+    query: string,
+    options?: { limit?: number }
+  ): Promise<RetrievalSearchResult[]>;
 }
 
 export interface ContentFetcher {
