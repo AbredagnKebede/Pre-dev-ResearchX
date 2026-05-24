@@ -6,9 +6,14 @@ import {
 } from './judge-rubric';
 
 const validJudgeOutput = {
-  scores: Object.fromEntries(RUBRIC_DIMENSIONS.map((dimension) => [dimension, 0.8])),
+  scores: Object.fromEntries(
+    RUBRIC_DIMENSIONS.map(dimension => [dimension, 0.8])
+  ),
   rationale: Object.fromEntries(
-    RUBRIC_DIMENSIONS.map((dimension) => [dimension, `${dimension} is acceptable.`]),
+    RUBRIC_DIMENSIONS.map(dimension => [
+      dimension,
+      `${dimension} is acceptable.`,
+    ])
   ),
 };
 
@@ -32,14 +37,41 @@ describe('judge rubric parser', () => {
       parseJudgeRubricOutput({
         ...validJudgeOutput,
         scores: { ...validJudgeOutput.scores, evidence_support: 1.2 },
-      }),
+      })
     ).toThrow('between 0 and 1');
 
     expect(() =>
       parseJudgeRubricOutput({
         scores: {},
         rationale: validJudgeOutput.rationale,
-      }),
+      })
     ).toThrow('Judge score "evidence_support"');
+  });
+
+  it('rejects non-object judge output', () => {
+    expect(() => parseJudgeRubricOutput('null')).toThrow(
+      'Judge output must be an object.'
+    );
+  });
+
+  it('rejects output missing the scores object', () => {
+    expect(() =>
+      parseJudgeRubricOutput({ rationale: validJudgeOutput.rationale })
+    ).toThrow('must include a scores object');
+  });
+
+  it('rejects output missing the rationale object', () => {
+    expect(() =>
+      parseJudgeRubricOutput({ scores: validJudgeOutput.scores })
+    ).toThrow('must include a rationale object');
+  });
+
+  it('rejects empty or non-string rationale entries', () => {
+    expect(() =>
+      parseJudgeRubricOutput({
+        scores: validJudgeOutput.scores,
+        rationale: { ...validJudgeOutput.rationale, evidence_support: '   ' },
+      })
+    ).toThrow('Judge rationale "evidence_support"');
   });
 });
