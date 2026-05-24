@@ -24,7 +24,7 @@ export class LLMProviderError extends LLMBaseError {
     message: string,
     public readonly provider: string,
     public readonly statusCode?: number,
-    public readonly originalError?: Error,
+    public readonly originalError?: Error
   ) {
     super(message);
     this.name = 'LLMProviderError';
@@ -39,7 +39,7 @@ export class LLMTimeoutError extends LLMProviderError {
       `Request to ${provider} timed out after ${timeoutMs}ms`,
       provider,
       undefined,
-      originalError,
+      originalError
     );
     this.name = 'LLMTimeoutError';
   }
@@ -57,7 +57,7 @@ export class LLMRateLimitError extends LLMProviderError {
       `Rate limit exceeded for ${provider}${retryAfter ? `. Retry after ${retryAfter}s` : ''}`,
       provider,
       429,
-      originalError,
+      originalError
     );
     this.name = 'LLMRateLimitError';
     this.retryAfter = retryAfter;
@@ -120,7 +120,7 @@ export class LLMProviderKeysExhaustedError extends LLMRateLimitError {
   constructor(
     provider: string,
     public readonly snapshot: LLMProviderKeyPoolSnapshot,
-    retryAfterSec?: number,
+    retryAfterSec?: number
   ) {
     super(provider, retryAfterSec);
     this.name = 'LLMProviderKeysExhaustedError';
@@ -145,7 +145,7 @@ export class LLMResourceLimitError extends LLMProviderError {
     provider: string,
     public readonly limitType: 'size' | 'tokens' | 'credits' | 'quota',
     public override readonly statusCode: number,
-    originalError?: Error,
+    originalError?: Error
   ) {
     const limitTypeMessages = {
       size: 'Request too large',
@@ -158,7 +158,7 @@ export class LLMResourceLimitError extends LLMProviderError {
       `${limitTypeMessages[limitType]} for ${provider}`,
       provider,
       statusCode,
-      originalError,
+      originalError
     );
     this.name = 'LLMResourceLimitError';
   }
@@ -171,8 +171,18 @@ export class LLMResourceLimitError extends LLMProviderError {
 export class LLMProviderValidationError extends LLMProviderError {
   override readonly retryable = false;
 
-  constructor(provider: string, message: string, statusCode: number, originalError?: Error) {
-    super(`Validation error for ${provider}: ${message}`, provider, statusCode, originalError);
+  constructor(
+    provider: string,
+    message: string,
+    statusCode: number,
+    originalError?: Error
+  ) {
+    super(
+      `Validation error for ${provider}: ${message}`,
+      provider,
+      statusCode,
+      originalError
+    );
     this.name = 'LLMProviderValidationError';
   }
 }
@@ -194,10 +204,10 @@ export class LLMAllProvidersFailedError extends LLMBaseError {
   override readonly retryable = true;
 
   constructor(
-    public readonly errors: Array<{ provider: string; error: Error }>,
+    public readonly errors: Array<{ provider: string; error: Error }>
   ) {
     super(
-      `All LLM providers failed. Errors: ${errors.map((e) => `${e.provider}: ${e.error.message}`).join('; ')}`,
+      `All LLM providers failed. Errors: ${errors.map(e => `${e.provider}: ${e.error.message}`).join('; ')}`
     );
     this.name = 'LLMAllProvidersFailedError';
   }
@@ -214,7 +224,7 @@ export class LLMOutputValidationError extends LLMBaseError {
 
   constructor(
     message: string,
-    public readonly attemptsMade?: number,
+    public readonly attemptsMade?: number
   ) {
     super(message);
     this.name = 'LLMOutputValidationError';
@@ -234,7 +244,7 @@ export class LLMSchemaValidationError extends LLMOutputValidationError {
     message: string,
     public readonly issues: string,
     public readonly agentId?: string,
-    attemptsMade?: number,
+    attemptsMade?: number
   ) {
     super(message, attemptsMade);
     this.name = 'LLMSchemaValidationError';
@@ -249,7 +259,10 @@ export class LLMSchemaValidationError extends LLMOutputValidationError {
 export class LLMPermanentError extends LLMBaseError {
   override readonly retryable = false;
 
-  constructor(message: string, public readonly provider?: string) {
+  constructor(
+    message: string,
+    public readonly provider?: string
+  ) {
     super(message);
     this.name = 'LLMPermanentError';
   }
@@ -267,10 +280,10 @@ export class LLMBudgetExceededError extends LLMPermanentError {
     public readonly projectId: string,
     public readonly limitName: 'llm_calls' | 'tokens',
     public readonly limit: number,
-    public readonly observed: number,
+    public readonly observed: number
   ) {
     super(
-      `Project ${projectId} exceeded ${limitName} budget: ${observed} > ${limit}`,
+      `Project ${projectId} exceeded ${limitName} budget: ${observed} > ${limit}`
     );
     this.name = 'LLMBudgetExceededError';
   }
@@ -326,10 +339,43 @@ export function shouldFailover(error: Error): boolean {
     if (error.statusCode >= 500) return true;
     if (error.statusCode === 429) return true;
     if (error.statusCode === 404 || error.statusCode === 408) return true;
-    if (error.statusCode === 413 || error.statusCode === 402 || error.statusCode === 409) return true;
+    if (
+      error.statusCode === 413 ||
+      error.statusCode === 402 ||
+      error.statusCode === 409
+    )
+      return true;
     if (error.statusCode === 504) return true;
   }
 
   return false;
 }
 
+/**
+ * Loose shape of the errors thrown by the provider SDKs (OpenAI, Anthropic,
+ * Gemini, etc.). The SDKs type their thrown errors as `unknown`/`any`; this is
+ * the subset the provider `handleError` methods inspect to classify them.
+ */
+export interface ProviderErrorLike {
+  code?: string;
+  name?: string;
+  message?: string;
+  /** HTTP status as exposed by SDK errors. */
+  status?: number;
+  /** HTTP status as carried by this module's own `LLMProviderError` subclasses. */
+  statusCode?: number;
+  response?: {
+    headers?: Record<string, string | undefined>;
+  };
+}
+
+/**
+ * Narrow an unknown thrown value to the inspectable provider-error shape
+ * without using `any`. Never throws — a non-object becomes an empty shape.
+ */
+export function toProviderError(error: unknown): ProviderErrorLike {
+  if (error && typeof error === 'object') {
+    return error as ProviderErrorLike;
+  }
+  return {};
+}
