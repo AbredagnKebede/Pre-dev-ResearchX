@@ -33,7 +33,9 @@ export const LLM_AS_JUDGE_RUBRIC = [
   'Return only JSON: {"scores": {...}, "rationale": {...}}.',
 ].join('\n');
 
-export function parseJudgeRubricOutput(raw: string | unknown): ParsedJudgeScore {
+export function parseJudgeRubricOutput(
+  raw: string | unknown
+): ParsedJudgeScore {
   const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
   if (!parsed || typeof parsed !== 'object') {
     throw new Error('Judge output must be an object.');
@@ -54,13 +56,22 @@ export function parseJudgeRubricOutput(raw: string | unknown): ParsedJudgeScore 
   const rationale = {} as Record<RubricDimension, string>;
   for (const dimension of RUBRIC_DIMENSIONS) {
     const score = candidate.scores[dimension];
-    if (typeof score !== 'number' || Number.isNaN(score) || score < 0 || score > 1) {
-      throw new Error(`Judge score "${dimension}" must be a number between 0 and 1.`);
+    if (
+      typeof score !== 'number' ||
+      Number.isNaN(score) ||
+      score < 0 ||
+      score > 1
+    ) {
+      throw new Error(
+        `Judge score "${dimension}" must be a number between 0 and 1.`
+      );
     }
 
     const reason = candidate.rationale[dimension];
     if (typeof reason !== 'string' || reason.trim().length === 0) {
-      throw new Error(`Judge rationale "${dimension}" must be a non-empty string.`);
+      throw new Error(
+        `Judge rationale "${dimension}" must be a non-empty string.`
+      );
     }
 
     scores[dimension] = score;
