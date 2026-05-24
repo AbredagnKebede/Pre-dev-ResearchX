@@ -1,9 +1,6 @@
 import { Logger } from '@nestjs/common';
 import type { Redis } from 'ioredis';
-import {
-  CircuitState,
-  ICircuitBreaker,
-} from './circuit-breaker.interface';
+import { CircuitState, ICircuitBreaker } from './circuit-breaker.interface';
 
 interface RedisCircuitBreakerOptions {
   failureThreshold?: number;
@@ -18,12 +15,12 @@ interface RedisCircuitBreakerOptions {
     increment: (
       name: string,
       labels?: Record<string, string | number | boolean | undefined>,
-      value?: number,
+      value?: number
     ) => void;
     setGauge?: (
       name: string,
       value: number,
-      labels?: Record<string, string | number | boolean | undefined>,
+      labels?: Record<string, string | number | boolean | undefined>
     ) => void;
   };
 }
@@ -144,11 +141,14 @@ export class RedisBackedCircuitBreaker implements ICircuitBreaker {
 
   constructor(
     private readonly redis: Redis,
-    options?: RedisCircuitBreakerOptions,
+    options?: RedisCircuitBreakerOptions
   ) {
-    this.failureThreshold = options?.failureThreshold ?? DEFAULT_FAILURE_THRESHOLD;
-    this.recoveryTimeoutMs = options?.recoveryTimeoutMs ?? DEFAULT_RECOVERY_TIMEOUT_MS;
-    this.probeTtlSeconds = options?.probeTtlSeconds ?? DEFAULT_PROBE_TTL_SECONDS;
+    this.failureThreshold =
+      options?.failureThreshold ?? DEFAULT_FAILURE_THRESHOLD;
+    this.recoveryTimeoutMs =
+      options?.recoveryTimeoutMs ?? DEFAULT_RECOVERY_TIMEOUT_MS;
+    this.probeTtlSeconds =
+      options?.probeTtlSeconds ?? DEFAULT_PROBE_TTL_SECONDS;
     this.metrics = options?.metrics;
   }
 
@@ -163,13 +163,17 @@ export class RedisBackedCircuitBreaker implements ICircuitBreaker {
         keys.openedAt,
         keys.probe,
         String(this.recoveryTimeoutMs),
-        String(this.probeTtlSeconds),
+        String(this.probeTtlSeconds)
       )) as [number, string];
 
       const [available, state] = result;
       if (state === 'half_open_probe') {
-        this.metrics?.increment?.('llm_circuit_probe_attempted_total', { provider });
-        this.logger.log(`Circuit for ${provider}: probe acquired by this process`);
+        this.metrics?.increment?.('llm_circuit_probe_attempted_total', {
+          provider,
+        });
+        this.logger.log(
+          `Circuit for ${provider}: probe acquired by this process`
+        );
       }
       this.metrics?.setGauge?.('llm_circuit_state', available === 1 ? 1 : 0, {
         provider,
@@ -192,18 +196,22 @@ export class RedisBackedCircuitBreaker implements ICircuitBreaker {
         keys.failures,
         keys.openedAt,
         keys.probe,
-        String(this.recoveryTimeoutMs),
+        String(this.recoveryTimeoutMs)
       )) as string;
 
       if (prev === 'half_open') {
-        this.metrics?.increment?.('llm_circuit_probe_succeeded_total', { provider });
+        this.metrics?.increment?.('llm_circuit_probe_succeeded_total', {
+          provider,
+        });
       }
       if (prev !== 'closed') {
         this.metrics?.increment?.('llm_circuit_transition_total', {
           provider,
           to: 'closed',
         });
-        this.logger.log(`Circuit for ${provider}: ${prev} → closed (recovered)`);
+        this.logger.log(
+          `Circuit for ${provider}: ${prev} → closed (recovered)`
+        );
       }
     } catch (error) {
       this.handleRedisError(provider, 'recordSuccess', error);
@@ -221,7 +229,7 @@ export class RedisBackedCircuitBreaker implements ICircuitBreaker {
         keys.openedAt,
         keys.probe,
         String(this.failureThreshold),
-        String(this.recoveryTimeoutMs),
+        String(this.recoveryTimeoutMs)
       )) as string;
 
       if (transition === 'opened') {
@@ -229,13 +237,17 @@ export class RedisBackedCircuitBreaker implements ICircuitBreaker {
           provider,
           to: 'open',
         });
-        this.logger.warn(`Circuit for ${provider}: closed → open (threshold reached)`);
+        this.logger.warn(
+          `Circuit for ${provider}: closed → open (threshold reached)`
+        );
       } else if (transition === 'reopened') {
         this.metrics?.increment?.('llm_circuit_transition_total', {
           provider,
           to: 'open',
         });
-        this.logger.warn(`Circuit for ${provider}: half_open → open (probe failed)`);
+        this.logger.warn(
+          `Circuit for ${provider}: half_open → open (probe failed)`
+        );
       }
     } catch (error) {
       this.handleRedisError(provider, 'recordFailure', error);
@@ -245,7 +257,8 @@ export class RedisBackedCircuitBreaker implements ICircuitBreaker {
   async getState(provider: string): Promise<CircuitState> {
     try {
       const value = await this.redis.get(this.keysFor(provider).state);
-      if (value === 'open' || value === 'half_open' || value === 'closed') return value;
+      if (value === 'open' || value === 'half_open' || value === 'closed')
+        return value;
       return 'closed';
     } catch (error) {
       this.handleRedisError(provider, 'getState', error);
@@ -270,9 +283,12 @@ export class RedisBackedCircuitBreaker implements ICircuitBreaker {
 
   private handleRedisError(provider: string, op: string, error: unknown): void {
     const message = error instanceof Error ? error.message : String(error);
-    this.metrics?.increment?.('llm_circuit_redis_error_total', { provider, op });
+    this.metrics?.increment?.('llm_circuit_redis_error_total', {
+      provider,
+      op,
+    });
     this.logger.warn(
-      `RedisBackedCircuitBreaker.${op} failed for ${provider}; failing open. ${message}`,
+      `RedisBackedCircuitBreaker.${op} failed for ${provider}; failing open. ${message}`
     );
   }
 }
