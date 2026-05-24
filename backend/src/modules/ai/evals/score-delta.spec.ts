@@ -19,7 +19,7 @@ describe('calculateScoreDeltas', () => {
           score: 0.9,
         },
       ],
-      0.05,
+      0.05
     );
 
     expect(deltas[0]).toMatchObject({
@@ -50,7 +50,7 @@ describe('calculateScoreDeltas', () => {
           schemaVersion: 'schema-v1',
           score: 0.9,
         },
-      ],
+      ]
     );
 
     expect(deltas[0]).toMatchObject({
