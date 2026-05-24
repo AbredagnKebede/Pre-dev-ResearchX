@@ -40,7 +40,10 @@ describe('LLMProviderKeysExhaustedError', () => {
   });
 
   it('carries the provider name and snapshot for forensic logging', () => {
-    const err = new LLMProviderKeysExhaustedError('groq', { ...snapshot, provider: 'groq' });
+    const err = new LLMProviderKeysExhaustedError('groq', {
+      ...snapshot,
+      provider: 'groq',
+    });
     expect(err.provider).toBe('groq');
     expect(err.snapshot.cooling).toBe(3);
   });
@@ -66,7 +69,7 @@ describe('LLMRateLimiterTimeoutError', () => {
   it('is retryable and failoverable because acquisition starvation is transient', () => {
     const err = new LLMRateLimiterTimeoutError(
       'google',
-      'LLM concurrency acquisition timeout for google tenant project-1',
+      'LLM concurrency acquisition timeout for google tenant project-1'
     );
 
     expect(err.retryable).toBe(true);
