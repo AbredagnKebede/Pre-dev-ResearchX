@@ -22,13 +22,13 @@ function versionKey(score: VersionedEvalScore): string {
 export function calculateScoreDeltas(
   current: readonly VersionedEvalScore[],
   baseline: readonly VersionedEvalScore[],
-  regressionThreshold = 0.05,
+  regressionThreshold = 0.05
 ): EvalScoreDelta[] {
   const baselineByVersion = new Map(
-    baseline.map((score) => [versionKey(score), score]),
+    baseline.map(score => [versionKey(score), score])
   );
 
-  return current.map((score) => {
+  return current.map(score => {
     const previous = baselineByVersion.get(versionKey(score));
     const delta = previous ? score.score - previous.score : null;
 
