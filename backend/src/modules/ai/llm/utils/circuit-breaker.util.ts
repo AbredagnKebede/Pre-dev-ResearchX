@@ -1,8 +1,5 @@
 import { Logger } from '@nestjs/common';
-import {
-  CircuitState,
-  ICircuitBreaker,
-} from './circuit-breaker.interface';
+import { CircuitState, ICircuitBreaker } from './circuit-breaker.interface';
 
 interface ProviderCircuit {
   state: CircuitState;
@@ -41,8 +38,10 @@ export class ProviderCircuitBreaker implements ICircuitBreaker {
   private readonly recoveryTimeoutMs: number;
 
   constructor(options?: CircuitBreakerOptions) {
-    this.failureThreshold = options?.failureThreshold ?? DEFAULT_FAILURE_THRESHOLD;
-    this.recoveryTimeoutMs = options?.recoveryTimeoutMs ?? DEFAULT_RECOVERY_TIMEOUT_MS;
+    this.failureThreshold =
+      options?.failureThreshold ?? DEFAULT_FAILURE_THRESHOLD;
+    this.recoveryTimeoutMs =
+      options?.recoveryTimeoutMs ?? DEFAULT_RECOVERY_TIMEOUT_MS;
   }
 
   /**
@@ -60,7 +59,7 @@ export class ProviderCircuitBreaker implements ICircuitBreaker {
         circuit.state = 'half_open';
         circuit.lastStateChange = Date.now();
         this.logger.log(
-          `Circuit for ${provider}: open → half_open (allowing probe after ${Math.round(elapsed / 1000)}s cooldown)`,
+          `Circuit for ${provider}: open → half_open (allowing probe after ${Math.round(elapsed / 1000)}s cooldown)`
         );
         return true;
       }
@@ -84,7 +83,9 @@ export class ProviderCircuitBreaker implements ICircuitBreaker {
     circuit.lastStateChange = Date.now();
 
     if (previousState !== 'closed') {
-      this.logger.log(`Circuit for ${provider}: ${previousState} → closed (recovered)`);
+      this.logger.log(
+        `Circuit for ${provider}: ${previousState} → closed (recovered)`
+      );
     }
   }
 
@@ -107,7 +108,7 @@ export class ProviderCircuitBreaker implements ICircuitBreaker {
       circuit.state = 'open';
       circuit.lastStateChange = Date.now();
       this.logger.warn(
-        `Circuit for ${provider}: half_open → open (probe failed, resetting cooldown)`,
+        `Circuit for ${provider}: half_open → open (probe failed, resetting cooldown)`
       );
     } else if (
       circuit.state === 'closed' &&
@@ -116,7 +117,7 @@ export class ProviderCircuitBreaker implements ICircuitBreaker {
       circuit.state = 'open';
       circuit.lastStateChange = Date.now();
       this.logger.warn(
-        `Circuit for ${provider}: closed → open (${circuit.consecutiveFailures} consecutive failures)`,
+        `Circuit for ${provider}: closed → open (${circuit.consecutiveFailures} consecutive failures)`
       );
     }
   }
