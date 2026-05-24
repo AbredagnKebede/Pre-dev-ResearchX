@@ -15,7 +15,10 @@ describe('ProviderCircuitBreaker (in-process)', () => {
   });
 
   test('transitions closed → open after threshold consecutive failures', async () => {
-    const cb = new ProviderCircuitBreaker({ failureThreshold: 3, recoveryTimeoutMs: 10_000 });
+    const cb = new ProviderCircuitBreaker({
+      failureThreshold: 3,
+      recoveryTimeoutMs: 10_000,
+    });
 
     await cb.recordFailure('google');
     await cb.recordFailure('google');
@@ -42,7 +45,10 @@ describe('ProviderCircuitBreaker (in-process)', () => {
   test('open → half_open after recoveryTimeoutMs, then closed on probe success', async () => {
     jest.useFakeTimers();
     try {
-      const cb = new ProviderCircuitBreaker({ failureThreshold: 1, recoveryTimeoutMs: 1_000 });
+      const cb = new ProviderCircuitBreaker({
+        failureThreshold: 1,
+        recoveryTimeoutMs: 1_000,
+      });
 
       await cb.recordFailure('google');
       expect(await cb.getState('google')).toBe('open');
@@ -65,7 +71,10 @@ describe('ProviderCircuitBreaker (in-process)', () => {
   test('half_open + recordFailure re-opens with a fresh cooldown', async () => {
     jest.useFakeTimers();
     try {
-      const cb = new ProviderCircuitBreaker({ failureThreshold: 1, recoveryTimeoutMs: 1_000 });
+      const cb = new ProviderCircuitBreaker({
+        failureThreshold: 1,
+        recoveryTimeoutMs: 1_000,
+      });
 
       await cb.recordFailure('google');
       jest.advanceTimersByTime(1_500);
