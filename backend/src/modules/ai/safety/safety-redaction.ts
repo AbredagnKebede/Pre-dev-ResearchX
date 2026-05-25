@@ -29,7 +29,7 @@ export function redactSensitiveText(text: string): string {
 export function redactForLogs<T>(value: T): T {
   if (typeof value === 'string') return redactSensitiveText(value) as T;
   if (value === null || typeof value !== 'object') return value;
-  if (Array.isArray(value)) return value.map((item) => redactForLogs(item)) as T;
+  if (Array.isArray(value)) return value.map(item => redactForLogs(item)) as T;
 
   const redacted: Record<string, unknown> = {};
   for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
@@ -43,10 +43,12 @@ export function redactForLogs<T>(value: T): T {
 }
 
 export function containsPii(text: string): boolean {
-  return [EMAIL_REGEX, PHONE_REGEX, SSN_REGEX, CREDIT_CARD_REGEX].some((regex) => {
-    regex.lastIndex = 0;
-    return regex.test(text);
-  });
+  return [EMAIL_REGEX, PHONE_REGEX, SSN_REGEX, CREDIT_CARD_REGEX].some(
+    regex => {
+      regex.lastIndex = 0;
+      return regex.test(text);
+    }
+  );
 }
 
 export function containsSecret(text: string): boolean {
