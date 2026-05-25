@@ -30,7 +30,7 @@ class AgentValidationMetrics {
 
   recordDisagreement(
     agentId: string,
-    detail: { zodValid: boolean; legacyValid: boolean },
+    detail: { zodValid: boolean; legacyValid: boolean }
   ): void {
     const key = `zod_vs_validateResponse_disagreement_total{agent="${agentId}",zod_valid="${detail.zodValid}",legacy_valid="${detail.legacyValid}"}`;
     this.counters.set(key, (this.counters.get(key) ?? 0) + 1);
@@ -44,7 +44,10 @@ class AgentValidationMetrics {
    * we had to inject backup-agent templates. Persistent `after_repair > 0`
    * is a strong signal that the PM AI prompt or model is degraded.
    */
-  recordCoverageGap(stage: 'before_repair' | 'after_repair', missingCount: number): void {
+  recordCoverageGap(
+    stage: 'before_repair' | 'after_repair',
+    missingCount: number
+  ): void {
     const key = `coverage_gap_total{stage="${stage}"}`;
     this.counters.set(key, (this.counters.get(key) ?? 0) + missingCount);
   }
@@ -57,7 +60,7 @@ class AgentValidationMetrics {
     const key = `agent_skew_warning_total{agent="${agentId}"}`;
     this.counters.set(key, (this.counters.get(key) ?? 0) + 1);
     this.logger.debug(
-      `Agent skew metric for ${agentId} (share=${share.toFixed(2)})`,
+      `Agent skew metric for ${agentId} (share=${share.toFixed(2)})`
     );
   }
 
@@ -69,7 +72,7 @@ class AgentValidationMetrics {
   recordUnauthorizedPmAgent(
     agentId: string,
     replacementAgentId: string,
-    tier: string,
+    tier: string
   ): void {
     const key = `pm_unauthorized_agent_total{agent="${agentId}",replacement="${replacementAgentId}",tier="${tier}"}`;
     this.counters.set(key, (this.counters.get(key) ?? 0) + 1);
