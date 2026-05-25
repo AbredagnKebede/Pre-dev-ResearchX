@@ -1,6 +1,6 @@
 /**
  * JSON Parser Utilities
- * 
+ *
  * Reusable utilities for parsing and cleaning JSON responses from LLMs.
  * Handles common issues like markdown code blocks and incomplete JSON.
  */
@@ -12,96 +12,89 @@ import { Logger } from '@nestjs/common';
  */
 export function cleanJsonResponse(content: string): string {
   let cleaned = content.trim();
-  
-  // Remove opening markdown code block
+
   cleaned = cleaned.replace(/^```(?:json)?\s*\n?/i, '');
-  
-  // Remove closing markdown code block
   cleaned = cleaned.replace(/\n?```\s*$/i, '');
-  
-  // Trim whitespace
   cleaned = cleaned.trim();
-  
-  // If still wrapped in code blocks, try more aggressive cleaning
+
+  // Models occasionally double-wrap; a second pass extracts the inner block.
   const jsonMatch = cleaned.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
   if (jsonMatch && jsonMatch[1]) {
     cleaned = jsonMatch[1].trim();
   }
-  
+
   return cleaned;
 }
 
 /**
  * Validate and fix incomplete JSON by closing unclosed brackets/braces
- * This handles cases where LLM responses are truncated mid-JSON
+ * This handles cases where LLM responses are truncated mid-JSON.
+ *
+ * Closing delimiters MUST be emitted in reverse-open order (LIFO). Counting
+ * braces and brackets independently and closing all braces before all brackets
+ * corrupts nested structures — e.g. `{"a":[1,2` would become `{"a":[1,2}]`
+ * (invalid) instead of `{"a":[1,2]}`. The open delimiters are therefore tracked
+ * on an ordered stack.
  */
-export function validateAndFixJson(
-  content: string,
-  logger?: Logger,
-): string {
+export function validateAndFixJson(content: string, logger?: Logger): string {
   let fixed = content.trim();
-  
-  // Count braces and brackets, but ignore those inside strings
-  let openBraces = 0;
-  let closeBraces = 0;
-  let openBrackets = 0;
-  let closeBrackets = 0;
+
+  // Track unclosed delimiters in open order, ignoring any inside strings.
+  const openStack: Array<'{' | '['> = [];
   let insideString = false;
   let escapeNext = false;
-  
+
   for (let i = 0; i < fixed.length; i++) {
     const char = fixed[i];
-    
+
     if (escapeNext) {
       escapeNext = false;
       continue;
     }
-    
+
     if (char === '\\') {
       escapeNext = true;
       continue;
     }
-    
+
     if (char === '"') {
       insideString = !insideString;
       continue;
     }
-    
+
     if (!insideString) {
-      if (char === '{') openBraces++;
-      else if (char === '}') closeBraces++;
-      else if (char === '[') openBrackets++;
-      else if (char === ']') closeBrackets++;
+      if (char === '{' || char === '[') {
+        openStack.push(char);
+      } else if (char === '}' || char === ']') {
+        const expected = char === '}' ? '{' : '[';
+        // Only pop a matching opener; a mismatched closer is left for
+        // JSON.parse to surface rather than silently rebalanced here.
+        if (openStack[openStack.length - 1] === expected) {
+          openStack.pop();
+        }
+      }
     }
   }
-  
-  // If JSON appears incomplete, try to close unclosed structures
-  if (openBraces > closeBraces) {
+
+  if (openStack.length > 0) {
     logger?.warn(
-      `JSON appears incomplete: ${openBraces} open braces vs ${closeBraces} close braces. Attempting to close...`,
+      `JSON appears incomplete: ${openStack.length} unclosed structure(s). Attempting to close...`
     );
-    const missingBraces = openBraces - closeBraces;
-    // Remove any trailing comma before adding closing braces
+    // Remove any trailing comma before appending the closers.
     fixed = fixed.replace(/,\s*$/, '');
-    fixed += '}'.repeat(missingBraces);
+    const closers = openStack
+      .reverse()
+      .map(open => (open === '{' ? '}' : ']'))
+      .join('');
+    fixed += closers;
   }
-  
-  if (openBrackets > closeBrackets) {
-    logger?.warn(
-      `JSON appears incomplete: ${openBrackets} open brackets vs ${closeBrackets} close brackets. Attempting to close...`,
-    );
-    const missingBrackets = openBrackets - closeBrackets;
-    // Remove any trailing comma before adding closing brackets
-    fixed = fixed.replace(/,\s*$/, '');
-    fixed += ']'.repeat(missingBrackets);
-  }
-  
+
   return fixed;
 }
 
 /**
  * Extract the most likely JSON object from a response string.
- * 
+ *
  * This is intentionally conservative: it trims obvious leading/trailing noise
  * (such as prose before the first `{` or after the last `}`) without trying
  * to "repair" arbitrarily malformed content. Structural repair is delegated
@@ -131,40 +124,32 @@ function extractJsonSegment(content: string): string {
  * - Perform minimal structural repair for truncated braces/brackets.
  * - Surface clear, debuggable errors when parsing still fails.
  */
-export function parseJsonResponse<T>(
-  content: string,
-  logger?: Logger,
-): T {
+export function parseJsonResponse<T>(content: string, logger?: Logger): T {
   try {
-    // Step 1: Clean content: remove markdown code blocks if present
     let cleanedContent = cleanJsonResponse(content);
-
-    // Step 2: Isolate the JSON object from any surrounding explanation text
     cleanedContent = extractJsonSegment(cleanedContent);
-    
-    // Step 3: If the model clearly truncated the response with ellipsis,
-    // let JSON.parse fail fast rather than attempting aggressive repair.
+
+    // An ellipsis signals the model truncated rather than finished; warn and
+    // let JSON.parse fail fast instead of attempting aggressive repair.
     if (cleanedContent.includes('...')) {
       logger?.warn(
-        'JSON response appears truncated (contains "..."). Parsing may fail and trigger a retry.',
+        'JSON response appears truncated (contains "..."). Parsing may fail and trigger a retry.'
       );
     }
-    
-    // Step 4: Validate JSON structure before parsing
+
     const structurallyValidated = validateAndFixJson(cleanedContent, logger);
-    
+
     return JSON.parse(structurallyValidated) as T;
   } catch (error) {
     if (error instanceof SyntaxError) {
-      // Log the problematic content for debugging (truncated to avoid log spam)
+      // Bound the preview so a huge malformed payload cannot spam the logs.
       const contentPreview = content.substring(0, 500);
       const contentLength = content.length;
       logger?.error(
-        `JSON parse error: ${error.message}. Content length: ${contentLength}, Preview: ${contentPreview}...`,
+        `JSON parse error: ${error.message}. Content length: ${contentLength}, Preview: ${contentPreview}...`
       );
       throw new Error(`Invalid JSON response: ${error.message}`);
     }
     throw error;
   }
 }
-
