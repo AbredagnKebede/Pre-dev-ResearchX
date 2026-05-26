@@ -22,6 +22,5 @@ export const CurrentUser = createParamDecorator(
 
     // Extract the specified property
     return (user[data as keyof User] as string) || null;
-  },
+  }
 );
-
