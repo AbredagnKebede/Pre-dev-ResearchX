@@ -7,7 +7,10 @@ export class UserResponseDto {
   @ApiProperty({ example: 'user@example.com' })
   email!: string;
 
-  @ApiProperty({ example: 'free', enum: ['free', 'basic', 'premium', 'enterprise'] })
+  @ApiProperty({
+    example: 'free',
+    enum: ['free', 'basic', 'premium', 'enterprise'],
+  })
   tier!: string;
 
   @ApiProperty({ example: 'John', required: false })
@@ -32,4 +35,3 @@ export class RefreshResponseDto {
   @ApiProperty({ example: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...' })
   access_token!: string;
 }
-
