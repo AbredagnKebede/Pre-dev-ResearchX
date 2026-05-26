@@ -20,4 +20,3 @@ export class ResetPasswordDto {
   @MinLength(12, { message: 'Password must be at least 12 characters long' })
   new_password!: string;
 }
-
