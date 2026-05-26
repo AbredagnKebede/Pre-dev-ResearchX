@@ -31,7 +31,9 @@ describe('guardEmptyResponse', () => {
   });
 
   it('throws EmptyLLMResponseError on whitespace-only string', () => {
-    expect(() => guardEmptyResponse('   \n\t  ')).toThrow(EmptyLLMResponseError);
+    expect(() => guardEmptyResponse('   \n\t  ')).toThrow(
+      EmptyLLMResponseError
+    );
   });
 
   it('returns trimmed string for valid input', () => {
@@ -170,7 +172,9 @@ describe('parseJsonSafe', () => {
   });
 
   it('throws JsonParseError with details for completely unparseable input', () => {
-    expect(() => parseJsonSafe('not json at all <html>')).toThrow(JsonParseError);
+    expect(() => parseJsonSafe('not json at all <html>')).toThrow(
+      JsonParseError
+    );
 
     try {
       parseJsonSafe('not json at all <html>');
@@ -211,7 +215,7 @@ describe('validateWithSchema', () => {
 
   it('throws SchemaValidationError with formatted issues on failure', () => {
     expect(() => validateWithSchema({ name: 123 }, testSchema)).toThrow(
-      SchemaValidationError,
+      SchemaValidationError
     );
 
     try {
@@ -236,12 +240,12 @@ describe('validateWithSchema', () => {
     const mockLogger = { warn: jest.fn() } as unknown as Logger;
 
     expect(() =>
-      validateWithSchema({ name: 123 }, testSchema, mockLogger),
+      validateWithSchema({ name: 123 }, testSchema, mockLogger)
     ).toThrow(SchemaValidationError);
 
     expect(mockLogger.warn).toHaveBeenCalledTimes(1);
     expect(mockLogger.warn).toHaveBeenCalledWith(
-      expect.stringContaining('Schema validation issues'),
+      expect.stringContaining('Schema validation issues')
     );
   });
 
@@ -258,7 +262,9 @@ describe('validateWithSchema', () => {
 
 describe('validateSemantics', () => {
   it('returns valid: true for clean output', () => {
-    const result = validateSemantics({ analysis: 'Real findings about the market.' });
+    const result = validateSemantics({
+      analysis: 'Real findings about the market.',
+    });
     expect(result.valid).toBe(true);
     expect(result.errors).toHaveLength(0);
     expect(result.warnings).toHaveLength(0);
@@ -270,7 +276,9 @@ describe('validateSemantics', () => {
     });
     expect(result.valid).toBe(false);
     expect(result.errors).toEqual(
-      expect.arrayContaining([expect.stringContaining('echo prompt instructions')]),
+      expect.arrayContaining([
+        expect.stringContaining('echo prompt instructions'),
+      ])
     );
   });
 
@@ -293,7 +301,7 @@ describe('validateSemantics', () => {
     const result = validateSemantics({ field: '[insert company name here]' });
     expect(result.valid).toBe(false);
     expect(result.errors).toEqual(
-      expect.arrayContaining([expect.stringContaining('placeholder')]),
+      expect.arrayContaining([expect.stringContaining('placeholder')])
     );
   });
 
@@ -301,7 +309,7 @@ describe('validateSemantics', () => {
     const result = validateSemantics({ text: 'Lorem ipsum dolor sit amet' });
     expect(result.valid).toBe(false);
     expect(result.errors).toEqual(
-      expect.arrayContaining([expect.stringContaining('placeholder')]),
+      expect.arrayContaining([expect.stringContaining('placeholder')])
     );
   });
 
@@ -312,12 +320,22 @@ describe('validateSemantics', () => {
     expect(result.valid).toBe(false);
   });
 
+  it('detects a vague sentinel value masquerading as analysis', () => {
+    const result = validateSemantics({ market_size: 'not available' });
+    expect(result.valid).toBe(false);
+    expect(result.errors).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('vague placeholder content'),
+      ])
+    );
+  });
+
   it('returns warning for short output with long task description', () => {
     const shortOutput = { a: '1' };
     const longTask = 'x'.repeat(150);
     const result = validateSemantics(shortOutput, longTask);
     expect(result.warnings).toEqual(
-      expect.arrayContaining([expect.stringContaining('too short')]),
+      expect.arrayContaining([expect.stringContaining('too short')])
     );
   });
 
@@ -339,8 +357,8 @@ describe('validateSemantics', () => {
     const result = validateSemantics({
       text: 'You are an expert. Please provide a JSON. Your task is to analyze.',
     });
-    const echoErrors = result.errors.filter((e) =>
-      e.includes('echo prompt instructions'),
+    const echoErrors = result.errors.filter(e =>
+      e.includes('echo prompt instructions')
     );
     expect(echoErrors).toHaveLength(1);
   });
@@ -373,26 +391,28 @@ describe('runValidationPipeline', () => {
   });
 
   it('throws EmptyLLMResponseError for undefined input', () => {
-    expect(() => runValidationPipeline(undefined)).toThrow(EmptyLLMResponseError);
+    expect(() => runValidationPipeline(undefined)).toThrow(
+      EmptyLLMResponseError
+    );
   });
 
   it('throws JsonParseError for unparseable content', () => {
     expect(() => runValidationPipeline('completely invalid <xml>')).toThrow(
-      JsonParseError,
+      JsonParseError
     );
   });
 
   it('throws SchemaValidationError when schema provided and data fails', () => {
     const raw = '{"status": 123, "count": "not_a_number"}';
     expect(() => runValidationPipeline(raw, { schema: simpleSchema })).toThrow(
-      SchemaValidationError,
+      SchemaValidationError
     );
   });
 
   it('throws on semantic validation failure when output echoes prompt', () => {
     const raw = '{"text": "You are an expert in this domain"}';
     expect(() => runValidationPipeline(raw)).toThrow(
-      /[Ss]emantic validation failed/,
+      /[Ss]emantic validation failed/
     );
   });
 
@@ -414,7 +434,7 @@ describe('runValidationPipeline', () => {
 
     expect(result).toEqual({ a: 1 });
     expect(mockLogger.warn).toHaveBeenCalledWith(
-      expect.stringContaining('Semantic warnings'),
+      expect.stringContaining('Semantic warnings')
     );
   });
 });
