@@ -15,7 +15,7 @@ export class EmptyLLMResponseError extends Error {
 export class JsonParseError extends Error {
   constructor(
     message: string,
-    public readonly details?: { raw?: string; repaired?: string },
+    public readonly details?: { raw?: string; repaired?: string }
   ) {
     super(message);
     this.name = 'JsonParseError';
@@ -25,7 +25,7 @@ export class JsonParseError extends Error {
 export class SchemaValidationError extends Error {
   constructor(
     message: string,
-    public readonly zodError?: z.ZodError,
+    public readonly zodError?: z.ZodError
   ) {
     super(message);
     this.name = 'SchemaValidationError';
@@ -96,16 +96,27 @@ export function repairJson(input: string): string {
   repaired = repaired.replace(/,\s*([}\]])/g, '$1');
 
   // Count braces/brackets to fix unclosed structures
-  let openBraces = 0, closeBraces = 0;
-  let openBrackets = 0, closeBrackets = 0;
+  let openBraces = 0,
+    closeBraces = 0;
+  let openBrackets = 0,
+    closeBrackets = 0;
   let insideString = false;
   let escapeNext = false;
 
   for (let i = 0; i < repaired.length; i++) {
     const ch = repaired[i];
-    if (escapeNext) { escapeNext = false; continue; }
-    if (ch === '\\') { escapeNext = true; continue; }
-    if (ch === '"') { insideString = !insideString; continue; }
+    if (escapeNext) {
+      escapeNext = false;
+      continue;
+    }
+    if (ch === '\\') {
+      escapeNext = true;
+      continue;
+    }
+    if (ch === '"') {
+      insideString = !insideString;
+      continue;
+    }
     if (!insideString) {
       if (ch === '{') openBraces++;
       else if (ch === '}') closeBraces++;
@@ -139,7 +150,7 @@ export function parseJsonSafe(input: string): unknown {
       const preview = input.substring(0, 500);
       throw new JsonParseError(
         `JSON parse failed after repair: ${firstError instanceof Error ? firstError.message : String(firstError)}`,
-        { raw: preview, repaired: repaired.substring(0, 500) },
+        { raw: preview, repaired: repaired.substring(0, 500) }
       );
     }
   }
@@ -152,7 +163,7 @@ export function parseJsonSafe(input: string): unknown {
 export function validateWithSchema<T>(
   data: unknown,
   schema: z.ZodSchema<T>,
-  logger?: Logger,
+  logger?: Logger
 ): T {
   const result = schema.safeParse(data);
 
@@ -161,7 +172,7 @@ export function validateWithSchema<T>(
   }
 
   const issues = result.error.issues
-    .map((i) => `${i.path.join('.')}: ${i.message}`)
+    .map(i => `${i.path.join('.')}: ${i.message}`)
     .join('; ');
 
   if (logger) {
@@ -170,7 +181,7 @@ export function validateWithSchema<T>(
 
   throw new SchemaValidationError(
     `Schema validation failed: ${issues}`,
-    result.error,
+    result.error
   );
 }
 
@@ -190,7 +201,8 @@ const PLACEHOLDER_PATTERNS = [
   /lorem ipsum/i,
 ];
 
-const VAGUE_SENTINEL_PATTERN = /"([^"]+)":"\s*(not available|n\/a|unknown|tbd|not specified|analysis completed)\s*"/i;
+const VAGUE_SENTINEL_PATTERN =
+  /"([^"]+)":"\s*(not available|n\/a|unknown|tbd|not specified|analysis completed)\s*"/i;
 
 const ECHO_PATTERNS = [
   'you are an expert',
@@ -202,7 +214,7 @@ const ECHO_PATTERNS = [
 
 export function validateSemantics(
   output: Record<string, unknown>,
-  taskDescription?: string,
+  taskDescription?: string
 ): SemanticValidationResult {
   const warnings: string[] = [];
   const errors: string[] = [];
@@ -225,15 +237,13 @@ export function validateSemantics(
 
   const vagueSentinel = text.match(VAGUE_SENTINEL_PATTERN);
   if (vagueSentinel) {
-    errors.push(`Output contains vague placeholder content: "${vagueSentinel[2]}"`);
+    errors.push(
+      `Output contains vague placeholder content: "${vagueSentinel[2]}"`
+    );
   }
 
   // Suspiciously short analysis for complex tasks
-  if (
-    taskDescription &&
-    taskDescription.length > 100 &&
-    text.length < 200
-  ) {
+  if (taskDescription && taskDescription.length > 100 && text.length < 200) {
     warnings.push('Output seems too short for the task complexity');
   }
 
@@ -253,7 +263,7 @@ export interface PipelineOptions<T> {
 
 export function runValidationPipeline<T = Record<string, unknown>>(
   rawContent: string | null | undefined,
-  options: PipelineOptions<T> = {},
+  options: PipelineOptions<T> = {}
 ): T {
   const { schema, taskDescription, logger } = options;
 
@@ -278,11 +288,11 @@ export function runValidationPipeline<T = Record<string, unknown>>(
   if (typeof validated === 'object' && validated !== null) {
     const semantics = validateSemantics(
       validated as Record<string, unknown>,
-      taskDescription,
+      taskDescription
     );
     if (!semantics.valid) {
       throw new Error(
-        `Semantic validation failed: ${semantics.errors.join('; ')}`,
+        `Semantic validation failed: ${semantics.errors.join('; ')}`
       );
     }
     if (semantics.warnings.length > 0 && logger) {
