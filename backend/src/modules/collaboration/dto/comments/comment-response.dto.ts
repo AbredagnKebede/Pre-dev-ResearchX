@@ -33,6 +33,9 @@ export class CommentResponseDto {
   @ApiProperty({ type: CommentUserDto })
   user!: CommentUserDto;
 
-  @ApiProperty({ type: [CommentResponseDto], description: 'Nested child comments' })
+  @ApiProperty({
+    type: [CommentResponseDto],
+    description: 'Nested child comments',
+  })
   childComments!: CommentResponseDto[];
 }
