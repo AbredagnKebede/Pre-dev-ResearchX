@@ -91,7 +91,8 @@ export class SubscribeResponseDto {
   status?: string;
 
   @ApiPropertyOptional({
-    example: 'Complete the Stripe checkout session to activate your subscription and tier access.',
+    example:
+      'Complete the Stripe checkout session to activate your subscription and tier access.',
   })
   message?: string;
 }
