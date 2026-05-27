@@ -19,7 +19,7 @@ export class ActivityResponseDto {
   action!: string;
 
   @ApiProperty({ type: 'object', example: { comment_id: 'uuid' } })
-  details!: Record<string, any>;
+  details!: Record<string, unknown>;
 
   @ApiProperty({ example: '2024-01-15T10:30:00Z' })
   created_at!: string;
