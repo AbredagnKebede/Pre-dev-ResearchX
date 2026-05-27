@@ -13,7 +13,7 @@ export const COLLABORATION_EVENT_NAMES = [
 export const PROGRESS_EVENT_NAMES = ['progress_update'] as const;
 export const NOTIFICATION_EVENT_NAMES = ['notification:new'] as const;
 
-type RealtimeMessage = {
+export type RealtimeMessage = {
   type?: unknown;
   research_id?: unknown;
   data?: unknown;
@@ -23,10 +23,11 @@ type RealtimeMessage = {
 export function toRealtimeEvent(
   message: RealtimeMessage,
   fallbackEventName: string,
-  allowedEventNames: readonly string[],
+  allowedEventNames: readonly string[]
 ): { eventName: string; payload: Record<string, unknown> } {
   const eventName =
-    typeof message?.type === 'string' && allowedEventNames.includes(message.type)
+    typeof message?.type === 'string' &&
+    allowedEventNames.includes(message.type)
       ? message.type
       : fallbackEventName;
 
