@@ -1,5 +1,13 @@
 import { Type } from 'class-transformer';
-import { IsInt, IsNotEmpty, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
+import {
+  IsInt,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  Max,
+  MaxLength,
+  Min,
+} from 'class-validator';
 import { ApiProperty } from '@nestjs/swagger';
 
 export class SendChatMessageDto {
@@ -15,7 +23,9 @@ export class SendChatMessageDto {
 }
 
 export class ChatCitationDto {
-  @ApiProperty({ description: 'Section name (unique key, e.g. Executive Summary__0)' })
+  @ApiProperty({
+    description: 'Section name (unique key, e.g. Executive Summary__0)',
+  })
   section_name!: string;
 
   @ApiProperty({ description: 'Chunk index within the section' })
@@ -43,10 +53,16 @@ export class ChatResponseDto {
   @ApiProperty({ description: 'Assistant reply grounded in the report' })
   message!: string;
 
-  @ApiProperty({ type: [ChatCitationDto], description: 'Sections used as context for the answer' })
+  @ApiProperty({
+    type: [ChatCitationDto],
+    description: 'Sections used as context for the answer',
+  })
   citations!: ChatCitationDto[];
 
-  @ApiProperty({ type: [ChatSourceDto], description: 'Deterministic retrieved sources' })
+  @ApiProperty({
+    type: [ChatSourceDto],
+    description: 'Deterministic retrieved sources',
+  })
   sources!: ChatSourceDto[];
 
   @ApiProperty({ description: 'Report version used for retrieval' })
