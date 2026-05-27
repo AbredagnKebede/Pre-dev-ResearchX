@@ -1,3 +1,4 @@
+import type { Socket } from 'socket.io';
 import { closeSocket } from './ws-close';
 
 describe('closeSocket', () => {
@@ -8,7 +9,7 @@ describe('closeSocket', () => {
       conn: {
         close: jest.fn(),
       },
-    } as any;
+    } as unknown as Socket;
 
     closeSocket(client, 4001, 'Unauthorized');
 
@@ -24,7 +25,7 @@ describe('closeSocket', () => {
     const client = {
       emit: jest.fn(),
       disconnect: jest.fn(),
-    } as any;
+    } as unknown as Socket;
 
     closeSocket(client, 4003, 'Forbidden');
 
