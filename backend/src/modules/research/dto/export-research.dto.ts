@@ -11,7 +11,8 @@ export class ExportResearchDto {
   format!: 'docx' | 'md' | 'html';
 
   @ApiProperty({
-    description: 'Version number to export (defaults to latest if not specified)',
+    description:
+      'Version number to export (defaults to latest if not specified)',
     required: false,
     example: 1,
     minimum: 1,
