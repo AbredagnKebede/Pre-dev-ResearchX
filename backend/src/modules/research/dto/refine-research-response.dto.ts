@@ -39,4 +39,3 @@ export class RefineResearchResponseDto {
   })
   estimated_completion_seconds?: number;
 }
-
