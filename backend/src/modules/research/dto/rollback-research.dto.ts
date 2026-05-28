@@ -1,13 +1,19 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsOptional, IsNumber, IsString, IsUUID, ValidateIf } from 'class-validator';
+import {
+  IsOptional,
+  IsNumber,
+  IsString,
+  IsUUID,
+  ValidateIf,
+} from 'class-validator';
 
 /**
  * DTO for rollback request
- * 
+ *
  * Supports rolling back to a specific version by either:
  * - target_version_number: The version number to rollback to
  * - target_version_id: The UUID of the version to rollback to
- * 
+ *
  * At least one of these fields must be provided.
  */
 export class RollbackResearchDto {
@@ -18,7 +24,7 @@ export class RollbackResearchDto {
   })
   @IsOptional()
   @IsNumber({}, { message: 'target_version_number must be a number' })
-  @ValidateIf((o) => !o.target_version_id)
+  @ValidateIf(o => !o.target_version_id)
   target_version_number?: number;
 
   @ApiProperty({
@@ -29,6 +35,6 @@ export class RollbackResearchDto {
   @IsOptional()
   @IsString({ message: 'target_version_id must be a string' })
   @IsUUID('4', { message: 'target_version_id must be a valid UUID' })
-  @ValidateIf((o) => !o.target_version_number)
+  @ValidateIf(o => !o.target_version_number)
   target_version_id?: string;
 }
