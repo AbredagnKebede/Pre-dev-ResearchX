@@ -57,7 +57,9 @@ export class MonitoringConfigDto {
   @IsString({ each: true })
   @MaxLength(120, { each: true })
   @Transform(({ value }) =>
-    Array.isArray(value) ? value.map((item) => String(item).trim()).filter(Boolean) : value,
+    Array.isArray(value)
+      ? value.map(item => String(item).trim()).filter(Boolean)
+      : value
   )
   keywords!: string[];
 
@@ -66,7 +68,9 @@ export class MonitoringConfigDto {
   @IsString({ each: true })
   @MaxLength(120, { each: true })
   @Transform(({ value }) =>
-    Array.isArray(value) ? value.map((item) => String(item).trim()).filter(Boolean) : value,
+    Array.isArray(value)
+      ? value.map(item => String(item).trim()).filter(Boolean)
+      : value
   )
   regulatory_jurisdictions!: string[];
 
@@ -91,7 +95,9 @@ export class UpdateMonitoringPreferencesDto {
   @IsString({ each: true })
   @MaxLength(120, { each: true })
   @Transform(({ value }) =>
-    Array.isArray(value) ? value.map((item) => String(item).trim()).filter(Boolean) : value,
+    Array.isArray(value)
+      ? value.map(item => String(item).trim()).filter(Boolean)
+      : value
   )
   keywords?: string[];
 
@@ -101,7 +107,9 @@ export class UpdateMonitoringPreferencesDto {
   @IsString({ each: true })
   @MaxLength(120, { each: true })
   @Transform(({ value }) =>
-    Array.isArray(value) ? value.map((item) => String(item).trim()).filter(Boolean) : value,
+    Array.isArray(value)
+      ? value.map(item => String(item).trim()).filter(Boolean)
+      : value
   )
   regulatory_jurisdictions?: string[];
 
@@ -206,7 +214,10 @@ export class MonitoringConfigPayloadDto {
   @ApiProperty({ type: MonitoringAlertThresholdsDto })
   alert_thresholds!: MonitoringAlertThresholdsDto;
 
-  @ApiProperty({ enum: MonitoringFrequency, example: MonitoringFrequency.DAILY })
+  @ApiProperty({
+    enum: MonitoringFrequency,
+    example: MonitoringFrequency.DAILY,
+  })
   frequency!: MonitoringFrequency;
 
   @ApiPropertyOptional({ example: '2024-01-15T10:30:00Z' })
