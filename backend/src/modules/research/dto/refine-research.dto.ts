@@ -1,4 +1,12 @@
-import { IsString, IsNotEmpty, IsArray, IsOptional, IsNumber, Min, MaxLength } from 'class-validator';
+import {
+  IsString,
+  IsNotEmpty,
+  IsArray,
+  IsOptional,
+  IsNumber,
+  Min,
+  MaxLength,
+} from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 export class RefineResearchDto {
@@ -14,7 +22,8 @@ export class RefineResearchDto {
 
   @ApiProperty({
     description: 'User instructions for refinement',
-    example: 'Add more detail on competitor pricing and include Series A funding benchmarks',
+    example:
+      'Add more detail on competitor pricing and include Series A funding benchmarks',
     maxLength: 2000,
   })
   @IsString()
@@ -32,4 +41,3 @@ export class RefineResearchDto {
   @Min(1)
   base_version_number?: number;
 }
-
