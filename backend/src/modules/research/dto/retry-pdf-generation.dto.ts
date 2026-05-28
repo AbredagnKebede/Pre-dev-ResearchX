@@ -3,7 +3,8 @@ import { IsInt, IsOptional, Min } from 'class-validator';
 
 export class RetryPdfGenerationDto {
   @ApiPropertyOptional({
-    description: 'Specific report version number to retry (defaults to latest failed version)',
+    description:
+      'Specific report version number to retry (defaults to latest failed version)',
     example: 1,
     minimum: 1,
   })
