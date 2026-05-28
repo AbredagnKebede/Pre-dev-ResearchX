@@ -68,13 +68,15 @@ export class AttachmentMetadataResponseDto {
   created_at!: string;
 
   @ApiPropertyOptional({
-    description: 'Presigned download URL (only if include_download_url=true and status=completed)',
+    description:
+      'Presigned download URL (only if include_download_url=true and status=completed)',
     example: 'https://s3.amazonaws.com/bucket/key?X-Amz-Signature=...',
   })
   download_url?: string;
 
   @ApiPropertyOptional({
-    description: 'Download URL expiration time in seconds (only if download_url is present)',
+    description:
+      'Download URL expiration time in seconds (only if download_url is present)',
     example: 3600,
   })
   download_expires_in?: number;
