@@ -1,9 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../../../common/prisma/prisma.service';
-import {
-  ResearchProjectData,
-  TaskData,
-} from '../types/integration-ai.types';
+import { ResearchProjectData, TaskData } from '../types/integration-ai.types';
 
 /**
  * Repository for loading research project and task data
@@ -16,7 +13,9 @@ export class ResearchDataRepository {
   /**
    * Load research project data by ID
    */
-  async loadProjectData(researchProjectId: string): Promise<ResearchProjectData> {
+  async loadProjectData(
+    researchProjectId: string
+  ): Promise<ResearchProjectData> {
     const project = await this.prisma.researchProject.findUnique({
       where: { id: researchProjectId },
       select: {
@@ -69,7 +68,7 @@ export class ResearchDataRepository {
       },
     });
 
-    return tasks.map((task) => ({
+    return tasks.map(task => ({
       id: task.id,
       taskId: task.taskId,
       taskName: task.taskName,
@@ -101,17 +100,15 @@ export class ResearchDataRepository {
   combineTasks(updatedTasks: TaskData[], cachedTasks: TaskData[]): TaskData[] {
     const taskMap = new Map<string, TaskData>();
 
-    // First, add cached tasks
     for (const task of cachedTasks) {
       taskMap.set(task.taskName, task);
     }
 
-    // Then, overwrite with updated tasks
+    // Updated tasks are applied last so a refined version wins over its cache.
     for (const task of updatedTasks) {
       taskMap.set(task.taskName, task);
     }
 
-    // Sort by taskId to maintain consistent order
     return Array.from(taskMap.values()).sort((a, b) => {
       const aNum = parseInt(a.taskId.replace('ST-', '')) || 0;
       const bNum = parseInt(b.taskId.replace('ST-', '')) || 0;
