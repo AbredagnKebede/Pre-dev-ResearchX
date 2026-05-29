@@ -1,10 +1,19 @@
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { ResearchProjectAccessService } from './research-project-access.service';
+import { PrismaService } from '../../common/prisma/prisma.service';
 
 type PrismaMock = {
   researchProject: {
     findUnique: jest.Mock;
   };
+};
+
+type TeamMemberRecord = { userId: string; role: string; status: string };
+type ProjectRecord = {
+  id: string;
+  ownerId: string;
+  status: string;
+  teamMembers: TeamMemberRecord[];
 };
 
 function makePrisma(): PrismaMock {
@@ -15,7 +24,7 @@ function makePrisma(): PrismaMock {
   };
 }
 
-function makeProject(overrides: Partial<any> = {}) {
+function makeProject(overrides: Partial<ProjectRecord> = {}): ProjectRecord {
   return {
     id: 'project-1',
     ownerId: 'owner-1',
@@ -31,7 +40,9 @@ describe('ResearchProjectAccessService', () => {
 
   beforeEach(() => {
     prisma = makePrisma();
-    service = new ResearchProjectAccessService(prisma as any);
+    service = new ResearchProjectAccessService(
+      prisma as unknown as PrismaService
+    );
   });
 
   it('grants owner all owner-level capabilities', async () => {
@@ -291,5 +302,59 @@ describe('ResearchProjectAccessService', () => {
     ).resolves.toMatchObject({
       role: 'owner',
     });
+  });
+
+  describe('comment mutation capability branches', () => {
+    async function contextForRole(role: string, userId: string) {
+      const project =
+        role === 'owner'
+          ? makeProject({ ownerId: userId })
+          : makeProject({ teamMembers: [{ userId, role, status: 'active' }] });
+      prisma.researchProject.findUnique.mockResolvedValueOnce(project);
+      return service.getAccessContext('project-1', userId);
+    }
+
+    it('should_allow_update_when_author_matches_and_role_has_update_own', async () => {
+      const context = await contextForRole('editor', 'editor-1');
+      expect(service.canUpdateComment(context, 'editor-1')).toBe(true);
+    });
+
+    it('should_deny_update_when_author_matches_but_role_lacks_update_own', async () => {
+      const context = await contextForRole('viewer', 'viewer-1');
+      expect(service.canUpdateComment(context, 'viewer-1')).toBe(false);
+    });
+
+    it('should_allow_update_for_moderator_on_another_users_comment', async () => {
+      const context = await contextForRole('owner', 'owner-1');
+      expect(service.canUpdateComment(context, 'someone-else')).toBe(true);
+    });
+
+    it('should_deny_update_for_non_author_without_moderation', async () => {
+      const context = await contextForRole('editor', 'editor-1');
+      expect(service.canUpdateComment(context, 'someone-else')).toBe(false);
+    });
+
+    it('should_deny_delete_when_author_matches_but_role_lacks_delete_own', async () => {
+      const context = await contextForRole('viewer', 'viewer-1');
+      expect(service.canDeleteComment(context, 'viewer-1')).toBe(false);
+    });
+
+    it('should_deny_delete_for_non_author_without_moderation', async () => {
+      const context = await contextForRole('editor', 'editor-1');
+      expect(service.canDeleteComment(context, 'someone-else')).toBe(false);
+    });
+  });
+
+  it('should_return_role_for_a_deletion_pending_project_via_getUserRole', async () => {
+    // Documents that getUserRole is a low-level helper that does NOT suppress
+    // deletion_pending (unlike getAccessContext); callers that need that
+    // suppression must use the access-context path.
+    prisma.researchProject.findUnique.mockResolvedValue(
+      makeProject({ status: 'deletion_pending' })
+    );
+
+    await expect(service.getUserRole('project-1', 'owner-1')).resolves.toBe(
+      'owner'
+    );
   });
 });
