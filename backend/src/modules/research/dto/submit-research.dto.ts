@@ -1,4 +1,10 @@
-import { IsString, IsNotEmpty, IsOptional, IsArray, MaxLength } from 'class-validator';
+import {
+  IsString,
+  IsNotEmpty,
+  IsOptional,
+  IsArray,
+  MaxLength,
+} from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 export class SubmitResearchDto {
@@ -14,7 +20,8 @@ export class SubmitResearchDto {
 
   @ApiProperty({
     description: 'Detailed description of the research project',
-    example: 'An app that uses AI to provide personalized fashion recommendations based on user preferences and body type.',
+    example:
+      'An app that uses AI to provide personalized fashion recommendations based on user preferences and body type.',
   })
   @IsString()
   @IsNotEmpty()
@@ -80,4 +87,3 @@ export class SubmitResearchDto {
   @IsString({ each: true })
   constraints?: string[];
 }
-
