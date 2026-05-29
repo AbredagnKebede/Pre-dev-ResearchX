@@ -1,12 +1,11 @@
 import { Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../common/prisma/prisma.service';
 import { createCollaborationOutboxEvent } from '../../../common/outbox/outbox-events';
 
 @Injectable()
 export class ActivityLoggerService {
-  constructor(
-    private readonly prisma: PrismaService,
-  ) {}
+  constructor(private readonly prisma: PrismaService) {}
 
   /**
    * Log activity and publish to Redis Pub/Sub if collaboration-related
@@ -15,24 +14,30 @@ export class ActivityLoggerService {
     researchProjectId: string,
     userId: string | null,
     action: string,
-    details: Record<string, any> = {},
+    details: Record<string, unknown> = {}
   ) {
-    return this.logActivityWithClient(this.prisma as any, researchProjectId, userId, action, details);
+    return this.logActivityWithClient(
+      this.prisma,
+      researchProjectId,
+      userId,
+      action,
+      details
+    );
   }
 
   async logActivityWithClient(
-    prisma: any,
+    prisma: Prisma.TransactionClient,
     researchProjectId: string,
     userId: string | null,
     action: string,
-    details: Record<string, any> = {},
+    details: Record<string, unknown> = {}
   ) {
     const activityLog = await prisma.activityLog.create({
       data: {
         researchProjectId,
         userId,
         action,
-        details,
+        details: details as Prisma.InputJsonValue,
       },
       include: {
         user: {
