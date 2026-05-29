@@ -6,4 +6,3 @@ import { PineconeService } from './pinecone.service';
   exports: [PineconeService],
 })
 export class PineconeModule {}
-
