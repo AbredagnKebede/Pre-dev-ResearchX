@@ -1,4 +1,5 @@
 import { ActivityLoggerService } from './activity-logger.service';
+import type { PrismaService } from '../../../common/prisma/prisma.service';
 
 describe('ActivityLoggerService', () => {
   it('writes activity rows and creates realtime outbox for collaboration actions', async () => {
@@ -21,11 +22,18 @@ describe('ActivityLoggerService', () => {
         upsert: jest.fn().mockResolvedValue({}),
       },
     };
-    const service = new ActivityLoggerService(prisma as any);
+    const service = new ActivityLoggerService(
+      prisma as unknown as PrismaService
+    );
 
-    const result = await service.logActivity('project-1', 'user-1', 'commented', {
-      comment_id: 'comment-1',
-    });
+    const result = await service.logActivity(
+      'project-1',
+      'user-1',
+      'commented',
+      {
+        comment_id: 'comment-1',
+      }
+    );
 
     expect(result.id).toBe('activity-1');
     expect(prisma.activityLog.create).toHaveBeenCalledWith(
@@ -35,7 +43,7 @@ describe('ActivityLoggerService', () => {
           userId: 'user-1',
           action: 'commented',
         }),
-      }),
+      })
     );
     expect(prisma.outboxEvent.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -43,7 +51,7 @@ describe('ActivityLoggerService', () => {
         create: expect.objectContaining({
           eventType: 'collaboration.side_effect',
         }),
-      }),
+      })
     );
   });
 
@@ -62,10 +70,44 @@ describe('ActivityLoggerService', () => {
         upsert: jest.fn(),
       },
     };
-    const service = new ActivityLoggerService(prisma as any);
+    const service = new ActivityLoggerService(
+      prisma as unknown as PrismaService
+    );
 
     await service.logActivity('project-1', null, 'internal_note', {});
 
     expect(prisma.outboxEvent.upsert).not.toHaveBeenCalled();
+  });
+
+  it('publishes a null actor in the realtime payload when the activity has no user', async () => {
+    const prisma = {
+      activityLog: {
+        create: jest.fn().mockResolvedValue({
+          id: 'activity-3',
+          action: 'member_removed',
+          details: {},
+          createdAt: new Date('2026-01-01T00:00:00.000Z'),
+          user: null,
+        }),
+      },
+      outboxEvent: { upsert: jest.fn().mockResolvedValue({}) },
+    };
+    const service = new ActivityLoggerService(
+      prisma as unknown as PrismaService
+    );
+
+    await service.logActivity('project-1', null, 'member_removed', {});
+
+    expect(prisma.outboxEvent.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({
+          payload: expect.objectContaining({
+            message: expect.objectContaining({
+              data: expect.objectContaining({ user: null }),
+            }),
+          }),
+        }),
+      })
+    );
   });
 });
