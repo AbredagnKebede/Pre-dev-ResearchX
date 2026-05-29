@@ -8,15 +8,13 @@ type NotificationCreateInput = {
   type: string;
   title: string;
   body?: string | null;
-  data?: Record<string, any>;
+  data?: Record<string, unknown>;
   idempotencyKey?: string;
 };
 
 @Injectable()
 export class NotificationsService {
-  constructor(
-    private readonly prisma: PrismaService,
-  ) {}
+  constructor(private readonly prisma: PrismaService) {}
 
   /**
    * Canonical in-app notification:
@@ -24,8 +22,9 @@ export class NotificationsService {
    * - also published to Redis for realtime delivery via WS gateway
    */
   async createAndPublish(input: NotificationCreateInput): Promise<void> {
-    await createCollaborationOutboxEvent(this.prisma as any, {
-      idempotencyKey: input.idempotencyKey ?? this.buildNotificationIdempotencyKey(input),
+    await createCollaborationOutboxEvent(this.prisma, {
+      idempotencyKey:
+        input.idempotencyKey ?? this.buildNotificationIdempotencyKey(input),
       aggregateType: 'notification',
       payload: {
         kind: 'notification.create',
@@ -158,18 +157,17 @@ export class NotificationsService {
 
     const recipientIds = new Set<string>([
       project.ownerId,
-      ...project.teamMembers.map((m) => m.userId),
+      ...project.teamMembers.map(m => m.userId),
     ]);
     recipientIds.delete(params.actorUserId);
 
     const title = `New comment in “${project.title}”`;
-    const body =
-      params.sectionName?.trim()
-        ? `${params.actorName || params.actorEmail} commented on ${params.sectionName}`
-        : `${params.actorName || params.actorEmail} added a comment`;
+    const body = params.sectionName?.trim()
+      ? `${params.actorName || params.actorEmail} commented on ${params.sectionName}`
+      : `${params.actorName || params.actorEmail} added a comment`;
 
     await Promise.all(
-      [...recipientIds].map((userId) =>
+      [...recipientIds].map(userId =>
         this.createAndPublish({
           userId,
           type: 'system',
@@ -187,8 +185,8 @@ export class NotificationsService {
             },
             preview: params.commentPreview,
           },
-        }),
-      ),
+        })
+      )
     );
   }
 
@@ -220,7 +218,7 @@ export class NotificationsService {
 
     const allowedUserIds = new Set<string>([
       project.ownerId,
-      ...project.teamMembers.map((m) => m.userId),
+      ...project.teamMembers.map(m => m.userId),
     ]);
 
     const users = await this.prisma.user.findMany({
@@ -229,8 +227,8 @@ export class NotificationsService {
     });
 
     const recipientUsers = users
-      .filter((u) => u.id !== params.actorUserId)
-      .filter((u) => allowedUserIds.has(u.id));
+      .filter(u => u.id !== params.actorUserId)
+      .filter(u => allowedUserIds.has(u.id));
 
     if (recipientUsers.length === 0) return;
 
@@ -241,7 +239,7 @@ export class NotificationsService {
       : `${actorLabel} mentioned you`;
 
     await Promise.all(
-      recipientUsers.map((recipient) =>
+      recipientUsers.map(recipient =>
         this.createAndPublish({
           userId: recipient.id,
           type: 'system',
@@ -259,8 +257,8 @@ export class NotificationsService {
             },
             mentionedEmail: recipient.email,
           },
-        }),
-      ),
+        })
+      )
     );
   }
 
@@ -297,7 +295,7 @@ export class NotificationsService {
     eventType: string;
     title: string;
     body?: string | null;
-    data?: Record<string, any>;
+    data?: Record<string, unknown>;
   }): Promise<void> {
     await this.createAndPublish({
       userId: params.recipientUserId,
@@ -316,7 +314,7 @@ export class NotificationsService {
     recipientUserId: string;
     title: string;
     body?: string | null;
-    data?: Record<string, any>;
+    data?: Record<string, unknown>;
   }): Promise<void> {
     await this.createAndPublish({
       userId: params.recipientUserId,
@@ -341,7 +339,9 @@ export class NotificationsService {
     return [...emails];
   }
 
-  private buildNotificationIdempotencyKey(input: NotificationCreateInput): string {
+  private buildNotificationIdempotencyKey(
+    input: NotificationCreateInput
+  ): string {
     const stablePayload = JSON.stringify({
       userId: input.userId,
       type: input.type,
@@ -352,4 +352,3 @@ export class NotificationsService {
     return `notification-${createHash('sha256').update(stablePayload).digest('hex')}`;
   }
 }
-
