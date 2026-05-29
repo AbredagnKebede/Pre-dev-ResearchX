@@ -47,7 +47,11 @@ async function failStuckProjects(): Promise<CleanupResult> {
     if (!dryRun) {
       const result = await prisma.researchProject.updateMany({
         where: { id: project.id, status: project.status },
-        data: { status: 'failed', completedAt: new Date(), updatedAt: new Date() },
+        data: {
+          status: 'failed',
+          completedAt: new Date(),
+          updatedAt: new Date(),
+        },
       });
       if (result.count > 0) fixed++;
     }
@@ -58,7 +62,12 @@ async function failStuckProjects(): Promise<CleanupResult> {
     });
   }
 
-  return { script: 'failStuckProjects', found: stuck.length, fixed: dryRun ? 0 : fixed, details };
+  return {
+    script: 'failStuckProjects',
+    found: stuck.length,
+    fixed: dryRun ? 0 : fixed,
+    details,
+  };
 }
 
 // ─── Script 2: Fail stuck report versions ──────────────────────────────────
@@ -82,7 +91,12 @@ async function failStuckReportVersions(): Promise<CleanupResult> {
     }
   }
 
-  return { script: 'failStuckReportVersions', found: stuck.length, fixed: dryRun ? 0 : fixed, details: stuck };
+  return {
+    script: 'failStuckReportVersions',
+    found: stuck.length,
+    fixed: dryRun ? 0 : fixed,
+    details: stuck,
+  };
 }
 
 // ─── Script 3: Reconcile task-project consistency ──────────────────────────
@@ -101,13 +115,13 @@ async function reconcileTaskProjectConsistency(): Promise<CleanupResult> {
     if (tasks.length === 0) continue;
 
     const allTerminal = tasks.every(
-      (t) => t.status === 'completed' || t.status === 'failed',
+      t => t.status === 'completed' || t.status === 'failed'
     );
     if (!allTerminal) continue;
 
-    const hasFailures = tasks.some((t) => t.status === 'failed');
+    const hasFailures = tasks.some(t => t.status === 'failed');
     const reason = hasFailures
-      ? `${tasks.filter((t) => t.status === 'failed').length} tasks failed`
+      ? `${tasks.filter(t => t.status === 'failed').length} tasks failed`
       : 'All tasks completed but synthesis never triggered';
 
     if (!dryRun) {
@@ -120,13 +134,20 @@ async function reconcileTaskProjectConsistency(): Promise<CleanupResult> {
     details.push({ projectId: project.id, action: 'marked_failed', reason });
   }
 
-  return { script: 'reconcileTaskProjectConsistency', found: details.length, fixed: dryRun ? 0 : fixed, details };
+  return {
+    script: 'reconcileTaskProjectConsistency',
+    found: details.length,
+    fixed: dryRun ? 0 : fixed,
+    details,
+  };
 }
 
 // ─── Script 4: Deduplicate benchmark scores ────────────────────────────────
 
 async function deduplicateBenchmarkScores(): Promise<CleanupResult> {
-  const projects = await prisma.researchProject.findMany({ select: { id: true } });
+  const projects = await prisma.researchProject.findMany({
+    select: { id: true },
+  });
   let totalRemoved = 0;
   const details: unknown[] = [];
 
@@ -140,14 +161,19 @@ async function deduplicateBenchmarkScores(): Promise<CleanupResult> {
     const toRemove = scores.slice(1);
     if (!dryRun) {
       await prisma.benchmarkScore.deleteMany({
-        where: { id: { in: toRemove.map((s) => s.id) } },
+        where: { id: { in: toRemove.map(s => s.id) } },
       });
     }
     totalRemoved += toRemove.length;
     details.push({ projectId: project.id, duplicatesRemoved: toRemove.length });
   }
 
-  return { script: 'deduplicateBenchmarkScores', found: totalRemoved, fixed: dryRun ? 0 : totalRemoved, details };
+  return {
+    script: 'deduplicateBenchmarkScores',
+    found: totalRemoved,
+    fixed: dryRun ? 0 : totalRemoved,
+    details,
+  };
 }
 
 // ─── Script 5: Report completed projects without ready report ──────────────
@@ -165,7 +191,7 @@ async function flagCompletedWithoutReport(): Promise<CleanupResult> {
     script: 'flagCompletedWithoutReport',
     found: completedNoReport.length,
     fixed: 0,
-    details: completedNoReport.map((p) => ({
+    details: completedNoReport.map(p => ({
       projectId: p.id,
       action: 'flagged_for_review',
       reason: 'completed project has no ready report version',
@@ -177,7 +203,9 @@ async function flagCompletedWithoutReport(): Promise<CleanupResult> {
 
 async function main() {
   console.log(`\n═══ ResearchX Database Cleanup ═══`);
-  console.log(`Mode: ${dryRun ? 'DRY RUN (no changes)' : 'APPLY (writing changes)'}\n`);
+  console.log(
+    `Mode: ${dryRun ? 'DRY RUN (no changes)' : 'APPLY (writing changes)'}\n`
+  );
 
   const scripts = [
     failStuckProjects,
@@ -190,12 +218,17 @@ async function main() {
   for (const script of scripts) {
     try {
       const result = await script();
-      console.log(`[${result.script}] Found: ${result.found}, Fixed: ${result.fixed}`);
+      console.log(
+        `[${result.script}] Found: ${result.found}, Fixed: ${result.fixed}`
+      );
       if (result.details.length > 0 && result.details.length <= 20) {
         console.log(`  Details:`, JSON.stringify(result.details, null, 2));
       } else if (result.details.length > 20) {
         console.log(`  (${result.details.length} items, showing first 5)`);
-        console.log(`  Details:`, JSON.stringify(result.details.slice(0, 5), null, 2));
+        console.log(
+          `  Details:`,
+          JSON.stringify(result.details.slice(0, 5), null, 2)
+        );
       }
     } catch (error) {
       console.error(`[${script.name}] ERROR:`, error);
