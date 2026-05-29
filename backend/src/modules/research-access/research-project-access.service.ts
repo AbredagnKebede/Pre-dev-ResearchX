@@ -60,27 +60,7 @@ export class ResearchProjectAccessService {
     researchProjectId: string,
     userId: string
   ): Promise<ProjectRole | null> {
-    const project = await this.prisma.researchProject.findUnique({
-      where: { id: researchProjectId },
-      select: {
-        id: true,
-        ownerId: true,
-        status: true,
-        teamMembers: {
-          where: {
-            userId,
-            status: 'active',
-          },
-          select: {
-            userId: true,
-            role: true,
-            status: true,
-          },
-          take: 1,
-        },
-      },
-    });
-
+    const project = await this.findProjectMembership(researchProjectId, userId);
     if (!project) return null;
     return this.resolveRole(project, userId);
   }
@@ -246,7 +226,27 @@ export class ResearchProjectAccessService {
     researchProjectId: string,
     userId: string
   ): Promise<AccessProjectRecord> {
-    const project = await this.prisma.researchProject.findUnique({
+    const project = await this.findProjectMembership(researchProjectId, userId);
+
+    if (!project) {
+      throw new NotFoundException('Research project not found');
+    }
+
+    return project;
+  }
+
+  /**
+   * Single source of truth for the access projection: the project plus the
+   * caller's *active* membership (if any). Returns null when the project does
+   * not exist so callers can choose between throwing (access checks) and
+   * returning null (`getUserRole`). Keeping this in one place prevents the
+   * security-sensitive `select` from drifting between call sites.
+   */
+  private async findProjectMembership(
+    researchProjectId: string,
+    userId: string
+  ): Promise<AccessProjectRecord | null> {
+    return this.prisma.researchProject.findUnique({
       where: { id: researchProjectId },
       select: {
         id: true,
@@ -266,12 +266,6 @@ export class ResearchProjectAccessService {
         },
       },
     });
-
-    if (!project) {
-      throw new NotFoundException('Research project not found');
-    }
-
-    return project;
   }
 
   private resolveRole(
