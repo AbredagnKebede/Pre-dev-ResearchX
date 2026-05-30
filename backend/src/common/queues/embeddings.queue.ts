@@ -19,12 +19,12 @@ export class EmbeddingsQueue implements OnModuleInit, OnModuleDestroy {
       this.connection = new IORedis({
         host: process.env.REDIS_HOST || 'localhost',
         port: parseInt(process.env.REDIS_PORT || '6379', 10),
-        password: process.env.BULLMQ_REDIS_PASSWORD || process.env.REDIS_PASSWORD,
+        password:
+          process.env.BULLMQ_REDIS_PASSWORD || process.env.REDIS_PASSWORD,
         maxRetriesPerRequest: null,
       });
     }
 
-    // Create embeddings queue with default job options
     const defaultJobOptions = {
       attempts: 3,
       backoff: {
@@ -42,14 +42,11 @@ export class EmbeddingsQueue implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleInit() {
-    // Queue is ready to use
     console.log('Embeddings queue initialized');
   }
 
   async onModuleDestroy() {
-    // Close queue
     await this.embeddingsQueue.close();
     await this.connection.quit();
   }
 }
-
