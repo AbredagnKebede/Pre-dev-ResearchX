@@ -22,17 +22,17 @@ import { RedisService } from '../../../common/redis/redis.service';
 
 const PER_TASK_COOLDOWN_SECONDS = parseInt(
   process.env.SECTION_RETRY_TASK_COOLDOWN_SECONDS || '60',
-  10,
+  10
 );
 
 const PER_PROJECT_WINDOW_SECONDS = parseInt(
   process.env.SECTION_RETRY_PROJECT_WINDOW_SECONDS || '3600',
-  10,
+  10
 );
 
 const PER_PROJECT_LIMIT = parseInt(
   process.env.SECTION_RETRY_PROJECT_LIMIT || '10',
-  10,
+  10
 );
 
 export interface RateLimitResult {
@@ -56,7 +56,7 @@ export class RetryRateLimiter {
    */
   async tryAcquire(
     projectId: string,
-    taskRowId: string,
+    taskRowId: string
   ): Promise<RateLimitResult> {
     const taskKey = this.taskKey(taskRowId);
     const projectKey = this.projectKey(projectId);
@@ -73,7 +73,7 @@ export class RetryRateLimiter {
 
     const projectCount = await this.redis.increment(
       projectKey,
-      PER_PROJECT_WINDOW_SECONDS,
+      PER_PROJECT_WINDOW_SECONDS
     );
     if (projectCount > PER_PROJECT_LIMIT) {
       // Roll back the per-task lock so the caller is not blocked twice.
