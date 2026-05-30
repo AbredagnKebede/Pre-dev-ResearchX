@@ -57,8 +57,16 @@ export interface FinalizeResult {
 }
 
 export interface BudgetMetricsSink {
-  increment(name: string, labels?: Record<string, string | number>, value?: number): void;
-  setGauge?(name: string, value: number, labels?: Record<string, string | number>): void;
+  increment(
+    name: string,
+    labels?: Record<string, string | number>,
+    value?: number
+  ): void;
+  setGauge?(
+    name: string,
+    value: number,
+    labels?: Record<string, string | number>
+  ): void;
 }
 
 export interface BudgetServiceOptions {
@@ -199,7 +207,8 @@ export class ProjectBudgetService {
     this.redis = opts.redis;
     this.defaultLimits = opts.defaultLimits;
     this.hardLimits = opts.hardLimits ?? {};
-    this.reservationTtlSeconds = opts.reservationTtlSeconds ?? DEFAULT_RESERVATION_TTL_SECONDS;
+    this.reservationTtlSeconds =
+      opts.reservationTtlSeconds ?? DEFAULT_RESERVATION_TTL_SECONDS;
     this.metrics = opts.metrics;
   }
 
@@ -216,11 +225,12 @@ export class ProjectBudgetService {
     kind: BudgetKind,
     amount: number,
     reservationId: string,
-    overrideLimit?: number,
+    overrideLimit?: number
   ): Promise<ReservationResult> {
     const softLimit = overrideLimit ?? this.defaultLimits[kind];
     const hardLimit = this.hardLimits[kind];
-    const limit = hardLimit === undefined ? softLimit : Math.min(softLimit, hardLimit);
+    const limit =
+      hardLimit === undefined ? softLimit : Math.min(softLimit, hardLimit);
     const counterKey = this.counterKey(projectId, kind);
     const reservationKey = this.reservationKey(projectId, reservationId);
 
@@ -237,7 +247,7 @@ export class ProjectBudgetService {
       // charges. Without this grace window, Redis expiry can delete the only
       // refund metadata before the sweeper observes it.
       String(this.reservationTtlSeconds * 2),
-      String(Date.now()),
+      String(Date.now())
     )) as [number, string, number, number];
 
     const [okFlag, returnedKind, used, returnedLimit] = raw;
@@ -262,9 +272,17 @@ export class ProjectBudgetService {
    * Convert a rejected reservation to the typed permanent error so callers
    * can `throw budget.toRejectionError(...)` without re-deriving labels.
    */
-  toRejectionError(projectId: string, result: ReservationResult): LLMBudgetExceededError {
+  toRejectionError(
+    projectId: string,
+    result: ReservationResult
+  ): LLMBudgetExceededError {
     const kind = result.rejectedKind ?? 'llm_calls';
-    return new LLMBudgetExceededError(projectId, kind, result.limit, result.used);
+    return new LLMBudgetExceededError(
+      projectId,
+      kind,
+      result.limit,
+      result.used
+    );
   }
 
   /**
@@ -278,7 +296,7 @@ export class ProjectBudgetService {
     kind: BudgetKind,
     reservationId: string,
     actualAmount: number,
-    refund: boolean,
+    refund: boolean
   ): Promise<FinalizeResult> {
     const counterKey = this.counterKey(projectId, kind);
     const reservationKey = this.reservationKey(projectId, reservationId);
@@ -289,7 +307,7 @@ export class ProjectBudgetService {
       counterKey,
       reservationKey,
       String(actualAmount),
-      refund ? '1' : '0',
+      refund ? '1' : '0'
     )) as [number, number];
 
     const [appliedFlag, finalUsed] = raw;
@@ -300,18 +318,30 @@ export class ProjectBudgetService {
       outcome: refund ? 'refunded' : 'committed',
       reservation_found: applied ? 'true' : 'false',
     });
-    this.metrics?.setGauge?.('budget_used', finalUsed, { project_id: projectId, kind });
+    this.metrics?.setGauge?.('budget_used', finalUsed, {
+      project_id: projectId,
+      kind,
+    });
 
     return { applied, finalUsed };
   }
 
-  async getUsage(projectId: string, kind: BudgetKind): Promise<{ used: number; limit: number }> {
+  async getUsage(
+    projectId: string,
+    kind: BudgetKind
+  ): Promise<{ used: number; limit: number }> {
     const counterKey = this.counterKey(projectId, kind);
-    const raw = (await this.redis.eval(LUA_GET_USAGE, 1, counterKey)) as [number, number];
+    const raw = (await this.redis.eval(LUA_GET_USAGE, 1, counterKey)) as [
+      number,
+      number,
+    ];
     const [used, limit] = raw;
     return {
       used,
-      limit: limit > 0 ? limit : this.defaultLimits[kind],
+      // Mirror reserve()'s effective-limit logic so a status read before the
+      // first reservation still reflects an active hard cap, not the (higher)
+      // soft default.
+      limit: limit > 0 ? limit : this.effectiveDefaultLimit(kind),
     };
   }
 
@@ -334,8 +364,15 @@ export class ProjectBudgetService {
     let cursor = '0';
     let refunded = 0;
     do {
-      const [next, keys] = await this.redis.scan(cursor, 'MATCH', pattern, 'COUNT', 200);
+      const [next, keys] = await this.redis.scan(
+        cursor,
+        'MATCH',
+        pattern,
+        'COUNT',
+        200
+      );
       cursor = next;
+      const reservationPrefix = this.reservationKey(projectId, '');
       for (const key of keys) {
         const data = await this.redis.hgetall(key);
         if (!data || !data.amount || !data.kind) continue;
@@ -344,13 +381,18 @@ export class ProjectBudgetService {
         const ageMs = Date.now() - createdAt;
         if (ageMs < this.reservationTtlSeconds * 1000) continue;
 
-        const reservationId = key.split(':').pop() ?? '';
+        // Strip the known prefix rather than splitting on ':' so reservation
+        // IDs that themselves contain ':' round-trip to the exact key finalize
+        // must target — a mis-recovered ID would orphan the optimistic charge.
+        const reservationId = key.startsWith(reservationPrefix)
+          ? key.slice(reservationPrefix.length)
+          : (key.split(':').pop() ?? '');
         const result = await this.finalize(
           projectId,
           data.kind as BudgetKind,
           reservationId,
           0,
-          true,
+          true
         );
         if (result.applied) refunded++;
       }
@@ -358,17 +400,21 @@ export class ProjectBudgetService {
 
     if (refunded > 0) {
       this.metrics?.increment('budget_sweeper_refunded_total', {}, refunded);
-      this.logger.warn(`Sweeper refunded ${refunded} stale reservations for project ${projectId}`);
+      this.logger.warn(
+        `Sweeper refunded ${refunded} stale reservations for project ${projectId}`
+      );
     }
     return refunded;
   }
 
   /** Test helper. Resets all budget keys for a project. */
   async resetForTest(projectId: string): Promise<void> {
-    const counters = (['llm_calls', 'tokens'] as BudgetKind[]).map((k) =>
-      this.counterKey(projectId, k),
+    const counters = (['llm_calls', 'tokens'] as BudgetKind[]).map(k =>
+      this.counterKey(projectId, k)
     );
-    const reservations = await this.redis.keys(`${this.reservationKey(projectId, '')}*`);
+    const reservations = await this.redis.keys(
+      `${this.reservationKey(projectId, '')}*`
+    );
     if (counters.length + reservations.length > 0) {
       await this.redis.del(...counters, ...reservations);
     }
@@ -376,6 +422,17 @@ export class ProjectBudgetService {
 
   private counterKey(projectId: string, kind: BudgetKind): string {
     return `budget:${projectId}:${kind}`;
+  }
+
+  /**
+   * The limit reserve() would impose for `kind` on a fresh project: the soft
+   * default, floored by any configured hard limit. Used by getUsage() so a
+   * status read before the first reservation agrees with what reserve() does.
+   */
+  private effectiveDefaultLimit(kind: BudgetKind): number {
+    const soft = this.defaultLimits[kind];
+    const hard = this.hardLimits[kind];
+    return hard === undefined ? soft : Math.min(soft, hard);
   }
 
   private reservationKey(projectId: string, reservationId: string): string {
