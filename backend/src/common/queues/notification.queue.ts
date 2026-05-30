@@ -18,7 +18,8 @@ export class NotificationQueue implements OnModuleInit, OnModuleDestroy {
       this.connection = new IORedis({
         host: process.env.REDIS_HOST || 'localhost',
         port: parseInt(process.env.REDIS_PORT || '6379', 10),
-        password: process.env.BULLMQ_REDIS_PASSWORD || process.env.REDIS_PASSWORD,
+        password:
+          process.env.BULLMQ_REDIS_PASSWORD || process.env.REDIS_PASSWORD,
         maxRetriesPerRequest: null,
       });
     }
@@ -46,4 +47,3 @@ export class NotificationQueue implements OnModuleInit, OnModuleDestroy {
     await this.connection.quit();
   }
 }
-
