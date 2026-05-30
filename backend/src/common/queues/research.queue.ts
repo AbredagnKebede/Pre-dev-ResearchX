@@ -23,12 +23,12 @@ export class ResearchQueue implements OnModuleInit, OnModuleDestroy {
       this.connection = new IORedis({
         host: process.env.REDIS_HOST || 'localhost',
         port: parseInt(process.env.REDIS_PORT || '6379', 10),
-        password: process.env.BULLMQ_REDIS_PASSWORD || process.env.REDIS_PASSWORD,
+        password:
+          process.env.BULLMQ_REDIS_PASSWORD || process.env.REDIS_PASSWORD,
         maxRetriesPerRequest: null,
       });
     }
 
-    // Create queues with default job options
     const defaultJobOptions = {
       attempts: 3,
       backoff: {
@@ -78,12 +78,10 @@ export class ResearchQueue implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleInit() {
-    // Queues are ready to use
     console.log('Research queues initialized');
   }
 
   async onModuleDestroy() {
-    // Close all queues
     await Promise.all([
       this.submissionsQueue.close(),
       this.tasksQueue.close(),
@@ -94,4 +92,3 @@ export class ResearchQueue implements OnModuleInit, OnModuleDestroy {
     await this.connection.quit();
   }
 }
-
