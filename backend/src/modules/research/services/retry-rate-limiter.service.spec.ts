@@ -1,4 +1,5 @@
 import { RetryRateLimiter } from './retry-rate-limiter.service';
+import type { RedisService } from '../../../common/redis/redis.service';
 
 /**
  * Step 12 — RetryRateLimiter unit tests.
@@ -80,7 +81,7 @@ describe('RetryRateLimiter', () => {
 
   beforeEach(() => {
     redis = new FakeRedis();
-    limiter = new RetryRateLimiter(redis as any);
+    limiter = new RetryRateLimiter(redis as unknown as RedisService);
   });
 
   it('allows the first retry for a project/task pair', async () => {
