@@ -65,13 +65,17 @@ function makeFakeRedis(): Redis {
   return {
     eval: jest.fn(async (...rawArgs: unknown[]) => {
       const script = String(rawArgs[0]);
-      const args = rawArgs.slice(2).map((v) => String(v));
+      const args = rawArgs.slice(2).map(v => String(v));
 
       const a = (i: number): string => args[i] ?? '';
 
       // LUA_RESERVE
-      if (script.includes('local kind = ARGV[3]') && script.includes("HSET', KEYS[2]")) {
-        const k1 = a(0), k2 = a(1);
+      if (
+        script.includes('local kind = ARGV[3]') &&
+        script.includes("HSET', KEYS[2]")
+      ) {
+        const k1 = a(0),
+          k2 = a(1);
         const limit = parseInt(a(2), 10);
         const amount = parseInt(a(3), 10);
         const kind = a(4);
@@ -92,7 +96,8 @@ function makeFakeRedis(): Redis {
 
       // LUA_FINALIZE
       if (script.includes('local actual = tonumber(ARGV[1])')) {
-        const k1 = a(0), k2 = a(1);
+        const k1 = a(0),
+          k2 = a(1);
         const actual = parseInt(a(2), 10);
         const refund = a(3) === '1';
         const reserved = hget(k2, 'amount');
@@ -113,17 +118,23 @@ function makeFakeRedis(): Redis {
       }
 
       // LUA_GET_USAGE
-      if (script.includes("HGET', KEYS[1], 'used'") && !script.includes('local actual')) {
+      if (
+        script.includes("HGET', KEYS[1], 'used'") &&
+        !script.includes('local actual')
+      ) {
         const k1 = a(0);
         const used = parseInt(hget(k1, 'used') ?? '0', 10);
         const limit = parseInt(hget(k1, 'limit') ?? '0', 10);
         return [used, limit];
       }
 
-      throw new Error(`Unhandled Lua script in fake redis: ${script.slice(0, 50)}`);
+      throw new Error(
+        `Unhandled Lua script in fake redis: ${script.slice(0, 50)}`
+      );
     }),
-    scan: jest.fn(async (cursor: string, _match: string, pattern: string, _count: string, _n: string) => {
-      const keys = Array.from(hashes.keys()).filter((k) => {
+    scan: jest.fn(async (cursor: string, ...rest: string[]) => {
+      const pattern = rest[1] ?? '*';
+      const keys = Array.from(hashes.keys()).filter(k => {
         const re = new RegExp('^' + pattern.replace(/\*/g, '.*') + '$');
         return re.test(k);
       });
@@ -131,9 +142,13 @@ function makeFakeRedis(): Redis {
     }),
     ttl: jest.fn(async (key: string) => ttl(key)),
     hgetall: jest.fn(async (key: string) => hashes.get(key) ?? {}),
+    hset: jest.fn(async (key: string, field: string, value: string) => {
+      hset(key, field, value);
+      return 1;
+    }),
     keys: jest.fn(async (pattern: string) => {
       const re = new RegExp('^' + pattern.replace(/\*/g, '.*') + '$');
-      return Array.from(hashes.keys()).filter((k) => re.test(k));
+      return Array.from(hashes.keys()).filter(k => re.test(k));
     }),
     del: jest.fn(async (...keys: string[]) => {
       let removed = 0;
@@ -178,7 +193,7 @@ describe('ProjectBudgetService', () => {
       expect(result.limit).toBe(LIMITS.llm_calls);
       expect(metricsSink.increment).toHaveBeenCalledWith(
         'budget_reserve_total',
-        expect.objectContaining({ outcome: 'granted', kind: 'llm_calls' }),
+        expect.objectContaining({ outcome: 'granted', kind: 'llm_calls' })
       );
     });
 
@@ -198,7 +213,7 @@ describe('ProjectBudgetService', () => {
       expect(reject.used).toBe(5);
       expect(metricsSink.increment).toHaveBeenCalledWith(
         'budget_reserve_total',
-        expect.objectContaining({ outcome: 'rejected' }),
+        expect.objectContaining({ outcome: 'rejected' })
       );
     });
 
@@ -225,8 +240,15 @@ describe('ProjectBudgetService', () => {
         metrics: metricsSink,
       });
 
-      expect((await service.reserve(PROJECT_ID, 'llm_calls', 1, 'hard-1')).ok).toBe(true);
-      const rejected = await service.reserve(PROJECT_ID, 'llm_calls', 1, 'hard-2');
+      expect(
+        (await service.reserve(PROJECT_ID, 'llm_calls', 1, 'hard-1')).ok
+      ).toBe(true);
+      const rejected = await service.reserve(
+        PROJECT_ID,
+        'llm_calls',
+        1,
+        'hard-2'
+      );
 
       expect(rejected.ok).toBe(false);
       expect(rejected.limit).toBe(1);
@@ -240,27 +262,51 @@ describe('ProjectBudgetService', () => {
       const before = await service.getUsage(PROJECT_ID, 'tokens');
       expect(before.used).toBe(500);
 
-      const result = await service.finalize(PROJECT_ID, 'tokens', 'r1', 0, true);
+      const result = await service.finalize(
+        PROJECT_ID,
+        'tokens',
+        'r1',
+        0,
+        true
+      );
       expect(result.applied).toBe(true);
       expect(result.finalUsed).toBe(0);
     });
 
     it('commits actual amount when refund=false (delta from estimate)', async () => {
       await service.reserve(PROJECT_ID, 'tokens', 1000, 'r1');
-      const result = await service.finalize(PROJECT_ID, 'tokens', 'r1', 800, false);
+      const result = await service.finalize(
+        PROJECT_ID,
+        'tokens',
+        'r1',
+        800,
+        false
+      );
       expect(result.applied).toBe(true);
       expect(result.finalUsed).toBe(800);
     });
 
     it('commits actual usage even when actual > reserved (delta is positive)', async () => {
       await service.reserve(PROJECT_ID, 'tokens', 1000, 'r1');
-      const result = await service.finalize(PROJECT_ID, 'tokens', 'r1', 1500, false);
+      const result = await service.finalize(
+        PROJECT_ID,
+        'tokens',
+        'r1',
+        1500,
+        false
+      );
       expect(result.applied).toBe(true);
       expect(result.finalUsed).toBe(1500);
     });
 
     it('returns applied=false when reservation is missing (already swept or never existed)', async () => {
-      const result = await service.finalize(PROJECT_ID, 'tokens', 'never', 100, false);
+      const result = await service.finalize(
+        PROJECT_ID,
+        'tokens',
+        'never',
+        100,
+        false
+      );
       expect(result.applied).toBe(false);
       expect(result.finalUsed).toBe(0);
     });
@@ -317,6 +363,89 @@ describe('ProjectBudgetService', () => {
       await service.finalize(PROJECT_ID, 'llm_calls', 'r1', 1, false);
       const usage = await service.getUsage(PROJECT_ID, 'llm_calls');
       expect(usage.used).toBe(1);
+    });
+
+    it('reports the hard limit before the first reservation, not the soft default', async () => {
+      service = new ProjectBudgetService({
+        redis,
+        defaultLimits: { llm_calls: 100, tokens: 10_000 },
+        hardLimits: { llm_calls: 3 },
+        reservationTtlSeconds: 60,
+        metrics: metricsSink,
+      });
+
+      const usage = await service.getUsage(PROJECT_ID, 'llm_calls');
+      expect(usage.used).toBe(0);
+      expect(usage.limit).toBe(3);
+    });
+  });
+
+  describe('limit stickiness (contract)', () => {
+    it('ignores a later overrideLimit once the first reservation has fixed the limit', async () => {
+      // First reservation establishes the effective limit at 2.
+      const first = await service.reserve(PROJECT_ID, 'llm_calls', 1, 'r1', 2);
+      expect(first.ok).toBe(true);
+      expect(first.limit).toBe(2);
+
+      // A second reservation asking for a higher override does NOT raise the
+      // cap — the project's limit is set once and persists.
+      const second = await service.reserve(
+        PROJECT_ID,
+        'llm_calls',
+        1,
+        'r2',
+        999
+      );
+      expect(second.ok).toBe(true);
+      expect(second.limit).toBe(2);
+
+      const third = await service.reserve(
+        PROJECT_ID,
+        'llm_calls',
+        1,
+        'r3',
+        999
+      );
+      expect(third.ok).toBe(false);
+      expect(third.limit).toBe(2);
+    });
+  });
+
+  describe('sweepProject() id recovery', () => {
+    it('refunds a stale reservation whose id contains a colon', async () => {
+      jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+      await service.reserve(PROJECT_ID, 'tokens', 500, 'attempt:3:retry');
+      (Date.now as jest.Mock).mockReturnValue(1_061_000);
+
+      const swept = await service.sweepProject(PROJECT_ID);
+
+      expect(swept).toBe(1);
+      expect(await service.getUsage(PROJECT_ID, 'tokens')).toMatchObject({
+        used: 0,
+      });
+    });
+
+    it('skips reservation keys missing their amount/kind metadata', async () => {
+      jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+      await service.reserve(PROJECT_ID, 'tokens', 500, 'r1');
+      // Corrupt the reservation hash so the sweeper guard (no amount) trips.
+      await redis.del(`budget:${PROJECT_ID}:res:r1`);
+      await redis.hset(`budget:${PROJECT_ID}:res:r1`, 'kind', 'tokens');
+      (Date.now as jest.Mock).mockReturnValue(1_061_000);
+
+      const swept = await service.sweepProject(PROJECT_ID);
+
+      expect(swept).toBe(0);
+    });
+  });
+
+  describe('resetForTest()', () => {
+    it('clears counters and reservations for the project', async () => {
+      await service.reserve(PROJECT_ID, 'tokens', 500, 'r1');
+      await service.resetForTest(PROJECT_ID);
+      expect(await service.getUsage(PROJECT_ID, 'tokens')).toMatchObject({
+        used: 0,
+      });
     });
   });
 });
