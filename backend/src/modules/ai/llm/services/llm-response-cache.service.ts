@@ -17,7 +17,11 @@ export interface LLMResponseCacheEntry {
 }
 
 export interface LLMResponseCacheMetricsSink {
-  increment(name: string, labels?: Record<string, string | number>, value?: number): void;
+  increment(
+    name: string,
+    labels?: Record<string, string | number>,
+    value?: number
+  ): void;
 }
 
 function canonicalize(value: unknown): unknown {
@@ -76,7 +80,9 @@ export class LLMResponseCacheService {
     }
     if (entry.expiresAt <= Date.now()) {
       this.cache.delete(key);
-      this.metrics?.increment('llm_response_cache_miss_total', { reason: 'expired' });
+      this.metrics?.increment('llm_response_cache_miss_total', {
+        reason: 'expired',
+      });
       return null;
     }
     this.metrics?.increment('llm_response_cache_hit_total', {});
@@ -85,7 +91,9 @@ export class LLMResponseCacheService {
 
   set(key: string, response: ChatResponse, ttlSeconds: number): void {
     if (!response.content || response.content.trim().length === 0) {
-      this.metrics?.increment('llm_response_cache_skip_total', { reason: 'empty_response' });
+      this.metrics?.increment('llm_response_cache_skip_total', {
+        reason: 'empty_response',
+      });
       return;
     }
     this.cache.set(key, {
