@@ -28,9 +28,15 @@ const DEFAULT_COOLDOWN_MAX_SEC = 300;
 const DEFAULT_CREDITS_COOLDOWN_SEC = 21_600;
 const DEFAULT_AGGREGATE_GUARD = true;
 
-const POOL_PROVIDERS: ReadonlyArray<LLMProviderName> = ['google', 'groq', 'openrouter'];
+const POOL_PROVIDERS: ReadonlyArray<LLMProviderName> = [
+  'google',
+  'groq',
+  'openrouter',
+];
 
-const ENV_PREFIX_BY_PROVIDER: Readonly<Record<LLMProviderName, string | undefined>> = {
+const ENV_PREFIX_BY_PROVIDER: Readonly<
+  Record<LLMProviderName, string | undefined>
+> = {
   google: 'GEMINI_API_KEY',
   groq: 'GROQ_API_KEY',
   openrouter: 'OPENROUTER_API_KEY',
@@ -44,7 +50,9 @@ const ENV_PREFIX_BY_PROVIDER: Readonly<Record<LLMProviderName, string | undefine
  * (e.g. an OpenRouter key pasted into the Gemini slot) without breaking when
  * the provider lengthens its keys.
  */
-const FORMAT_PREFIX_BY_PROVIDER: Readonly<Record<LLMProviderName, string | undefined>> = {
+const FORMAT_PREFIX_BY_PROVIDER: Readonly<
+  Record<LLMProviderName, string | undefined>
+> = {
   google: 'AIzaSy',
   groq: 'gsk_',
   openrouter: 'sk-or-v1-',
@@ -63,7 +71,11 @@ export interface KeyPoolValidationWarning {
   readonly provider: LLMProviderName;
   readonly slot: number;
   readonly envVar: string;
-  readonly reason: 'too_short' | 'bad_prefix' | 'duplicate' | 'missing_prefix_check';
+  readonly reason:
+    | 'too_short'
+    | 'bad_prefix'
+    | 'duplicate'
+    | 'missing_prefix_check';
 }
 
 export interface ProviderKeyPoolConfig {
@@ -96,7 +108,7 @@ export interface KeyPoolConfig {
 function buildDescriptor(
   provider: LLMProviderName,
   slot: number,
-  value: string,
+  value: string
 ): KeyDescriptor {
   const id = sha256Prefix(value);
   const descriptor: KeyDescriptor = {
@@ -110,14 +122,18 @@ function buildDescriptor(
     enumerable: false,
   });
   Object.defineProperty(descriptor, inspect.custom, {
-    value: () => `KeyDescriptor { provider: '${provider}', slot: ${slot}, id: '${id}', value: '[REDACTED]' }`,
+    value: () =>
+      `KeyDescriptor { provider: '${provider}', slot: ${slot}, id: '${id}', value: '[REDACTED]' }`,
     enumerable: false,
   });
   return Object.freeze(descriptor);
 }
 
 function sha256Prefix(value: string): string {
-  return createHash('sha256').update(value).digest('hex').slice(0, KEY_ID_LENGTH);
+  return createHash('sha256')
+    .update(value)
+    .digest('hex')
+    .slice(0, KEY_ID_LENGTH);
 }
 
 function parseBoolean(raw: string | undefined, fallback: boolean): boolean {
@@ -130,7 +146,7 @@ function parseBoolean(raw: string | undefined, fallback: boolean): boolean {
 function parsePositiveInteger(
   raw: string | undefined,
   fallback: number,
-  envName: string,
+  envName: string
 ): number {
   if (raw === undefined || raw.trim() === '') return fallback;
   const parsed = Number.parseInt(raw, 10);
@@ -147,11 +163,15 @@ function envVarFor(prefix: string, slot: number): string {
 function loadProvider(
   provider: LLMProviderName,
   env: NodeJS.ProcessEnv,
-  warnings: KeyPoolValidationWarning[],
+  warnings: KeyPoolValidationWarning[]
 ): ProviderKeyPoolConfig {
   const envPrefix = ENV_PREFIX_BY_PROVIDER[provider];
   if (!envPrefix) {
-    return { provider, keys: [], summary: () => `${provider}: 0 keys (provider not in pool)` };
+    return {
+      provider,
+      keys: [],
+      summary: () => `${provider}: 0 keys (provider not in pool)`,
+    };
   }
 
   const formatPrefix = FORMAT_PREFIX_BY_PROVIDER[provider];
@@ -192,7 +212,7 @@ function loadProvider(
       if (keys.length === 0) {
         return `${provider}: 0 keys`;
       }
-      const ids = keys.map((k) => `slot${k.slot}=${k.id}`).join(', ');
+      const ids = keys.map(k => `slot${k.slot}=${k.id}`).join(', ');
       return `${provider}: ${keys.length} key(s) [${ids}]`;
     },
   };
@@ -211,16 +231,16 @@ export class KeyPoolConfigLoader {
     const cooldownMaxSec = parsePositiveInteger(
       env.LLM_KEY_COOLDOWN_MAX_SEC,
       DEFAULT_COOLDOWN_MAX_SEC,
-      'LLM_KEY_COOLDOWN_MAX_SEC',
+      'LLM_KEY_COOLDOWN_MAX_SEC'
     );
     const creditsCooldownSec = parsePositiveInteger(
       env.LLM_KEY_CREDITS_COOLDOWN_SEC,
       DEFAULT_CREDITS_COOLDOWN_SEC,
-      'LLM_KEY_CREDITS_COOLDOWN_SEC',
+      'LLM_KEY_CREDITS_COOLDOWN_SEC'
     );
     const aggregateGuard = parseBoolean(
       env.LLM_KEY_POOL_AGGREGATE_GUARD,
-      DEFAULT_AGGREGATE_GUARD,
+      DEFAULT_AGGREGATE_GUARD
     );
 
     const warnings: KeyPoolValidationWarning[] = [];
@@ -237,7 +257,9 @@ export class KeyPoolConfigLoader {
       providers,
       warnings,
       summary: () => {
-        const parts = POOL_PROVIDERS.map((p) => providers.get(p)!.summary()).join(' | ');
+        const parts = POOL_PROVIDERS.map(p => providers.get(p)!.summary()).join(
+          ' | '
+        );
         return `KeyPool enabled=${enabled} cooldownMax=${cooldownMaxSec}s creditsCool=${creditsCooldownSec}s aggregateGuard=${aggregateGuard} | ${parts}`;
       },
     };
