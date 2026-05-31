@@ -4,12 +4,12 @@ export interface LLMAdapterMetrics {
   increment(
     name: string,
     labels?: Record<string, string | number | boolean | undefined>,
-    value?: number,
+    value?: number
   ): void;
   setGauge?(
     name: string,
     value: number,
-    labels?: Record<string, string | number | boolean | undefined>,
+    labels?: Record<string, string | number | boolean | undefined>
   ): void;
 }
 
@@ -36,19 +36,32 @@ export type LLMProviderSkipReason =
 
 export function resolveLLMMetricErrorReason(error: Error): string {
   const coded = error as Error & { code?: unknown };
-  const marker = `${error.name} ${String(coded.code ?? '')} ${error.message}`.toLowerCase();
+  const marker =
+    `${error.name} ${String(coded.code ?? '')} ${error.message}`.toLowerCase();
   const errorName = error.name.toLowerCase();
 
-  if (marker.includes('rate_limit') || marker.includes('rate limit') || marker.includes('429')) {
+  if (
+    marker.includes('rate_limit') ||
+    marker.includes('rate limit') ||
+    marker.includes('429')
+  ) {
     return 'rate_limit';
   }
   if (marker.includes('timeout') || marker.includes('timed out')) {
     return 'timeout';
   }
-  if (marker.includes('serviceunavailable') || marker.includes('unavailable') || marker.includes('503')) {
+  if (
+    marker.includes('serviceunavailable') ||
+    marker.includes('unavailable') ||
+    marker.includes('503')
+  ) {
     return 'service_unavailable';
   }
-  if (marker.includes('resourcelimit') || marker.includes('resource limit') || marker.includes('quota')) {
+  if (
+    marker.includes('resourcelimit') ||
+    marker.includes('resource limit') ||
+    marker.includes('quota')
+  ) {
     return 'resource_limit';
   }
   if (marker.includes('allprovidersfailed')) {
@@ -63,7 +76,10 @@ export function resolveLLMMetricErrorReason(error: Error): string {
   ) {
     return 'output_validation';
   }
-  if (errorName.includes('providervalidation') || marker.includes('provider validation')) {
+  if (
+    errorName.includes('providervalidation') ||
+    marker.includes('provider validation')
+  ) {
     return 'provider_validation';
   }
   if (marker.includes('budget')) {
@@ -80,7 +96,7 @@ export function resolveLLMMetricErrorReason(error: Error): string {
 
 export function getNextProviderForFailover(
   providersToTry: LLMProviderName[],
-  currentProvider: LLMProviderName,
+  currentProvider: LLMProviderName
 ): LLMProviderName | undefined {
   const currentIndex = providersToTry.indexOf(currentProvider);
   return currentIndex >= 0 ? providersToTry[currentIndex + 1] : undefined;
@@ -93,11 +109,13 @@ export function recordProviderFailover(
     fromProvider: LLMProviderName;
     primaryProvider: LLMProviderName;
     error: Error;
-  },
+  }
 ): void {
   metrics?.increment('llm_provider_failover_total', {
     from_provider: args.fromProvider,
-    to_provider: getNextProviderForFailover(args.providersToTry, args.fromProvider) ?? 'none',
+    to_provider:
+      getNextProviderForFailover(args.providersToTry, args.fromProvider) ??
+      'none',
     primary_provider: args.primaryProvider,
     reason: resolveLLMMetricErrorReason(args.error),
   });
@@ -108,7 +126,7 @@ export function recordProviderFallbackUsed(
   args: {
     primaryProvider: LLMProviderName;
     provider: LLMProviderName;
-  },
+  }
 ): void {
   metrics?.increment('llm_provider_fallback_used_total', {
     primary_provider: args.primaryProvider,
@@ -123,11 +141,12 @@ export function recordProviderSkipped(
     provider: LLMProviderName;
     primaryProvider: LLMProviderName;
     reason: LLMProviderSkipReason;
-  },
+  }
 ): void {
   metrics?.increment('llm_provider_skipped_total', {
     provider: args.provider,
-    to_provider: getNextProviderForFailover(args.providersToTry, args.provider) ?? 'none',
+    to_provider:
+      getNextProviderForFailover(args.providersToTry, args.provider) ?? 'none',
     primary_provider: args.primaryProvider,
     reason: args.reason,
   });
