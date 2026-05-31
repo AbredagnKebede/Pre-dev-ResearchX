@@ -12,10 +12,15 @@ const VALID_GROQ_A = 'gsk_TestGroqKeyAaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const VALID_OPENROUTER_A = 'sk-or-v1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 
 function sha256Prefix(value: string): string {
-  return createHash('sha256').update(value).digest('hex').slice(0, __TEST_ONLY__.KEY_ID_LENGTH);
+  return createHash('sha256')
+    .update(value)
+    .digest('hex')
+    .slice(0, __TEST_ONLY__.KEY_ID_LENGTH);
 }
 
-function emptyEnv(overrides: Record<string, string | undefined> = {}): NodeJS.ProcessEnv {
+function emptyEnv(
+  overrides: Record<string, string | undefined> = {}
+): NodeJS.ProcessEnv {
   return { ...overrides } as NodeJS.ProcessEnv;
 }
 
@@ -28,18 +33,22 @@ describe('KeyPoolConfigLoader.load', () => {
 
     it.each(['1', 'true', 'TRUE', 'yes', 'on'])(
       'parses LLM_KEY_POOL_ENABLED="%s" as enabled=true',
-      (raw) => {
-        const cfg = KeyPoolConfigLoader.load(emptyEnv({ LLM_KEY_POOL_ENABLED: raw }));
+      raw => {
+        const cfg = KeyPoolConfigLoader.load(
+          emptyEnv({ LLM_KEY_POOL_ENABLED: raw })
+        );
         expect(cfg.enabled).toBe(true);
-      },
+      }
     );
 
     it.each(['0', 'false', 'no', 'off', ''])(
       'parses LLM_KEY_POOL_ENABLED="%s" as enabled=false',
-      (raw) => {
-        const cfg = KeyPoolConfigLoader.load(emptyEnv({ LLM_KEY_POOL_ENABLED: raw }));
+      raw => {
+        const cfg = KeyPoolConfigLoader.load(
+          emptyEnv({ LLM_KEY_POOL_ENABLED: raw })
+        );
         expect(cfg.enabled).toBe(false);
-      },
+      }
     );
 
     it('uses documented defaults when cooldown/credits/guard flags are unset', () => {
@@ -55,7 +64,7 @@ describe('KeyPoolConfigLoader.load', () => {
           LLM_KEY_COOLDOWN_MAX_SEC: '120',
           LLM_KEY_CREDITS_COOLDOWN_SEC: '3600',
           LLM_KEY_POOL_AGGREGATE_GUARD: 'false',
-        }),
+        })
       );
       expect(cfg.cooldownMaxSec).toBe(120);
       expect(cfg.creditsCooldownSec).toBe(3600);
@@ -64,17 +73,19 @@ describe('KeyPoolConfigLoader.load', () => {
 
     it.each(['0', '-5', 'abc'])(
       'throws when LLM_KEY_COOLDOWN_MAX_SEC is non-positive or non-numeric ("%s")',
-      (raw) => {
+      raw => {
         expect(() =>
-          KeyPoolConfigLoader.load(emptyEnv({ LLM_KEY_COOLDOWN_MAX_SEC: raw })),
+          KeyPoolConfigLoader.load(emptyEnv({ LLM_KEY_COOLDOWN_MAX_SEC: raw }))
         ).toThrow(/LLM_KEY_COOLDOWN_MAX_SEC must be a positive integer/);
-      },
+      }
     );
   });
 
   describe('per-provider key parsing', () => {
     it('reads the legacy GEMINI_API_KEY as slot 0', () => {
-      const cfg = KeyPoolConfigLoader.load(emptyEnv({ GEMINI_API_KEY: VALID_GEMINI_A }));
+      const cfg = KeyPoolConfigLoader.load(
+        emptyEnv({ GEMINI_API_KEY: VALID_GEMINI_A })
+      );
       const google = cfg.providers.get('google')!;
       expect(google.keys).toHaveLength(1);
       expect(google.keys[0]!.slot).toBe(0);
@@ -89,10 +100,10 @@ describe('KeyPoolConfigLoader.load', () => {
           GEMINI_API_KEY_2: 'AIzaSyCCanotherKeyCanotherKeyCanotherKey00',
           GEMINI_API_KEY_3: 'AIzaSyDDthirdKeyThirdKeyThirdKeyThirdKey00',
           GEMINI_API_KEY_4: 'AIzaSyEEfourthKeyFourthKeyFourthKeyFourthK0',
-        }),
+        })
       );
       const google = cfg.providers.get('google')!;
-      expect(google.keys.map((k) => k.slot)).toEqual([0, 1, 2, 3, 4]);
+      expect(google.keys.map(k => k.slot)).toEqual([0, 1, 2, 3, 4]);
       expect(google.keys).toHaveLength(5);
     });
 
@@ -103,10 +114,10 @@ describe('KeyPoolConfigLoader.load', () => {
           GEMINI_API_KEY_1: '',
           GEMINI_API_KEY_2: '   ',
           GEMINI_API_KEY_3: VALID_GEMINI_B,
-        }),
+        })
       );
       const google = cfg.providers.get('google')!;
-      expect(google.keys.map((k) => k.slot)).toEqual([0, 3]);
+      expect(google.keys.map(k => k.slot)).toEqual([0, 3]);
       expect(cfg.warnings).toEqual([]);
     });
 
@@ -118,7 +129,7 @@ describe('KeyPoolConfigLoader.load', () => {
           GEMINI_API_KEY_2: 'AIzaSyCCthreeFillThreeFillThreeFillThreeF0',
           GEMINI_API_KEY_3: '',
           GEMINI_API_KEY_4: '',
-        }),
+        })
       );
       const google = cfg.providers.get('google')!;
       expect(google.keys).toHaveLength(3);
@@ -130,7 +141,7 @@ describe('KeyPoolConfigLoader.load', () => {
         emptyEnv({
           GEMINI_API_KEY: VALID_GEMINI_A,
           GEMINI_API_KEY_2: VALID_GEMINI_A,
-        }),
+        })
       );
       const google = cfg.providers.get('google')!;
       expect(google.keys).toHaveLength(1);
@@ -146,16 +157,22 @@ describe('KeyPoolConfigLoader.load', () => {
     });
 
     it('produces a stable 8-char sha256-prefix key_id for the same raw value across loads', () => {
-      const first = KeyPoolConfigLoader.load(emptyEnv({ GEMINI_API_KEY: VALID_GEMINI_A }));
-      const second = KeyPoolConfigLoader.load(emptyEnv({ GEMINI_API_KEY: VALID_GEMINI_A }));
+      const first = KeyPoolConfigLoader.load(
+        emptyEnv({ GEMINI_API_KEY: VALID_GEMINI_A })
+      );
+      const second = KeyPoolConfigLoader.load(
+        emptyEnv({ GEMINI_API_KEY: VALID_GEMINI_A })
+      );
       expect(first.providers.get('google')!.keys[0]!.id).toBe(
-        second.providers.get('google')!.keys[0]!.id,
+        second.providers.get('google')!.keys[0]!.id
       );
       expect(first.providers.get('google')!.keys[0]!.id).toHaveLength(8);
     });
 
     it('returns 0 keys for a provider with no env vars set', () => {
-      const cfg = KeyPoolConfigLoader.load(emptyEnv({ GEMINI_API_KEY: VALID_GEMINI_A }));
+      const cfg = KeyPoolConfigLoader.load(
+        emptyEnv({ GEMINI_API_KEY: VALID_GEMINI_A })
+      );
       expect(cfg.providers.get('groq')!.keys).toHaveLength(0);
       expect(cfg.providers.get('openrouter')!.keys).toHaveLength(0);
     });
@@ -167,10 +184,12 @@ describe('KeyPoolConfigLoader.load', () => {
           GROQ_API_KEY_1: 'gsk_secondGroqKeyKeyKeyKeyKeyKeyKeyKeyKey0',
           OPENROUTER_API_KEY: VALID_OPENROUTER_A,
           OPENROUTER_API_KEY_3: 'sk-or-v1-fourthSlotFourthSlotFourthSlotFourth',
-        }),
+        })
       );
-      expect(cfg.providers.get('groq')!.keys.map((k) => k.slot)).toEqual([0, 1]);
-      expect(cfg.providers.get('openrouter')!.keys.map((k) => k.slot)).toEqual([0, 3]);
+      expect(cfg.providers.get('groq')!.keys.map(k => k.slot)).toEqual([0, 1]);
+      expect(cfg.providers.get('openrouter')!.keys.map(k => k.slot)).toEqual([
+        0, 3,
+      ]);
     });
   });
 
@@ -180,7 +199,7 @@ describe('KeyPoolConfigLoader.load', () => {
         emptyEnv({
           GEMINI_API_KEY: VALID_GEMINI_A,
           GEMINI_API_KEY_1: 'sk-or-v1-wrongProviderPastedIntoGeminiSlotxx',
-        }),
+        })
       );
       const google = cfg.providers.get('google')!;
       expect(google.keys).toHaveLength(1);
@@ -198,7 +217,7 @@ describe('KeyPoolConfigLoader.load', () => {
       const cfg = KeyPoolConfigLoader.load(
         emptyEnv({
           GROQ_API_KEY: 'AIzaSyOopsThisIsGeminiButInTheGroqSlotxxx00',
-        }),
+        })
       );
       expect(cfg.providers.get('groq')!.keys).toHaveLength(0);
       expect(cfg.warnings).toEqual([
@@ -215,7 +234,7 @@ describe('KeyPoolConfigLoader.load', () => {
       const cfg = KeyPoolConfigLoader.load(
         emptyEnv({
           OPENROUTER_API_KEY: 'gsk_groqKeyInOpenRouterSlotKeyKeyKeyKeyKeyK',
-        }),
+        })
       );
       expect(cfg.providers.get('openrouter')!.keys).toHaveLength(0);
       expect(cfg.warnings).toEqual([
@@ -229,7 +248,9 @@ describe('KeyPoolConfigLoader.load', () => {
     });
 
     it('warns on a too-short key and skips it', () => {
-      const cfg = KeyPoolConfigLoader.load(emptyEnv({ GEMINI_API_KEY: 'AIzaSyShort' }));
+      const cfg = KeyPoolConfigLoader.load(
+        emptyEnv({ GEMINI_API_KEY: 'AIzaSyShort' })
+      );
       expect(cfg.providers.get('google')!.keys).toHaveLength(0);
       expect(cfg.warnings).toEqual([
         expect.objectContaining({
@@ -247,10 +268,10 @@ describe('KeyPoolConfigLoader.load', () => {
           GEMINI_API_KEY: VALID_GEMINI_A,
           GEMINI_API_KEY_1: 'too-short',
           GEMINI_API_KEY_2: VALID_GEMINI_B,
-        }),
+        })
       );
       const google = cfg.providers.get('google')!;
-      expect(google.keys.map((k) => k.slot)).toEqual([0, 2]);
+      expect(google.keys.map(k => k.slot)).toEqual([0, 2]);
       expect(cfg.warnings).toHaveLength(1);
     });
   });
@@ -258,7 +279,9 @@ describe('KeyPoolConfigLoader.load', () => {
   describe('KeyDescriptor secrecy contract', () => {
     let cfg: KeyPoolConfig;
     beforeEach(() => {
-      cfg = KeyPoolConfigLoader.load(emptyEnv({ GEMINI_API_KEY: VALID_GEMINI_A }));
+      cfg = KeyPoolConfigLoader.load(
+        emptyEnv({ GEMINI_API_KEY: VALID_GEMINI_A })
+      );
     });
 
     it('exposes value as a property for the SDK call site (intentional)', () => {
@@ -293,7 +316,7 @@ describe('KeyPoolConfigLoader.load', () => {
         emptyEnv({
           GEMINI_API_KEY: VALID_GEMINI_A,
           GROQ_API_KEY: VALID_GROQ_A,
-        }),
+        })
       );
       const summary = cfg.summary();
       expect(summary).not.toContain(VALID_GEMINI_A);
@@ -308,7 +331,7 @@ describe('KeyPoolConfigLoader.load', () => {
         emptyEnv({
           GEMINI_API_KEY: VALID_GEMINI_A,
           GEMINI_API_KEY_2: VALID_GEMINI_B,
-        }),
+        })
       );
       const summary = cfg.providers.get('google')!.summary();
       expect(summary).toContain(`slot0=${sha256Prefix(VALID_GEMINI_A)}`);
@@ -325,7 +348,10 @@ describe('KeyPoolConfigLoader.load', () => {
 
   describe('purity', () => {
     it('does not mutate the input env object', () => {
-      const env = emptyEnv({ GEMINI_API_KEY: VALID_GEMINI_A, LLM_KEY_POOL_ENABLED: 'true' });
+      const env = emptyEnv({
+        GEMINI_API_KEY: VALID_GEMINI_A,
+        LLM_KEY_POOL_ENABLED: 'true',
+      });
       const snapshot = JSON.stringify(env);
       KeyPoolConfigLoader.load(env);
       expect(JSON.stringify(env)).toBe(snapshot);
@@ -341,7 +367,7 @@ describe('KeyPoolConfigLoader.load', () => {
       const b = KeyPoolConfigLoader.load(env);
       expect(a.summary()).toBe(b.summary());
       expect(a.providers.get('google')!.keys[0]!.id).toBe(
-        b.providers.get('google')!.keys[0]!.id,
+        b.providers.get('google')!.keys[0]!.id
       );
     });
   });
