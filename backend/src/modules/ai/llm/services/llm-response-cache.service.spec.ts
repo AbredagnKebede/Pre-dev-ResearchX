@@ -34,7 +34,7 @@ describe('LLMResponseCacheService', () => {
         params: { ...params, temperature: 0.7 },
         schemaVersion: 'schema-v1',
         retrievalInputHash: 'retrieval-a',
-      }),
+      })
     ).not.toBe(base);
     expect(
       cache.makeCacheKey({
@@ -44,7 +44,7 @@ describe('LLMResponseCacheService', () => {
         params,
         schemaVersion: 'schema-v2',
         retrievalInputHash: 'retrieval-a',
-      }),
+      })
     ).not.toBe(base);
     expect(
       cache.makeCacheKey({
@@ -54,7 +54,7 @@ describe('LLMResponseCacheService', () => {
         params,
         schemaVersion: 'schema-v1',
         retrievalInputHash: 'retrieval-b',
-      }),
+      })
     ).not.toBe(base);
   });
 
@@ -77,7 +77,7 @@ describe('LLMResponseCacheService', () => {
     expect(cache.get(emptyKey)).toBeNull();
     expect(metrics.increment).toHaveBeenCalledWith(
       'llm_response_cache_skip_total',
-      { reason: 'empty_response' },
+      { reason: 'empty_response' }
     );
   });
 });
