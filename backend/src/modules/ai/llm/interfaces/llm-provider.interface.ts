@@ -18,6 +18,9 @@ export interface LLMProvider {
   embed(params: EmbedParams): Promise<EmbedResponse>;
   getProviderName(): LLMProviderName;
   getCapabilities(): LLMProviderCapabilities;
-  checkHealth(): Promise<{ healthy: boolean; responseTimeMs?: number; error?: string }>;
+  checkHealth(): Promise<{
+    healthy: boolean;
+    responseTimeMs?: number;
+    error?: string;
+  }>;
 }
-
