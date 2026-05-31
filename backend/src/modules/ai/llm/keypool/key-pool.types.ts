@@ -65,12 +65,12 @@ export interface KeyPoolMetricsLike {
   increment(
     name: string,
     labels?: Record<string, string | number | boolean | undefined>,
-    value?: number,
+    value?: number
   ): void;
   setGauge?(
     name: string,
     value: number,
-    labels?: Record<string, string | number | boolean | undefined>,
+    labels?: Record<string, string | number | boolean | undefined>
   ): void;
 }
 
