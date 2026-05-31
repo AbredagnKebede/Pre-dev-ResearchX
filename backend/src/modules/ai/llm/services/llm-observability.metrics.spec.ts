@@ -29,15 +29,15 @@ describe('LLM observability metrics', () => {
       resolveLLMMetricErrorReason(
         Object.assign(new Error('Validation error for google'), {
           name: 'LLMProviderValidationError',
-        }),
-      ),
+        })
+      )
     ).toBe('provider_validation');
     expect(
       resolveLLMMetricErrorReason(
         Object.assign(new Error('project budget exceeded'), {
           name: 'LLMBudgetExceededError',
-        }),
-      ),
+        })
+      )
     ).toBe('budget_exceeded');
   });
 
@@ -46,42 +46,46 @@ describe('LLM observability metrics', () => {
       resolveLLMMetricErrorReason(
         Object.assign(new Error('service unavailable'), {
           name: 'LLMServiceUnavailableError',
-        }),
-      ),
+        })
+      )
     ).toBe('service_unavailable');
     expect(
       resolveLLMMetricErrorReason(
         Object.assign(new Error('quota exceeded'), {
           name: 'LLMResourceLimitError',
-        }),
-      ),
+        })
+      )
     ).toBe('resource_limit');
     expect(
       resolveLLMMetricErrorReason(
         Object.assign(new Error('all failed'), {
           name: 'LLMAllProvidersFailedError',
-        }),
-      ),
+        })
+      )
     ).toBe('all_providers_failed');
     expect(
       resolveLLMMetricErrorReason(
         Object.assign(new Error('schema failed'), {
           name: 'LLMSchemaValidationError',
-        }),
-      ),
+        })
+      )
     ).toBe('output_validation');
     expect(
-      resolveLLMMetricErrorReason(new Error('Schema validation failed: missing field')),
+      resolveLLMMetricErrorReason(
+        new Error('Schema validation failed: missing field')
+      )
     ).toBe('output_validation');
     expect(
-      resolveLLMMetricErrorReason(new Error('JSON parse failed after provider response')),
+      resolveLLMMetricErrorReason(
+        new Error('JSON parse failed after provider response')
+      )
     ).toBe('output_validation');
     expect(
       resolveLLMMetricErrorReason(
         Object.assign(new Error('permanent failure'), {
           name: 'LLMPermanentError',
-        }),
-      ),
+        })
+      )
     ).toBe('permanent');
   });
 
@@ -100,9 +104,15 @@ describe('LLM observability metrics', () => {
   });
 
   it('returns the next provider in the configured failover chain', () => {
-    expect(getNextProviderForFailover(['google', 'groq', 'openrouter'], 'google')).toBe('groq');
-    expect(getNextProviderForFailover(['google', 'groq', 'openrouter'], 'openrouter')).toBeUndefined();
-    expect(getNextProviderForFailover(['google', 'groq'], 'openai')).toBeUndefined();
+    expect(
+      getNextProviderForFailover(['google', 'groq', 'openrouter'], 'google')
+    ).toBe('groq');
+    expect(
+      getNextProviderForFailover(['google', 'groq', 'openrouter'], 'openrouter')
+    ).toBeUndefined();
+    expect(
+      getNextProviderForFailover(['google', 'groq'], 'openai')
+    ).toBeUndefined();
   });
 
   it('emits low-cardinality provider failover labels', () => {
@@ -118,12 +128,15 @@ describe('LLM observability metrics', () => {
       error,
     });
 
-    expect(metrics.increment).toHaveBeenCalledWith('llm_provider_failover_total', {
-      from_provider: 'google',
-      to_provider: 'groq',
-      primary_provider: 'google',
-      reason: 'provider_validation',
-    });
+    expect(metrics.increment).toHaveBeenCalledWith(
+      'llm_provider_failover_total',
+      {
+        from_provider: 'google',
+        to_provider: 'groq',
+        primary_provider: 'google',
+        reason: 'provider_validation',
+      }
+    );
   });
 
   it('records fallback provider usage separately from failed attempts', () => {
@@ -134,10 +147,13 @@ describe('LLM observability metrics', () => {
       provider: 'groq',
     });
 
-    expect(metrics.increment).toHaveBeenCalledWith('llm_provider_fallback_used_total', {
-      primary_provider: 'google',
-      provider: 'groq',
-    });
+    expect(metrics.increment).toHaveBeenCalledWith(
+      'llm_provider_fallback_used_total',
+      {
+        primary_provider: 'google',
+        provider: 'groq',
+      }
+    );
   });
 
   it('uses none when there is no remaining provider to fail over to', () => {
@@ -154,7 +170,7 @@ describe('LLM observability metrics', () => {
       'llm_provider_failover_total',
       expect.objectContaining({
         to_provider: 'none',
-      }),
+      })
     );
   });
 
@@ -168,12 +184,15 @@ describe('LLM observability metrics', () => {
       reason: 'circuit_open',
     });
 
-    expect(metrics.increment).toHaveBeenCalledWith('llm_provider_skipped_total', {
-      provider: 'google',
-      to_provider: 'groq',
-      primary_provider: 'google',
-      reason: 'circuit_open',
-    });
+    expect(metrics.increment).toHaveBeenCalledWith(
+      'llm_provider_skipped_total',
+      {
+        provider: 'google',
+        to_provider: 'groq',
+        primary_provider: 'google',
+        reason: 'circuit_open',
+      }
+    );
   });
 
   it('is a no-op when no metrics sink is wired', () => {
@@ -183,13 +202,13 @@ describe('LLM observability metrics', () => {
         fromProvider: 'google',
         primaryProvider: 'google',
         error: new Error('failed'),
-      }),
+      })
     ).not.toThrow();
     expect(() =>
       recordProviderFallbackUsed(undefined, {
         primaryProvider: 'google',
         provider: 'groq',
-      }),
+      })
     ).not.toThrow();
     expect(() =>
       recordProviderSkipped(undefined, {
@@ -197,7 +216,7 @@ describe('LLM observability metrics', () => {
         provider: 'google',
         primaryProvider: 'google',
         reason: 'provider_unavailable',
-      }),
+      })
     ).not.toThrow();
   });
 });
