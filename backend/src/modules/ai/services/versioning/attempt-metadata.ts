@@ -5,7 +5,10 @@ import type {
   ChatResponse,
   LLMAuditMetadata,
 } from '../../llm/types/llm.types';
-import { getPromptVersion, getSchemaVersion } from './agent-prompt-schema-versions';
+import {
+  getPromptVersion,
+  getSchemaVersion,
+} from './agent-prompt-schema-versions';
 import type { QualityFindingType } from '../../agents/quality/quality-scorer';
 
 export interface RepairAttemptMetadata {
@@ -61,7 +64,10 @@ export function sha256Canonical(value: unknown): string {
 export function buildAgentAttemptMetadata(args: {
   agentId: string;
   messages: ChatMessage[];
-  params: Pick<ChatParams, 'temperature' | 'max_tokens' | 'response_format' | 'tools' | 'tool_choice'>;
+  params: Pick<
+    ChatParams,
+    'temperature' | 'max_tokens' | 'response_format' | 'tools' | 'tool_choice'
+  >;
   response: ChatResponse;
   parsedOutput: Record<string, unknown>;
   markdownReport: string;
@@ -107,7 +113,7 @@ export function buildAgentAttemptMetadata(args: {
 
 export function attachAttemptMetadata<T extends Record<string, unknown>>(
   resultData: T,
-  metadata: AttemptMetadata,
+  metadata: AttemptMetadata
 ): T & { attempt_metadata: AttemptMetadata } {
   return {
     ...resultData,
