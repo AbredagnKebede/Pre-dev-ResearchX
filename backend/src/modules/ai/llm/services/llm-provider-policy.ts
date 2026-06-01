@@ -5,11 +5,18 @@ import type {
   LLMAuditMetadata,
   StructuredOutputMode,
 } from '../types/llm.types';
-import { redactForLogs, redactSensitiveText } from '../../safety/safety-redaction';
+import {
+  redactForLogs,
+  redactSensitiveText,
+} from '../../safety/safety-redaction';
 
 export const LLM_PROVIDER_POLICY_VERSION = 'llm-provider-privacy-v1';
 
-const DEFAULT_PROVIDER_CHAIN: LLMProviderName[] = ['google', 'groq', 'openrouter'];
+const DEFAULT_PROVIDER_CHAIN: LLMProviderName[] = [
+  'google',
+  'groq',
+  'openrouter',
+];
 const ALL_PROVIDER_NAMES: LLMProviderName[] = [
   'openai',
   'anthropic',
@@ -45,12 +52,18 @@ export interface LLMProviderPolicySnapshot {
   };
 }
 
-function parseBoolean(value: string | undefined, defaultValue: boolean): boolean {
+function parseBoolean(
+  value: string | undefined,
+  defaultValue: boolean
+): boolean {
   if (value === undefined || value.trim() === '') return defaultValue;
   return ['1', 'true', 'yes', 'on'].includes(value.trim().toLowerCase());
 }
 
-function parsePositiveInteger(value: string | undefined, defaultValue: number): number {
+function parsePositiveInteger(
+  value: string | undefined,
+  defaultValue: number
+): number {
   if (value === undefined || value.trim() === '') return defaultValue;
   const parsed = Number.parseInt(value, 10);
   if (!Number.isFinite(parsed) || parsed < 0) {
@@ -62,7 +75,7 @@ function parsePositiveInteger(value: string | undefined, defaultValue: number): 
 function parseProviderList(
   value: string | undefined,
   fallback: LLMProviderName[],
-  envName: string,
+  envName: string
 ): LLMProviderName[] {
   const raw = value?.trim();
   if (!raw) return [...fallback];
@@ -72,7 +85,9 @@ function parseProviderList(
     const normalized = token.trim().toLowerCase();
     if (!normalized) continue;
     if (!ALL_PROVIDER_NAMES.includes(normalized as LLMProviderName)) {
-      throw new Error(`${envName} contains unsupported LLM provider "${token.trim()}"`);
+      throw new Error(
+        `${envName} contains unsupported LLM provider "${token.trim()}"`
+      );
     }
     const provider = normalized as LLMProviderName;
     if (!providers.includes(provider)) providers.push(provider);
@@ -99,22 +114,25 @@ export class LLMProviderPolicy {
     this.providerChain = parseProviderList(
       env.LLM_PROVIDER_CHAIN,
       DEFAULT_PROVIDER_CHAIN,
-      'LLM_PROVIDER_CHAIN',
+      'LLM_PROVIDER_CHAIN'
     );
     this.allowedProviders = parseProviderList(
       env.LLM_PROVIDERS_ALLOWED,
       [],
-      'LLM_PROVIDERS_ALLOWED',
+      'LLM_PROVIDERS_ALLOWED'
     );
     this.deniedProviders = parseProviderList(
       env.LLM_PROVIDERS_DENIED,
       [],
-      'LLM_PROVIDERS_DENIED',
+      'LLM_PROVIDERS_DENIED'
     );
-    this.auditRedactionEnabled = parseBoolean(env.LLM_AUDIT_REDACTION_ENABLED, true);
+    this.auditRedactionEnabled = parseBoolean(
+      env.LLM_AUDIT_REDACTION_ENABLED,
+      true
+    );
     this.responseCacheMaxTtlSeconds = parsePositiveInteger(
       env.LLM_RESPONSE_CACHE_MAX_TTL_SECONDS,
-      DEFAULT_CACHE_MAX_TTL_SECONDS,
+      DEFAULT_CACHE_MAX_TTL_SECONDS
     );
   }
 
@@ -129,7 +147,10 @@ export class LLMProviderPolicy {
     if (this.deniedProviders.includes(provider)) {
       return { allowed: false, reason: 'provider_denied' };
     }
-    if (this.allowedProviders.length > 0 && !this.allowedProviders.includes(provider)) {
+    if (
+      this.allowedProviders.length > 0 &&
+      !this.allowedProviders.includes(provider)
+    ) {
       return { allowed: false, reason: 'provider_not_allowed' };
     }
     return { allowed: true };
@@ -148,7 +169,8 @@ export class LLMProviderPolicy {
     return {
       policy_version: LLM_PROVIDER_POLICY_VERSION,
       provider_chain: [...this.providerChain],
-      allowed_providers: this.allowedProviders.length > 0 ? [...this.allowedProviders] : 'chain',
+      allowed_providers:
+        this.allowedProviders.length > 0 ? [...this.allowedProviders] : 'chain',
       denied_providers: [...this.deniedProviders],
       audit_redaction_enabled: this.auditRedactionEnabled,
       raw_prompt_logging_enabled: false,
@@ -172,7 +194,7 @@ export class LLMProviderPolicy {
   }): LLMAuditMetadata {
     const inputCharacterCount = args.params.messages.reduce(
       (sum, message) => sum + message.content.length,
-      0,
+      0
     );
 
     return {
@@ -182,7 +204,9 @@ export class LLMProviderPolicy {
       research_project_id_hash: args.params.research_project_id
         ? sha256(args.params.research_project_id)
         : null,
-      tenant_id_hash: args.params.tenant_id ? sha256(args.params.tenant_id) : null,
+      tenant_id_hash: args.params.tenant_id
+        ? sha256(args.params.tenant_id)
+        : null,
       trace_context: args.params.traceparent ?? null,
       input_message_count: args.params.messages.length,
       input_character_count: inputCharacterCount,
