@@ -74,22 +74,27 @@ function textFromSubmitDto(dto: ResearchInputSafetyPayload): string {
     .join('\n');
 }
 
-function makeMetadata(action: SafetyDecision['action'], findings: SafetyFinding[]) {
+function makeMetadata(
+  action: SafetyDecision['action'],
+  findings: SafetyFinding[]
+) {
   return {
     safety_policy_version: SAFETY_POLICY_VERSION,
     checked_at: new Date().toISOString(),
     action,
-    categories: [...new Set(findings.map((finding) => finding.category))],
+    categories: [...new Set(findings.map(finding => finding.category))],
   };
 }
 
 function matchesAny(text: string, patterns: RegExp[]): boolean {
-  return patterns.some((pattern) => pattern.test(text));
+  return patterns.some(pattern => pattern.test(text));
 }
 
 @Injectable()
 export class SafetyService {
-  checkResearchInput<T extends ResearchInputSafetyPayload>(dto: T): SafetyDecision<T> {
+  checkResearchInput<T extends ResearchInputSafetyPayload>(
+    dto: T
+  ): SafetyDecision<T> {
     const text = textFromSubmitDto(dto);
     const findings: SafetyFinding[] = [];
 
@@ -129,12 +134,17 @@ export class SafetyService {
       });
     }
 
-    const shouldBlock = findings.some((finding) =>
-      finding.category === 'prompt_injection' || finding.category === 'unsafe_request',
+    const shouldBlock = findings.some(
+      finding =>
+        finding.category === 'prompt_injection' ||
+        finding.category === 'unsafe_request'
     );
     const action: SafetyDecision['action'] = shouldBlock
       ? 'block'
-      : findings.some((finding) => finding.category === 'pii' || finding.category === 'secret')
+      : findings.some(
+            finding =>
+              finding.category === 'pii' || finding.category === 'secret'
+          )
         ? 'degrade'
         : 'allow';
 
@@ -152,7 +162,10 @@ export class SafetyService {
   checkAgentOutput(args: {
     markdownReport: string;
     resultData: Record<string, unknown>;
-  }): SafetyDecision<{ markdownReport: string; resultData: Record<string, unknown> }> {
+  }): SafetyDecision<{
+    markdownReport: string;
+    resultData: Record<string, unknown>;
+  }> {
     const text = `${args.markdownReport}\n${JSON.stringify(args.resultData)}`;
     const findings: SafetyFinding[] = [];
 
@@ -192,10 +205,11 @@ export class SafetyService {
       });
     }
 
-    const shouldBlock = findings.some((finding) =>
-      finding.category === 'system_prompt_leak' ||
-      finding.category === 'prompt_injection' ||
-      finding.category === 'unsupported_sensitive_advice',
+    const shouldBlock = findings.some(
+      finding =>
+        finding.category === 'system_prompt_leak' ||
+        finding.category === 'prompt_injection' ||
+        finding.category === 'unsupported_sensitive_advice'
     );
     const action: SafetyDecision['action'] = shouldBlock
       ? 'block'
