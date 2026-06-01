@@ -39,7 +39,7 @@ describe('LLMProviderPolicy', () => {
       () =>
         new LLMProviderPolicy({
           LLM_PROVIDER_CHAIN: 'google,unknown-ai',
-        } as NodeJS.ProcessEnv),
+        } as NodeJS.ProcessEnv)
     ).toThrow(/unsupported LLM provider/);
   });
 
@@ -48,14 +48,14 @@ describe('LLMProviderPolicy', () => {
       () =>
         new LLMProviderPolicy({
           LLM_PROVIDER_CHAIN: ',,,',
-        } as NodeJS.ProcessEnv),
+        } as NodeJS.ProcessEnv)
     ).toThrow(/must include at least one/);
 
     expect(
       () =>
         new LLMProviderPolicy({
           LLM_RESPONSE_CACHE_MAX_TTL_SECONDS: '-1',
-        } as NodeJS.ProcessEnv),
+        } as NodeJS.ProcessEnv)
     ).toThrow(/Invalid non-negative integer/);
   });
 
@@ -68,7 +68,11 @@ describe('LLMProviderPolicy', () => {
       params: {
         messages: [
           { role: 'system', content: 'system prompt' },
-          { role: 'user', content: 'Email founder@example.com with sk-secret-token-1234567890' },
+          {
+            role: 'user',
+            content:
+              'Email founder@example.com with sk-secret-token-1234567890',
+          },
         ],
         research_project_id: 'project-123',
         tenant_id: 'tenant-456',
@@ -107,8 +111,8 @@ describe('LLMProviderPolicy', () => {
 
     expect(
       policy.sanitizeProviderError(
-        'upstream echoed email founder@example.com and api_key=abcdef1234567890',
-      ),
+        'upstream echoed email founder@example.com and api_key=abcdef1234567890'
+      )
     ).toBe('upstream echoed email [REDACTED_EMAIL] and [REDACTED_SECRET]');
   });
 });
