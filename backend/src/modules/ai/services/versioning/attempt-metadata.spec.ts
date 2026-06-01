@@ -7,10 +7,10 @@ import {
 describe('attempt metadata', () => {
   it('hashes equivalent objects deterministically regardless of key order', () => {
     expect(sha256Canonical({ b: 2, a: { d: 4, c: 3 } })).toBe(
-      sha256Canonical({ a: { c: 3, d: 4 }, b: 2 }),
+      sha256Canonical({ a: { c: 3, d: 4 }, b: 2 })
     );
     expect(sha256Canonical({ a: ['one', 'two'] })).not.toBe(
-      sha256Canonical({ a: ['two', 'one'] }),
+      sha256Canonical({ a: ['two', 'one'] })
     );
   });
 
@@ -167,7 +167,7 @@ describe('attempt metadata', () => {
         structured_output_mode: 'json_object',
         input_hash: 'a'.repeat(64),
         output_hash: 'b'.repeat(64),
-      },
+      }
     );
 
     expect(attached.finding).toBe('high demand');
