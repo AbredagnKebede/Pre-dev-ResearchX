@@ -2,7 +2,7 @@ import { RetryOptions } from '../types/llm.types';
 
 export async function retryWithBackoff<T>(
   fn: () => Promise<T>,
-  options: RetryOptions,
+  options: RetryOptions
 ): Promise<T> {
   let lastError: Error | undefined;
   let delay = options.baseDelayMs;
@@ -30,6 +30,5 @@ export async function retryWithBackoff<T>(
 }
 
 function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+  return new Promise(resolve => setTimeout(resolve, ms));
 }
-
