@@ -14,24 +14,35 @@ export class SourceNormalizerService {
       extractedText?: string;
       contentHash?: string;
       retrievedAt?: string;
-    } = {},
+    } = {}
   ): RetrievedEvidence {
     const canonicalUrl = this.canonicalizeUrl(result.url);
-    const contentHash = options.contentHash ?? this.sha256(
-      [canonicalUrl, result.title, result.snippet ?? '', options.extractedText ?? ''].join('\n'),
-    );
+    const contentHash =
+      options.contentHash ??
+      this.sha256(
+        [
+          canonicalUrl,
+          result.title,
+          result.snippet ?? '',
+          options.extractedText ?? '',
+        ].join('\n')
+      );
 
     return {
       id: `src-${this.sha256(`${canonicalUrl}:${contentHash}`).slice(0, 16)}`,
       title: result.title.trim(),
       url: canonicalUrl,
-      publisher: result.publisher?.trim() || this.extractPublisher(canonicalUrl),
-      retrieved_at: options.retrievedAt ?? result.retrievedAt ?? new Date().toISOString(),
+      publisher:
+        result.publisher?.trim() || this.extractPublisher(canonicalUrl),
+      retrieved_at:
+        options.retrievedAt ?? result.retrievedAt ?? new Date().toISOString(),
       content_hash: contentHash,
       source_type: result.sourceType ?? this.inferSourceType(canonicalUrl),
       credibility_score: this.scoreCredibility(canonicalUrl),
       ...(result.snippet ? { snippet: result.snippet.trim() } : {}),
-      ...(options.extractedText ? { extracted_text: options.extractedText } : {}),
+      ...(options.extractedText
+        ? { extracted_text: options.extractedText }
+        : {}),
     };
   }
 
@@ -40,32 +51,55 @@ export class SourceNormalizerService {
   }
 
   private canonicalizeUrl(url: string): string {
-    const parsed = new URL(url);
+    const parsed = this.toUrl(url);
+    if (!parsed) return url.trim();
     parsed.hash = '';
     parsed.searchParams.sort();
     return parsed.toString();
   }
 
   private extractPublisher(url: string): string {
-    return new URL(url).hostname.replace(/^www\./, '');
+    return this.toUrl(url)?.hostname.replace(/^www\./, '') ?? 'unknown';
   }
 
   private inferSourceType(url: string): RetrievalSourceType {
-    const hostname = new URL(url).hostname.toLowerCase();
-    if (hostname.endsWith('.gov')) return 'government';
+    const hostname = this.toUrl(url)?.hostname.toLowerCase();
+    if (!hostname) return 'web';
+    // Specific classifications must precede the generic `.gov` check — sec.gov
+    // and patent hosts also end in `.gov`, so the broad rule would otherwise
+    // shadow them.
+    if (hostname.includes('sec.gov') || hostname.includes('regulat'))
+      return 'regulatory';
     if (hostname.includes('patent')) return 'patent';
-    if (hostname.includes('sec.gov') || hostname.includes('regulat')) return 'regulatory';
-    if (hostname.includes('crunchbase') || hostname.includes('fund')) return 'funding';
+    if (hostname.includes('crunchbase') || hostname.includes('fund'))
+      return 'funding';
+    if (hostname.endsWith('.gov')) return 'government';
     return 'web';
   }
 
   private scoreCredibility(url: string): number {
-    const hostname = new URL(url).hostname.toLowerCase();
+    const hostname = this.toUrl(url)?.hostname.toLowerCase();
+    if (!hostname) return 0.7;
+    if (hostname.includes('sec.gov')) return 0.95;
+    if (hostname.includes('patents.google') || hostname.includes('uspto.gov'))
+      return 0.9;
     if (hostname.endsWith('.gov')) return 0.95;
     if (hostname.endsWith('.edu')) return 0.9;
-    if (hostname.includes('sec.gov')) return 0.95;
-    if (hostname.includes('patents.google') || hostname.includes('uspto.gov')) return 0.9;
     return 0.7;
+  }
+
+  /**
+   * Parse a source URL without throwing. A malformed URL from a search
+   * provider must degrade to default classification rather than abort the
+   * whole retrieval — the unparseable source is still emitted (with the raw
+   * URL) and is simply not citable downstream.
+   */
+  private toUrl(url: string): URL | null {
+    try {
+      return new URL(url);
+    } catch {
+      return null;
+    }
   }
 
   private sha256(input: string): string {
