@@ -40,7 +40,9 @@ describe('EvidenceContractSchema', () => {
   };
 
   it('accepts a complete evidence-backed source and claim mapping', () => {
-    expect(EvidenceContractSchema.parse(validContract)).toMatchObject(validContract);
+    expect(EvidenceContractSchema.parse(validContract)).toMatchObject(
+      validContract
+    );
   });
 
   it('rejects a source without URL metadata', () => {
@@ -48,7 +50,7 @@ describe('EvidenceContractSchema', () => {
       EvidenceContractSchema.parse({
         ...validContract,
         sources: [{ ...validContract.sources[0], url: undefined }],
-      }),
+      })
     ).toThrow(/URL is required/);
   });
 
@@ -57,7 +59,7 @@ describe('EvidenceContractSchema', () => {
       EvidenceContractSchema.parse({
         ...validContract,
         sources: [{ ...validContract.sources[0], retrieved_at: undefined }],
-      }),
+      })
     ).toThrow(/retrieved_at is required/);
   });
 
@@ -66,7 +68,7 @@ describe('EvidenceContractSchema', () => {
       EvidenceContractSchema.parse({
         ...validContract,
         claims: [{ ...validContract.claims[0], evidence_ids: ['missing'] }],
-      }),
+      })
     ).toThrow(/unknown source ID/);
   });
 
@@ -77,7 +79,47 @@ describe('EvidenceContractSchema', () => {
       assumptions: ['The team can hire two senior engineers in Q1.'],
     });
 
-    expect(result.assumptions).toContain('The team can hire two senior engineers in Q1.');
+    expect(result.assumptions).toContain(
+      'The team can hire two senior engineers in Q1.'
+    );
+  });
+
+  it('rejects duplicate evidence source IDs', () => {
+    expect(() =>
+      EvidenceContractSchema.parse({
+        ...validContract,
+        sources: [
+          validContract.sources[0],
+          {
+            ...validContract.sources[0],
+            title: 'Duplicate id different title',
+          },
+        ],
+      })
+    ).toThrow(/Duplicate evidence source ID/);
+  });
+
+  it('coerces limitations from a prose string to a string array', () => {
+    const result = EvidenceContractSchema.parse({
+      ...validContract,
+      limitations:
+        'Only public regulatory filings were available; market estimates are approximate.',
+    });
+
+    expect(result.limitations).toEqual([
+      'Only public regulatory filings were available; market estimates are approximate.',
+    ]);
+  });
+
+  it('coerces assumptions from a prose string to a string array', () => {
+    const result = EvidenceContractSchema.parse({
+      ...validContract,
+      assumptions: 'Pricing remains stable through the forecast period.',
+    });
+
+    expect(result.assumptions).toEqual([
+      'Pricing remains stable through the forecast period.',
+    ]);
   });
 });
 
@@ -121,13 +163,13 @@ describe('EngineeringOutputSchema', () => {
 
   it('rejects missing tech_stack', () => {
     expect(() =>
-      EngineeringOutputSchema.parse({ development_timeline: {} }),
+      EngineeringOutputSchema.parse({ development_timeline: {} })
     ).toThrow();
   });
 
   it('rejects missing development_timeline', () => {
     expect(() =>
-      EngineeringOutputSchema.parse({ tech_stack: minValid.tech_stack }),
+      EngineeringOutputSchema.parse({ tech_stack: minValid.tech_stack })
     ).toThrow();
   });
 
@@ -158,7 +200,7 @@ describe('EngineeringOutputSchema', () => {
       EngineeringOutputSchema.parse({
         tech_stack: {},
         development_timeline: {},
-      }),
+      })
     ).toThrow(/at least one of frontend\/backend\/database\/infrastructure/);
   });
 
@@ -214,21 +256,22 @@ describe('FinanceOutputSchema', () => {
 
   it('rejects missing startup_costs', () => {
     expect(() =>
-      FinanceOutputSchema.parse({ revenue_projections: { year_1: '$1' } }),
+      FinanceOutputSchema.parse({ revenue_projections: { year_1: '$1' } })
     ).toThrow();
   });
 
   it('rejects missing revenue_projections', () => {
-    expect(() =>
-      FinanceOutputSchema.parse({ startup_costs: '$0' }),
-    ).toThrow();
+    expect(() => FinanceOutputSchema.parse({ startup_costs: '$0' })).toThrow();
   });
 
   it('rejects empty revenue_projections via Stage 9b refine', () => {
     // v0 produced reports with empty "Revenue Projections" sections; Stage 9b
     // rejects so the BullMQ retry loop can sample a valid output.
     expect(() =>
-      FinanceOutputSchema.parse({ startup_costs: '$0', revenue_projections: {} }),
+      FinanceOutputSchema.parse({
+        startup_costs: '$0',
+        revenue_projections: {},
+      })
     ).toThrow(/at least one of year_1\/year_2\/year_3/);
   });
 
@@ -239,6 +282,24 @@ describe('FinanceOutputSchema', () => {
     });
     const sc = result.startup_costs as { break_even_months: number | string };
     expect(sc.break_even_months).toBe(12);
+  });
+
+  it('leaves a non-numeric string break_even_months untouched', () => {
+    const result = FinanceOutputSchema.parse({
+      startup_costs: { break_even_months: 'unknown' },
+      revenue_projections: { year_1: '$1' },
+    });
+    const sc = result.startup_costs as { break_even_months: number | string };
+    expect(sc.break_even_months).toBe('unknown');
+  });
+
+  it('leaves a decoration-only string break_even_months untouched (empty after trim)', () => {
+    const result = FinanceOutputSchema.parse({
+      startup_costs: { break_even_months: '$' },
+      revenue_projections: { year_1: '$1' },
+    });
+    const sc = result.startup_costs as { break_even_months: number | string };
+    expect(sc.break_even_months).toBe('$');
   });
 
   it('passes through extra fields', () => {
@@ -273,13 +334,16 @@ describe('MarketingOutputSchema', () => {
 
   it('rejects empty marketing_channels array', () => {
     expect(() =>
-      MarketingOutputSchema.parse({ ...minValid, marketing_channels: [] }),
+      MarketingOutputSchema.parse({ ...minValid, marketing_channels: [] })
     ).toThrow();
   });
 
   it('rejects go_to_market_strategy shorter than 10 chars', () => {
     expect(() =>
-      MarketingOutputSchema.parse({ ...minValid, go_to_market_strategy: 'short' }),
+      MarketingOutputSchema.parse({
+        ...minValid,
+        go_to_market_strategy: 'short',
+      })
     ).toThrow();
   });
 
@@ -299,7 +363,7 @@ describe('MarketIntelligenceOutputSchema', () => {
     // market_size figure is unusable downstream — refine catches it so the
     // task is retried instead of silently passed.
     expect(() => MarketIntelligenceOutputSchema.parse({})).toThrow(
-      /either competitors or market_size/,
+      /either competitors or market_size/
     );
   });
 
@@ -336,7 +400,10 @@ describe('MarketIntelligenceOutputSchema', () => {
   it('passes through extra fields', () => {
     // Provide market_size to satisfy the Stage 9b refine, then assert
     // .passthrough() preserves the unrelated `bonus` field.
-    const result = MarketIntelligenceOutputSchema.parse({ market_size: '$1B', bonus: 'data' });
+    const result = MarketIntelligenceOutputSchema.parse({
+      market_size: '$1B',
+      bonus: 'data',
+    });
     expect(result).toHaveProperty('bonus', 'data');
   });
 });
@@ -386,7 +453,9 @@ describe('BackupOutputSchema', () => {
 
 describe('OsintOutputSchema', () => {
   it('accepts ip_analysis as string', () => {
-    const result = OsintOutputSchema.parse({ ip_analysis: 'Analysis of IP landscape' });
+    const result = OsintOutputSchema.parse({
+      ip_analysis: 'Analysis of IP landscape',
+    });
     expect(result.ip_analysis).toBe('Analysis of IP landscape');
   });
 
@@ -441,7 +510,7 @@ describe('RiskAnalysisOutputSchema', () => {
       RiskAnalysisOutputSchema.parse({
         identified_risks: [],
         risk_probability: 'low',
-      }),
+      })
     ).toThrow();
   });
 
@@ -450,12 +519,15 @@ describe('RiskAnalysisOutputSchema', () => {
       RiskAnalysisOutputSchema.parse({
         identified_risks: [{ severity: 'high' }],
         risk_probability: 'low',
-      }),
+      })
     ).toThrow();
   });
 
   it('passes through extra fields', () => {
-    const result = RiskAnalysisOutputSchema.parse({ ...minValid, source: 'AI' });
+    const result = RiskAnalysisOutputSchema.parse({
+      ...minValid,
+      source: 'AI',
+    });
     expect(result).toHaveProperty('source', 'AI');
   });
 });
@@ -472,7 +544,9 @@ describe('ConsumerPsychologyOutputSchema', () => {
   };
 
   it('accepts minimal valid input', () => {
-    expect(ConsumerPsychologyOutputSchema.parse(minValid)).toMatchObject(minValid);
+    expect(ConsumerPsychologyOutputSchema.parse(minValid)).toMatchObject(
+      minValid
+    );
   });
 
   it('accepts target_audience and psychographics as objects', () => {
@@ -486,7 +560,7 @@ describe('ConsumerPsychologyOutputSchema', () => {
 
   it('rejects empty pain_points array', () => {
     expect(() =>
-      ConsumerPsychologyOutputSchema.parse({ ...minValid, pain_points: [] }),
+      ConsumerPsychologyOutputSchema.parse({ ...minValid, pain_points: [] })
     ).toThrow();
   });
 
@@ -495,7 +569,7 @@ describe('ConsumerPsychologyOutputSchema', () => {
       ConsumerPsychologyOutputSchema.parse({
         pain_points: ['x'],
         psychographics: 'some description here',
-      }),
+      })
     ).toThrow();
   });
 
@@ -537,7 +611,7 @@ describe('LegalPolicyOutputSchema', () => {
       LegalPolicyOutputSchema.parse({
         regulatory_requirements: [],
         compliance_checklist: ['item'],
-      }),
+      })
     ).toThrow();
   });
 
@@ -546,12 +620,15 @@ describe('LegalPolicyOutputSchema', () => {
       LegalPolicyOutputSchema.parse({
         regulatory_requirements: ['item'],
         compliance_checklist: [],
-      }),
+      })
     ).toThrow();
   });
 
   it('passes through extra fields', () => {
-    const result = LegalPolicyOutputSchema.parse({ ...minValid, jurisdiction: 'US' });
+    const result = LegalPolicyOutputSchema.parse({
+      ...minValid,
+      jurisdiction: 'US',
+    });
     expect(result).toHaveProperty('jurisdiction', 'US');
   });
 });
@@ -580,7 +657,7 @@ describe('TaskDecompositionSchema', () => {
 
   it('accepts exactly 12 tasks (max boundary)', () => {
     const tasks = Array.from({ length: 12 }, (_, i) =>
-      makeTask(`task_${i}`, 'engineering_agent'),
+      makeTask(`task_${i}`, 'engineering_agent')
     );
     const result = TaskDecompositionSchema.parse({ tasks });
     expect(result.tasks).toHaveLength(12);
@@ -612,13 +689,15 @@ describe('TaskDecompositionSchema', () => {
 
   it('rejects fewer than 2 tasks', () => {
     expect(() =>
-      TaskDecompositionSchema.parse({ tasks: [makeTask('solo', 'backup_agent')] }),
+      TaskDecompositionSchema.parse({
+        tasks: [makeTask('solo', 'backup_agent')],
+      })
     ).toThrow();
   });
 
   it('rejects more than 12 tasks', () => {
     const tasks = Array.from({ length: 13 }, (_, i) =>
-      makeTask(`task_${i}`, 'backup_agent'),
+      makeTask(`task_${i}`, 'backup_agent')
     );
     expect(() => TaskDecompositionSchema.parse({ tasks })).toThrow();
   });
@@ -630,26 +709,29 @@ describe('TaskDecompositionSchema', () => {
           makeTask('', 'engineering_agent'),
           makeTask('valid', 'backup_agent'),
         ],
-      }),
+      })
     ).toThrow();
   });
 
   it('rejects task with empty assigned_agent', () => {
     expect(() =>
       TaskDecompositionSchema.parse({
-        tasks: [
-          makeTask('valid', ''),
-          makeTask('also valid', 'backup_agent'),
-        ],
-      }),
+        tasks: [makeTask('valid', ''), makeTask('also valid', 'backup_agent')],
+      })
     ).toThrow();
   });
 
   it('accepts coverage_tags from the closed enum (Step 11)', () => {
     const result = TaskDecompositionSchema.parse({
       tasks: [
-        { ...makeTask('Market scan', 'market_intelligence_agent'), coverage_tags: ['market', 'osint'] },
-        { ...makeTask('Cost model', 'finance_agent'), coverage_tags: ['financial'] },
+        {
+          ...makeTask('Market scan', 'market_intelligence_agent'),
+          coverage_tags: ['market', 'osint'],
+        },
+        {
+          ...makeTask('Cost model', 'finance_agent'),
+          coverage_tags: ['financial'],
+        },
       ],
     });
     expect(result.tasks[0]?.coverage_tags).toEqual(['market', 'osint']);
@@ -659,17 +741,23 @@ describe('TaskDecompositionSchema', () => {
     expect(() =>
       TaskDecompositionSchema.parse({
         tasks: [
-          { ...makeTask('Market scan', 'market_intelligence_agent'), coverage_tags: ['marketing'] },
+          {
+            ...makeTask('Market scan', 'market_intelligence_agent'),
+            coverage_tags: ['marketing'],
+          },
           makeTask('Cost model', 'finance_agent'),
         ],
-      }),
+      })
     ).toThrow();
   });
 
   it('coerces estimated_time_minutes from string', () => {
     const result = TaskDecompositionSchema.parse({
       tasks: [
-        { ...makeTask('A', 'engineering_agent'), metadata: { estimated_time_minutes: '45' } },
+        {
+          ...makeTask('A', 'engineering_agent'),
+          metadata: { estimated_time_minutes: '45' },
+        },
         makeTask('B', 'backup_agent'),
       ],
     });
@@ -697,7 +785,9 @@ describe('HolisticAnalysisSchema', () => {
       gaps: [{ type: 'data', description: 'Missing financials' }],
       cross_references: [{ from: 'engineering', to: 'finance' }],
       thematic_connections: ['innovation theme'],
-      coherence_issues: [{ severity: 'high', description: 'Conflicting timelines' }],
+      coherence_issues: [
+        { severity: 'high', description: 'Conflicting timelines' },
+      ],
     };
     const result = HolisticAnalysisSchema.parse(full);
     expect(result.gaps).toHaveLength(1);
@@ -730,10 +820,15 @@ describe('BenchmarkScoresSchema', () => {
   };
 
   const validReasoning = Object.fromEntries(
-    Object.keys(validScores).map((key) => [
+    Object.keys(validScores).map(key => [
       key,
-      { score: validScores[key as keyof typeof validScores], factors: [], evidence: [], concerns: [] },
-    ]),
+      {
+        score: validScores[key as keyof typeof validScores],
+        factors: [],
+        evidence: [],
+        concerns: [],
+      },
+    ])
   );
 
   const minValid = { scores: validScores, reasoning: validReasoning };
@@ -745,30 +840,30 @@ describe('BenchmarkScoresSchema', () => {
 
   it('accepts boundary value 0 for all score fields', () => {
     const zeroScores = Object.fromEntries(
-      Object.keys(validScores).map((k) => [k, 0]),
+      Object.keys(validScores).map(k => [k, 0])
     );
     const zeroReasoning = Object.fromEntries(
-      Object.keys(validScores).map((k) => [k, { score: 0 }]),
+      Object.keys(validScores).map(k => [k, { score: 0 }])
     );
     const result = BenchmarkScoresSchema.parse({
       scores: zeroScores,
       reasoning: zeroReasoning,
     });
-    expect(Object.values(result.scores).every((v) => v === 0)).toBe(true);
+    expect(Object.values(result.scores).every(v => v === 0)).toBe(true);
   });
 
   it('accepts boundary value 10 for all score fields', () => {
     const tenScores = Object.fromEntries(
-      Object.keys(validScores).map((k) => [k, 10]),
+      Object.keys(validScores).map(k => [k, 10])
     );
     const tenReasoning = Object.fromEntries(
-      Object.keys(validScores).map((k) => [k, { score: 10 }]),
+      Object.keys(validScores).map(k => [k, { score: 10 }])
     );
     const result = BenchmarkScoresSchema.parse({
       scores: tenScores,
       reasoning: tenReasoning,
     });
-    expect(Object.values(result.scores).every((v) => v === 10)).toBe(true);
+    expect(Object.values(result.scores).every(v => v === 10)).toBe(true);
   });
 
   it('rejects score below 0', () => {
@@ -789,22 +884,22 @@ describe('BenchmarkScoresSchema', () => {
 
   it('rejects missing scores object', () => {
     expect(() =>
-      BenchmarkScoresSchema.parse({ reasoning: validReasoning }),
+      BenchmarkScoresSchema.parse({ reasoning: validReasoning })
     ).toThrow();
   });
 
   it('rejects missing reasoning object', () => {
     expect(() =>
-      BenchmarkScoresSchema.parse({ scores: validScores }),
+      BenchmarkScoresSchema.parse({ scores: validScores })
     ).toThrow();
   });
 
   it('applies default empty arrays for reasoning entry sub-fields', () => {
     const sparseReasoning = Object.fromEntries(
-      Object.keys(validScores).map((k) => [
+      Object.keys(validScores).map(k => [
         k,
         { score: validScores[k as keyof typeof validScores] },
-      ]),
+      ])
     );
     const result = BenchmarkScoresSchema.parse({
       scores: validScores,
@@ -844,7 +939,7 @@ describe('AGENT_OUTPUT_SCHEMAS registry', () => {
 
   it('contains entries for current production IDs and legacy aliases', () => {
     expect(Object.keys(AGENT_OUTPUT_SCHEMAS).sort()).toEqual(
-      expectedAgentIds.sort(),
+      expectedAgentIds.sort()
     );
   });
 
@@ -852,15 +947,12 @@ describe('AGENT_OUTPUT_SCHEMAS registry', () => {
     expect(Object.keys(AGENT_OUTPUT_SCHEMAS)).toHaveLength(17);
   });
 
-  it.each(expectedAgentIds)(
-    'maps "%s" to a valid ZodSchema',
-    (agentId) => {
-      const schema = AGENT_OUTPUT_SCHEMAS[agentId];
-      expect(schema).toBeDefined();
-      expect(schema).toHaveProperty('safeParse');
-      expect(typeof schema!.safeParse).toBe('function');
-    },
-  );
+  it.each(expectedAgentIds)('maps "%s" to a valid ZodSchema', agentId => {
+    const schema = AGENT_OUTPUT_SCHEMAS[agentId];
+    expect(schema).toBeDefined();
+    expect(schema).toHaveProperty('safeParse');
+    expect(typeof schema!.safeParse).toBe('function');
+  });
 
   it('does not contain non-agent schemas like TaskDecomposition', () => {
     expect(AGENT_OUTPUT_SCHEMAS).not.toHaveProperty('task_decomposition');
