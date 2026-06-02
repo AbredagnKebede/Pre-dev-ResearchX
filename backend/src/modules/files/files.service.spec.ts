@@ -19,11 +19,28 @@ import { CompleteUploadRequestDto } from './dto/complete-upload-request.dto';
 
 describe('FilesService', () => {
   let service: FilesService;
-  let prismaService: any;
-  let s3Service: any;
-  let accessService: any;
-  let redisService: any;
-  let redisClient: any;
+  let prismaService: {
+    attachment: {
+      create: jest.Mock;
+      findUnique: jest.Mock;
+      updateMany: jest.Mock;
+      delete: jest.Mock;
+      count: jest.Mock;
+    };
+  };
+  let s3Service: {
+    generatePresignedPostUpload: jest.Mock;
+    getPresignedUrl: jest.Mock;
+    getObjectMetadata: jest.Mock;
+    getFile: jest.Mock;
+  };
+  let accessService: {
+    assertCanUploadAttachment: jest.Mock;
+    assertCanReadAttachment: jest.Mock;
+    assertCanDownloadAttachment: jest.Mock;
+  };
+  let redisService: { checkRateLimit: jest.Mock; getClient: jest.Mock };
+  let redisClient: { set: jest.Mock; eval: jest.Mock };
 
   const mockUserId = 'user-123';
   const mockProjectId = 'project-123';
@@ -225,6 +242,20 @@ describe('FilesService', () => {
       ).resolves.toMatchObject({
         upload_method: 'POST',
       });
+    });
+
+    it('stringifies non-Error reasons when the cap lock acquire or release fails', async () => {
+      // Acquire rejects with a non-Error value -> ServiceUnavailable, logged via String(error).
+      redisClient.set.mockRejectedValueOnce('redis-acquire-down');
+      await expect(service.presignUpload(mockUserId, validDto)).rejects.toThrow(
+        ServiceUnavailableException
+      );
+
+      // Release rejects with a non-Error value -> swallowed, presign still succeeds.
+      redisClient.eval.mockRejectedValueOnce('redis-release-down');
+      await expect(
+        service.presignUpload(mockUserId, validDto)
+      ).resolves.toMatchObject({ upload_method: 'POST' });
     });
 
     it('blocks users and projects with too many pending uploads', async () => {
