@@ -1,10 +1,19 @@
-import { Injectable, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  OnModuleInit,
+  OnModuleDestroy,
+} from '@nestjs/common';
 import IORedis from 'ioredis';
+import { RealtimeMessage } from '../websocket-event.schemas';
+
+type PubSubCallback = (message: RealtimeMessage) => void;
 
 @Injectable()
 export class RedisPubSubService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(RedisPubSubService.name);
   private subscriber: IORedis;
-  private channelCallbacks = new Map<string, Set<(message: any) => void>>();
+  private channelCallbacks = new Map<string, Set<PubSubCallback>>();
 
   constructor() {
     const redisUrl = process.env.REDIS_URL;
@@ -16,7 +25,8 @@ export class RedisPubSubService implements OnModuleInit, OnModuleDestroy {
       this.subscriber = new IORedis({
         host: process.env.REDIS_HOST || 'localhost',
         port: parseInt(process.env.REDIS_PORT || '6379', 10),
-        password: process.env.BULLMQ_REDIS_PASSWORD || process.env.REDIS_PASSWORD,
+        password:
+          process.env.BULLMQ_REDIS_PASSWORD || process.env.REDIS_PASSWORD,
         maxRetriesPerRequest: null,
       });
     }
@@ -26,16 +36,19 @@ export class RedisPubSubService implements OnModuleInit, OnModuleDestroy {
       if (!callbacks || callbacks.size === 0) return;
 
       try {
-        const parsed = JSON.parse(message);
-        callbacks.forEach((callback) => callback(parsed));
+        const parsed = JSON.parse(message) as RealtimeMessage;
+        callbacks.forEach(callback => callback(parsed));
       } catch (error) {
-        console.error('Failed to parse Redis message:', error);
+        this.logger.error(
+          `Failed to parse Redis pub/sub message on ${receivedChannel}`,
+          error instanceof Error ? error.stack : String(error)
+        );
       }
     });
   }
 
   async onModuleInit() {
-    console.log('Redis Pub/Sub service initialized');
+    this.logger.log('Redis Pub/Sub service initialized');
   }
 
   async onModuleDestroy() {
@@ -45,7 +58,7 @@ export class RedisPubSubService implements OnModuleInit, OnModuleDestroy {
   /**
    * Subscribe to a Redis channel
    */
-  async subscribe(channel: string, callback: (message: any) => void): Promise<void> {
+  async subscribe(channel: string, callback: PubSubCallback): Promise<void> {
     const existingCallbacks = this.channelCallbacks.get(channel);
     if (!existingCallbacks) {
       this.channelCallbacks.set(channel, new Set([callback]));
