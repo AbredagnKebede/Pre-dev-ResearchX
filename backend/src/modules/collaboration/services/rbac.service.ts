@@ -15,7 +15,7 @@ export class RbacService {
    */
   async getUserRole(
     researchProjectId: string,
-    userId: string,
+    userId: string
   ): Promise<ProjectRole | null> {
     return this.accessService.getUserRole(researchProjectId, userId);
   }
@@ -27,7 +27,7 @@ export class RbacService {
    */
   async checkProjectAccess(
     researchProjectId: string,
-    userId: string,
+    userId: string
   ): Promise<void> {
     await this.accessService.assertCanReadProject(researchProjectId, userId);
   }
@@ -39,20 +39,29 @@ export class RbacService {
   async checkMinimumRole(
     researchProjectId: string,
     userId: string,
-    minRole: ProjectRole,
+    minRole: ProjectRole
   ): Promise<void> {
     if (minRole === 'owner') {
-      await this.accessService.assertCanManageMembers(researchProjectId, userId);
+      await this.accessService.assertCanManageMembers(
+        researchProjectId,
+        userId
+      );
       return;
     }
 
     if (minRole === 'editor') {
-      await this.accessService.assertCanRequestRefinement(researchProjectId, userId);
+      await this.accessService.assertCanRequestRefinement(
+        researchProjectId,
+        userId
+      );
       return;
     }
 
     if (minRole === 'commenter') {
-      await this.accessService.assertCanCreateComment(researchProjectId, userId);
+      await this.accessService.assertCanCreateComment(
+        researchProjectId,
+        userId
+      );
       return;
     }
 
@@ -72,7 +81,11 @@ export class RbacService {
    */
   async canInvite(researchProjectId: string, userId: string): Promise<boolean> {
     try {
-      await this.accessService.assertCanGrantInviteRole(researchProjectId, userId, 'commenter');
+      await this.accessService.assertCanGrantInviteRole(
+        researchProjectId,
+        userId,
+        'commenter'
+      );
       return true;
     } catch {
       return false;
@@ -82,9 +95,13 @@ export class RbacService {
   async ensureCanInviteRole(
     researchProjectId: string,
     userId: string,
-    role: InviteAssignableProjectRole,
+    role: InviteAssignableProjectRole
   ): Promise<void> {
-    await this.accessService.assertCanGrantInviteRole(researchProjectId, userId, role);
+    await this.accessService.assertCanGrantInviteRole(
+      researchProjectId,
+      userId,
+      role
+    );
   }
 
   /**
@@ -92,7 +109,7 @@ export class RbacService {
    */
   async canManageMembers(
     researchProjectId: string,
-    userId: string,
+    userId: string
   ): Promise<boolean> {
     return this.isOwner(researchProjectId, userId);
   }
@@ -109,8 +126,12 @@ export class RbacService {
    */
   async ensureCanInvite(
     researchProjectId: string,
-    userId: string,
+    userId: string
   ): Promise<void> {
-    await this.accessService.assertCanGrantInviteRole(researchProjectId, userId, 'commenter');
+    await this.accessService.assertCanGrantInviteRole(
+      researchProjectId,
+      userId,
+      'commenter'
+    );
   }
 }
