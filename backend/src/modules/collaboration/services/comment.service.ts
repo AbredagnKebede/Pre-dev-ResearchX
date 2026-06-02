@@ -1,21 +1,60 @@
 import {
   Injectable,
+  Logger,
   NotFoundException,
   ForbiddenException,
 } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../common/prisma/prisma.service';
 import { ActivityLoggerService } from './activity-logger.service';
 import { NotificationsService } from './notifications.service';
 import { ResearchProjectAccessService } from '../../research-access/research-project-access.service';
 import { createCollaborationOutboxEvent } from '../../../common/outbox/outbox-events';
 
+type CommentUser = {
+  id: string;
+  email: string;
+  firstName: string | null;
+  lastName: string | null;
+};
+
+type CommentWithUser = {
+  id: string;
+  content: string;
+  sectionName: string | null;
+  parentCommentId: string | null;
+  isResolved: boolean;
+  userId: string;
+  createdAt: Date;
+  updatedAt: Date;
+  user: CommentUser;
+};
+
+type CommentWithChildren = CommentWithUser & {
+  childComments?: CommentWithChildren[];
+};
+
+type CommentResponse = {
+  comment_id: string;
+  content: string;
+  section_name: string | null;
+  parent_comment_id: string | null;
+  is_resolved: boolean;
+  created_at: string;
+  updated_at: string;
+  user: { id: string; name: string | null; email: string };
+  childComments: CommentResponse[];
+};
+
 @Injectable()
 export class CommentService {
+  private readonly logger = new Logger(CommentService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly activityLogger: ActivityLoggerService,
     private readonly notifications: NotificationsService,
-    private readonly accessService: ResearchProjectAccessService,
+    private readonly accessService: ResearchProjectAccessService
   ) {}
 
   /**
@@ -26,7 +65,7 @@ export class CommentService {
     userId: string,
     content: string,
     sectionName: string | null = null,
-    parentCommentId: string | null = null,
+    parentCommentId: string | null = null
   ) {
     await this.accessService.assertCanCreateComment(researchProjectId, userId);
 
@@ -35,7 +74,10 @@ export class CommentService {
         where: { id: parentCommentId },
       });
 
-      if (!parentComment || parentComment.researchProjectId !== researchProjectId) {
+      if (
+        !parentComment ||
+        parentComment.researchProjectId !== researchProjectId
+      ) {
         throw new NotFoundException('Parent comment not found');
       }
 
@@ -65,14 +107,23 @@ export class CommentService {
       },
     });
 
-    await this.activityLogger.logActivity(researchProjectId, userId, 'commented', {
-      comment_id: comment.id,
-      section_name: sectionName,
-    });
+    await this.activityLogger.logActivity(
+      researchProjectId,
+      userId,
+      'commented',
+      {
+        comment_id: comment.id,
+        section_name: sectionName,
+      }
+    );
 
     await this.publishCommentCreated(researchProjectId, comment);
     await this.publishNotificationCommentCreated(researchProjectId, comment);
-    await this.publishNotificationMentions(researchProjectId, comment, comment.content);
+    await this.publishNotificationMentions(
+      researchProjectId,
+      comment,
+      comment.content
+    );
 
     return {
       comment_id: comment.id,
@@ -84,7 +135,9 @@ export class CommentService {
       updated_at: comment.updatedAt.toISOString(),
       user: {
         id: comment.user.id,
-        name: `${comment.user.firstName || ''} ${comment.user.lastName || ''}`.trim() || null,
+        name:
+          `${comment.user.firstName || ''} ${comment.user.lastName || ''}`.trim() ||
+          null,
         email: comment.user.email,
       },
       childComments: [],
@@ -99,13 +152,13 @@ export class CommentService {
     userId: string,
     sectionName: string | null = null,
     page: number = 1,
-    limit: number = 50,
+    limit: number = 50
   ) {
     await this.accessService.assertCanReadProject(researchProjectId, userId);
 
     const skip = (page - 1) * limit;
 
-    const where: any = {
+    const where: Prisma.CommentWhereInput = {
       researchProjectId,
       deletedAt: null,
       parentCommentId: null,
@@ -155,21 +208,23 @@ export class CommentService {
       this.prisma.comment.count({ where }),
     ]);
 
-    const toResponse = (comment: any): any => ({
-        comment_id: comment.id,
-        content: comment.content,
-        section_name: comment.sectionName,
-        parent_comment_id: comment.parentCommentId,
-        is_resolved: comment.isResolved,
-        created_at: comment.createdAt.toISOString(),
-        updated_at: comment.updatedAt.toISOString(),
-        user: {
-          id: comment.user.id,
-          name: `${comment.user.firstName || ''} ${comment.user.lastName || ''}`.trim() || null,
-          email: comment.user.email,
-        },
-        childComments: (comment.childComments ?? []).map(toResponse),
-      });
+    const toResponse = (comment: CommentWithChildren): CommentResponse => ({
+      comment_id: comment.id,
+      content: comment.content,
+      section_name: comment.sectionName,
+      parent_comment_id: comment.parentCommentId,
+      is_resolved: comment.isResolved,
+      created_at: comment.createdAt.toISOString(),
+      updated_at: comment.updatedAt.toISOString(),
+      user: {
+        id: comment.user.id,
+        name:
+          `${comment.user.firstName || ''} ${comment.user.lastName || ''}`.trim() ||
+          null,
+        email: comment.user.email,
+      },
+      childComments: (comment.childComments ?? []).map(toResponse),
+    });
 
     return {
       data: comments.map(toResponse),
@@ -188,7 +243,7 @@ export class CommentService {
     commentId: string,
     userId: string,
     content?: string,
-    isResolved?: boolean,
+    isResolved?: boolean
   ) {
     const comment = await this.prisma.comment.findUnique({
       where: { id: commentId },
@@ -207,14 +262,16 @@ export class CommentService {
 
     const access = await this.accessService.getAccessContext(
       comment.researchProjectId,
-      userId,
+      userId
     );
 
     if (!this.accessService.canUpdateComment(access, comment.userId)) {
-      throw new ForbiddenException('You do not have permission to edit this comment');
+      throw new ForbiddenException(
+        'You do not have permission to edit this comment'
+      );
     }
 
-    const updateData: any = {};
+    const updateData: Prisma.CommentUpdateInput = {};
     if (content !== undefined) {
       updateData.content = content;
     }
@@ -243,7 +300,7 @@ export class CommentService {
       'comment_updated',
       {
         comment_id: commentId,
-      },
+      }
     );
 
     await this.publishCommentUpdated(comment.researchProjectId, updatedComment);
@@ -251,7 +308,7 @@ export class CommentService {
       await this.publishNotificationMentions(
         comment.researchProjectId,
         updatedComment,
-        content,
+        content
       );
     }
 
@@ -265,7 +322,9 @@ export class CommentService {
       updated_at: updatedComment.updatedAt.toISOString(),
       user: {
         id: updatedComment.user.id,
-        name: `${updatedComment.user.firstName || ''} ${updatedComment.user.lastName || ''}`.trim() || null,
+        name:
+          `${updatedComment.user.firstName || ''} ${updatedComment.user.lastName || ''}`.trim() ||
+          null,
         email: updatedComment.user.email,
       },
       childComments: [],
@@ -290,11 +349,13 @@ export class CommentService {
 
     const access = await this.accessService.getAccessContext(
       comment.researchProjectId,
-      userId,
+      userId
     );
 
     if (!this.accessService.canDeleteComment(access, comment.userId)) {
-      throw new ForbiddenException('You do not have permission to delete this comment');
+      throw new ForbiddenException(
+        'You do not have permission to delete this comment'
+      );
     }
 
     await this.prisma.comment.update({
@@ -310,7 +371,7 @@ export class CommentService {
       'comment_deleted',
       {
         comment_id: commentId,
-      },
+      }
     );
 
     await this.publishCommentDeleted(comment.researchProjectId, commentId);
@@ -323,7 +384,10 @@ export class CommentService {
   /**
    * Publish comment created event to Redis
    */
-  private async publishCommentCreated(researchProjectId: string, comment: any): Promise<void> {
+  private async publishCommentCreated(
+    researchProjectId: string,
+    comment: CommentWithUser
+  ): Promise<void> {
     try {
       const message = {
         type: 'comment:created',
@@ -337,14 +401,16 @@ export class CommentService {
           created_at: comment.createdAt.toISOString(),
           user: {
             id: comment.user.id,
-            name: `${comment.user.firstName || ''} ${comment.user.lastName || ''}`.trim() || null,
+            name:
+              `${comment.user.firstName || ''} ${comment.user.lastName || ''}`.trim() ||
+              null,
             email: comment.user.email,
           },
         },
         timestamp: new Date().toISOString(),
       };
 
-      await createCollaborationOutboxEvent(this.prisma as any, {
+      await createCollaborationOutboxEvent(this.prisma, {
         idempotencyKey: `comment-${comment.id}-created-redis`,
         aggregateType: 'comment',
         aggregateId: comment.id,
@@ -355,20 +421,26 @@ export class CommentService {
         },
       });
     } catch (error) {
-      console.error('Failed to publish comment created event:', error);
+      this.logger.error(
+        'Failed to publish comment created event:',
+        error instanceof Error ? error.stack : String(error)
+      );
     }
   }
 
   private async publishNotificationCommentCreated(
     researchProjectId: string,
-    comment: any,
+    comment: CommentWithUser
   ): Promise<void> {
     try {
       const actorName =
-        `${comment.user.firstName || ''} ${comment.user.lastName || ''}`.trim() || null;
+        `${comment.user.firstName || ''} ${comment.user.lastName || ''}`.trim() ||
+        null;
 
       // Keep preview short; notification UIs should not render full comments.
-      const preview = String(comment.content || '').trim().slice(0, 160);
+      const preview = String(comment.content || '')
+        .trim()
+        .slice(0, 160);
 
       await this.notifications.notifyProjectMembersCommentCreated({
         researchProjectId,
@@ -380,18 +452,22 @@ export class CommentService {
         commentPreview: preview,
       });
     } catch (error) {
-      console.error('Failed to publish comment notification:', error);
+      this.logger.error(
+        'Failed to publish comment notification:',
+        error instanceof Error ? error.stack : String(error)
+      );
     }
   }
 
   private async publishNotificationMentions(
     researchProjectId: string,
-    comment: any,
-    commentText: string,
+    comment: CommentWithUser,
+    commentText: string
   ): Promise<void> {
     try {
       const actorName =
-        `${comment.user.firstName || ''} ${comment.user.lastName || ''}`.trim() || null;
+        `${comment.user.firstName || ''} ${comment.user.lastName || ''}`.trim() ||
+        null;
 
       await this.notifications.notifyMentionsInComment({
         researchProjectId,
@@ -403,14 +479,20 @@ export class CommentService {
         commentText,
       });
     } catch (error) {
-      console.error('Failed to publish mention notifications:', error);
+      this.logger.error(
+        'Failed to publish mention notifications:',
+        error instanceof Error ? error.stack : String(error)
+      );
     }
   }
 
   /**
    * Publish comment updated event to Redis
    */
-  private async publishCommentUpdated(researchProjectId: string, comment: any): Promise<void> {
+  private async publishCommentUpdated(
+    researchProjectId: string,
+    comment: CommentWithUser
+  ): Promise<void> {
     try {
       const message = {
         type: 'comment:updated',
@@ -423,14 +505,16 @@ export class CommentService {
           updated_at: comment.updatedAt.toISOString(),
           user: {
             id: comment.user.id,
-            name: `${comment.user.firstName || ''} ${comment.user.lastName || ''}`.trim() || null,
+            name:
+              `${comment.user.firstName || ''} ${comment.user.lastName || ''}`.trim() ||
+              null,
             email: comment.user.email,
           },
         },
         timestamp: new Date().toISOString(),
       };
 
-      await createCollaborationOutboxEvent(this.prisma as any, {
+      await createCollaborationOutboxEvent(this.prisma, {
         idempotencyKey: `comment-${comment.id}-updated-${comment.updatedAt.getTime()}-redis`,
         aggregateType: 'comment',
         aggregateId: comment.id,
@@ -441,14 +525,20 @@ export class CommentService {
         },
       });
     } catch (error) {
-      console.error('Failed to publish comment updated event:', error);
+      this.logger.error(
+        'Failed to publish comment updated event:',
+        error instanceof Error ? error.stack : String(error)
+      );
     }
   }
 
   /**
    * Publish comment deleted event to Redis
    */
-  private async publishCommentDeleted(researchProjectId: string, commentId: string): Promise<void> {
+  private async publishCommentDeleted(
+    researchProjectId: string,
+    commentId: string
+  ): Promise<void> {
     try {
       const message = {
         type: 'comment:deleted',
@@ -459,7 +549,7 @@ export class CommentService {
         timestamp: new Date().toISOString(),
       };
 
-      await createCollaborationOutboxEvent(this.prisma as any, {
+      await createCollaborationOutboxEvent(this.prisma, {
         idempotencyKey: `comment-${commentId}-deleted-redis`,
         aggregateType: 'comment',
         aggregateId: commentId,
@@ -470,7 +560,10 @@ export class CommentService {
         },
       });
     } catch (error) {
-      console.error('Failed to publish comment deleted event:', error);
+      this.logger.error(
+        'Failed to publish comment deleted event:',
+        error instanceof Error ? error.stack : String(error)
+      );
     }
   }
 }
