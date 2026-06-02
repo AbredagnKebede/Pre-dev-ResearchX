@@ -79,9 +79,9 @@ export class FilesService {
   ) {}
 
   /**
-   * Validate content-type against allowlist
-   * @param contentType MIME type to validate
-   * @throws BadRequestException if content-type is not allowed
+   * @throws BadRequestException if content-type is missing or not in the
+   * upload allowlist. Returns the normalized (lowercased, parameter-stripped)
+   * type so the stored value and the S3 policy agree.
    */
   private validateContentType(contentType: string): string {
     if (typeof contentType !== 'string' || !contentType.trim()) {
@@ -329,8 +329,7 @@ export class FilesService {
     const uniqueId = uuidv4();
     const s3Key = `attachments/${dto.research_project_id}/${uniqueId}${fileExtension}`;
 
-    let attachment;
-    attachment = await this.withPendingUploadCapLock(
+    const attachment = await this.withPendingUploadCapLock(
       userId,
       dto.research_project_id,
       async () => {
