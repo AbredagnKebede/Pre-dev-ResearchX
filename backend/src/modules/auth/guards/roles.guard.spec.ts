@@ -47,7 +47,7 @@ describe('RolesGuard', () => {
       createContext({
         id: 'user-1',
         tier: 'enterprise',
-      }),
+      })
     );
 
     expect(allowed).toBe(true);
@@ -60,7 +60,7 @@ describe('RolesGuard', () => {
       createContext({
         id: 'user-1',
         tier: 'basic',
-      }),
+      })
     );
 
     expect(allowed).toBe(false);
@@ -73,7 +73,7 @@ describe('RolesGuard', () => {
       createContext({
         id: 'user-1',
         subscriptions: [{ tier: 'premium', status: 'active' }],
-      }),
+      })
     );
 
     expect(allowed).toBe(true);
