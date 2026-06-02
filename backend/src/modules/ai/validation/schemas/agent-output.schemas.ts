@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { coerceStringArray } from '../coercions';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Step 9 — Strict Zod Migration (Stages 9a + 9b)
@@ -50,7 +51,7 @@ function coerceNumeric(value: unknown): unknown {
  */
 const coercedNumberOrString = z.preprocess(
   coerceNumeric,
-  z.union([z.number(), z.string()]),
+  z.union([z.number(), z.string()])
 );
 
 const coercedNumber = z.preprocess(coerceNumeric, z.number());
@@ -64,11 +65,23 @@ const VAGUE_SENTINEL_VALUES = new Set([
   'analysis completed',
 ]);
 
-const nonEmptyString = z.string().trim().min(1).refine(
-  (value) => !VAGUE_SENTINEL_VALUES.has(value.toLowerCase()),
-  'Field must contain specific content, not a vague placeholder.',
-);
-const stringArray = z.array(nonEmptyString);
+const nonEmptyString = z
+  .string()
+  .trim()
+  .min(1)
+  .refine(
+    value => !VAGUE_SENTINEL_VALUES.has(value.toLowerCase()),
+    'Field must contain specific content, not a vague placeholder.'
+  );
+// All string-list fields coerce a single prose string (and `null`) into an
+// array before validating — see `coerceStringArray`. LLMs on json_object mode
+// routinely return one paragraph for a list field; without coercion that is a
+// hard contract failure on otherwise-usable output. Every `stringArray` site
+// is used with `.default([])`/`.optional()`/bare (never chained with
+// `.min`/`.max`), so wrapping in `z.preprocess` is behaviour-preserving for
+// well-formed array input and strictly more lenient for the known mistake.
+const stringArray = z.preprocess(coerceStringArray, z.array(nonEmptyString));
+const stringKeyRecord = z.record(z.string(), z.unknown());
 
 export const EvidenceConfidenceSchema = z.enum(['low', 'medium', 'high']);
 
@@ -91,54 +104,58 @@ export const EvidenceSourceRefSchema = z.object({
 const EvidenceContractBaseSchema = z.object({
   sources: z.array(EvidenceSourceRefSchema).min(1),
   claims: z.array(EvidenceClaimSchema).min(1),
-  assumptions: z.array(nonEmptyString).default([]),
-  limitations: z.array(nonEmptyString).default([]),
+  assumptions: stringArray.default([]),
+  limitations: stringArray.default([]),
   data_freshness: nonEmptyString,
   confidence: EvidenceConfidenceSchema,
 });
 
-export const EvidenceContractSchema = EvidenceContractBaseSchema.superRefine((value, ctx) => {
-  const sourceIds = new Set<string>();
+export const EvidenceContractSchema = EvidenceContractBaseSchema.superRefine(
+  (value, ctx) => {
+    const sourceIds = new Set<string>();
 
-  value.sources.forEach((source, index) => {
-    if (sourceIds.has(source.id)) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['sources', index, 'id'],
-        message: `Duplicate evidence source ID "${source.id}".`,
-      });
-    }
-    sourceIds.add(source.id);
-
-    if (!source.url) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['sources', index, 'url'],
-        message: 'Evidence source URL is required when source metadata is available.',
-      });
-    }
-
-    if (!source.retrieved_at) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['sources', index, 'retrieved_at'],
-        message: 'Evidence source retrieved_at is required for current/web sources.',
-      });
-    }
-  });
-
-  value.claims.forEach((claim, claimIndex) => {
-    claim.evidence_ids.forEach((evidenceId, evidenceIndex) => {
-      if (!sourceIds.has(evidenceId)) {
+    value.sources.forEach((source, index) => {
+      if (sourceIds.has(source.id)) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          path: ['claims', claimIndex, 'evidence_ids', evidenceIndex],
-          message: `Claim references unknown source ID "${evidenceId}".`,
+          path: ['sources', index, 'id'],
+          message: `Duplicate evidence source ID "${source.id}".`,
+        });
+      }
+      sourceIds.add(source.id);
+
+      if (!source.url) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['sources', index, 'url'],
+          message:
+            'Evidence source URL is required when source metadata is available.',
+        });
+      }
+
+      if (!source.retrieved_at) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['sources', index, 'retrieved_at'],
+          message:
+            'Evidence source retrieved_at is required for current/web sources.',
         });
       }
     });
-  });
-});
+
+    value.claims.forEach((claim, claimIndex) => {
+      claim.evidence_ids.forEach((evidenceId, evidenceIndex) => {
+        if (!sourceIds.has(evidenceId)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['claims', claimIndex, 'evidence_ids', evidenceIndex],
+            message: `Claim references unknown source ID "${evidenceId}".`,
+          });
+        }
+      });
+    });
+  }
+);
 
 const evidenceFields = {
   claims: EvidenceContractBaseSchema.shape.claims.optional(),
@@ -172,26 +189,34 @@ export const EngineeringOutputSchema = z
     development_timeline: z.object({
       mvp: z.string().optional(),
       full_product: z.string().optional(),
-      phases: z.array(z.object({
-        phase: z.string().optional(),
-        duration: z.string().optional(),
-        deliverables: stringArray.default([]),
-      })).optional(),
+      phases: z
+        .array(
+          z.object({
+            phase: z.string().optional(),
+            duration: z.string().optional(),
+            deliverables: stringArray.default([]),
+          })
+        )
+        .optional(),
     }),
-    team_requirements: z.object({
-      developers: coercedNumberOrString.optional(),
-      designers: coercedNumberOrString.optional(),
-      devops: coercedNumberOrString.optional(),
-      qa: coercedNumberOrString.optional(),
-      skills_required: stringArray.optional(),
-    }).optional(),
+    team_requirements: z
+      .object({
+        developers: coercedNumberOrString.optional(),
+        designers: coercedNumberOrString.optional(),
+        devops: coercedNumberOrString.optional(),
+        qa: coercedNumberOrString.optional(),
+        skills_required: stringArray.optional(),
+      })
+      .optional(),
     technical_risks: z.array(riskEntry).optional(),
-    architecture_recommendations: z.object({
-      pattern: z.string().optional(),
-      scalability_approach: z.string().optional(),
-      security_considerations: stringArray.optional(),
-      performance_optimizations: stringArray.optional(),
-    }).optional(),
+    architecture_recommendations: z
+      .object({
+        pattern: z.string().optional(),
+        scalability_approach: z.string().optional(),
+        security_considerations: stringArray.optional(),
+        performance_optimizations: stringArray.optional(),
+      })
+      .optional(),
     ...evidenceFields,
   })
   .passthrough()
@@ -201,12 +226,17 @@ export const EngineeringOutputSchema = z
     // which produced empty markdown sections in the report.
     const ts = value.tech_stack;
     const stackPopulated =
-      ts.frontend.length + ts.backend.length + ts.database.length + ts.infrastructure.length > 0;
+      ts.frontend.length +
+        ts.backend.length +
+        ts.database.length +
+        ts.infrastructure.length >
+      0;
     if (!stackPopulated) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['tech_stack'],
-        message: 'tech_stack must populate at least one of frontend/backend/database/infrastructure',
+        message:
+          'tech_stack must populate at least one of frontend/backend/database/infrastructure',
       });
     }
   });
@@ -223,7 +253,7 @@ export const FinanceOutputSchema = z
         total: z.string().optional(),
         initial_investment: z.string().optional(),
         monthly_operating: z.string().optional(),
-        breakdown: z.record(z.string(), z.unknown()).optional(),
+        breakdown: stringKeyRecord.optional(),
         break_even_months: coercedNumberOrString.optional(),
       }),
     ]),
@@ -233,19 +263,25 @@ export const FinanceOutputSchema = z
       year_3: coercedNumberOrString.optional(),
       assumptions: stringArray.optional(),
     }),
-    funding_options: z.array(z.object({
-      type: nonEmptyString,
-      amount_range: z.string().optional(),
-      pros: stringArray.default([]),
-      cons: stringArray.default([]),
-      suitability: z.string().optional(),
-    })).optional(),
+    funding_options: z
+      .array(
+        z.object({
+          type: nonEmptyString,
+          amount_range: z.string().optional(),
+          pros: stringArray.default([]),
+          cons: stringArray.default([]),
+          suitability: z.string().optional(),
+        })
+      )
+      .optional(),
     profitability_timeline: z.string().optional(),
-    break_even_analysis: z.object({
-      break_even_point: z.string().optional(),
-      break_even_months: coercedNumberOrString.optional(),
-      key_assumptions: stringArray.optional(),
-    }).optional(),
+    break_even_analysis: z
+      .object({
+        break_even_point: z.string().optional(),
+        break_even_months: coercedNumberOrString.optional(),
+        key_assumptions: stringArray.optional(),
+      })
+      .optional(),
     ...evidenceFields,
   })
   .passthrough()
@@ -258,7 +294,8 @@ export const FinanceOutputSchema = z
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['revenue_projections'],
-        message: 'revenue_projections must include at least one of year_1/year_2/year_3',
+        message:
+          'revenue_projections must include at least one of year_1/year_2/year_3',
       });
     }
   });
@@ -269,9 +306,9 @@ export const FinanceOutputSchema = z
 
 export const MarketingOutputSchema = z
   .object({
-    go_to_market_strategy: z.union([z.string().min(10), z.record(z.unknown())]),
+    go_to_market_strategy: z.union([z.string().min(10), stringKeyRecord]),
     marketing_channels: z.array(z.unknown()).min(1),
-    messaging_framework: z.union([z.string().min(10), z.record(z.unknown())]),
+    messaging_framework: z.union([z.string().min(10), stringKeyRecord]),
     growth_tactics: z.array(z.unknown()).optional(),
     budget_allocation: z.unknown().optional(),
     ...evidenceFields,
@@ -284,25 +321,36 @@ export const MarketingOutputSchema = z
 
 export const MarketIntelligenceOutputSchema = z
   .object({
-    competitors: z.array(z.object({
-      name: nonEmptyString,
-      description: z.string().optional(),
-      market_position: z.string().optional(),
-    })).default([]),
-    market_size: z.union([z.string(), z.object({
-      current: z.string().optional(),
-      projected: z.string().optional(),
-      cagr: z.string().optional(),
-    })]).optional(),
+    competitors: z
+      .array(
+        z.object({
+          name: nonEmptyString,
+          description: z.string().optional(),
+          market_position: z.string().optional(),
+        })
+      )
+      .default([]),
+    market_size: z
+      .union([
+        z.string(),
+        z.object({
+          current: z.string().optional(),
+          projected: z.string().optional(),
+          cagr: z.string().optional(),
+        }),
+      ])
+      .optional(),
     growth_rate: z.string().optional(),
     market_gaps: stringArray.optional(),
     trends: stringArray.optional(),
-    swot_analysis: z.object({
-      strengths: stringArray.default([]),
-      weaknesses: stringArray.default([]),
-      opportunities: stringArray.default([]),
-      threats: stringArray.default([]),
-    }).optional(),
+    swot_analysis: z
+      .object({
+        strengths: stringArray.default([]),
+        weaknesses: stringArray.default([]),
+        opportunities: stringArray.default([]),
+        threats: stringArray.default([]),
+      })
+      .optional(),
     ...evidenceFields,
   })
   .passthrough()
@@ -313,7 +361,8 @@ export const MarketIntelligenceOutputSchema = z
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['competitors'],
-        message: 'market intelligence must surface either competitors or market_size',
+        message:
+          'market intelligence must surface either competitors or market_size',
       });
     }
   });
@@ -365,7 +414,7 @@ export const BackupOutputSchema = z
 
 export const OsintOutputSchema = z
   .object({
-    ip_analysis: z.union([nonEmptyString, z.record(z.unknown())]),
+    ip_analysis: z.union([nonEmptyString, stringKeyRecord]),
     funding_opportunities: z.array(z.unknown()).optional(),
     hiring_signals: z.unknown().optional(),
     sentiment_analysis: z.unknown().optional(),
@@ -387,15 +436,17 @@ const riskMatrixEntry = z.object({
 export const RiskAnalysisOutputSchema = z
   .object({
     identified_risks: z.array(riskEntry).min(1),
-    risk_probability: z.union([z.string(), z.record(z.unknown())]),
+    risk_probability: z.union([z.string(), stringKeyRecord]),
     mitigation_strategies: z.array(z.unknown()).optional(),
     contingency_plans: z.array(z.unknown()).optional(),
-    risk_matrix: z.object({
-      description: z.string().optional(),
-      high_priority: z.array(riskMatrixEntry).optional(),
-      medium_priority: z.array(riskMatrixEntry).optional(),
-      low_priority: z.array(riskMatrixEntry).optional(),
-    }).optional(),
+    risk_matrix: z
+      .object({
+        description: z.string().optional(),
+        high_priority: z.array(riskMatrixEntry).optional(),
+        medium_priority: z.array(riskMatrixEntry).optional(),
+        low_priority: z.array(riskMatrixEntry).optional(),
+      })
+      .optional(),
     ...evidenceFields,
   })
   .passthrough();
@@ -406,9 +457,9 @@ export const RiskAnalysisOutputSchema = z
 
 export const ConsumerPsychologyOutputSchema = z
   .object({
-    target_audience: z.union([nonEmptyString, z.record(z.unknown())]),
+    target_audience: z.union([nonEmptyString, stringKeyRecord]),
     pain_points: z.array(z.unknown()).min(1),
-    psychographics: z.union([nonEmptyString, z.record(z.unknown())]),
+    psychographics: z.union([nonEmptyString, stringKeyRecord]),
     behavior_patterns: z.array(z.unknown()).optional(),
     user_personas: z.array(z.unknown()).optional(),
     ...evidenceFields,
@@ -454,23 +505,34 @@ export type CoverageTag = (typeof COVERAGE_TAGS)[number];
 export const CoverageTagSchema = z.enum(COVERAGE_TAGS);
 
 export const TaskDecompositionSchema = z.object({
-  tasks: z.array(z.object({
-    task_id: z.string().optional(),
-    task_name: nonEmptyString,
-    assigned_agent: nonEmptyString,
-    coverage_tags: z.array(CoverageTagSchema).optional(),
-    metadata: z.object({
-      estimated_time_minutes: coercedNumber.optional(),
-      complexity: z.enum(['simple', 'moderate', 'complex']).optional(),
-      priority: z.enum(['high', 'medium', 'low']).optional(),
-      dependencies: stringArray.optional(),
-      success_criteria: z.string().optional(),
-    }).optional(),
-  })).min(2).max(12),
-  dependencies: z.array(z.object({
-    task_id: z.string(),
-    depends_on: stringArray,
-  })).optional(),
+  tasks: z
+    .array(
+      z.object({
+        task_id: z.string().optional(),
+        task_name: nonEmptyString,
+        assigned_agent: nonEmptyString,
+        coverage_tags: z.array(CoverageTagSchema).optional(),
+        metadata: z
+          .object({
+            estimated_time_minutes: coercedNumber.optional(),
+            complexity: z.enum(['simple', 'moderate', 'complex']).optional(),
+            priority: z.enum(['high', 'medium', 'low']).optional(),
+            dependencies: stringArray.optional(),
+            success_criteria: z.string().optional(),
+          })
+          .optional(),
+      })
+    )
+    .min(2)
+    .max(12),
+  dependencies: z
+    .array(
+      z.object({
+        task_id: z.string(),
+        depends_on: stringArray,
+      })
+    )
+    .optional(),
   estimated_total_time_minutes: coercedNumber.optional(),
   execution_order: stringArray.optional(),
 });
@@ -480,17 +542,25 @@ export const TaskDecompositionSchema = z.object({
 // ─────────────────────────────────────────────────────────────────────────────
 
 export const HolisticAnalysisSchema = z.object({
-  gaps: z.array(z.object({
-    type: z.string().optional(),
-    description: z.string().optional(),
-    affected_sections: stringArray.optional(),
-  })).default([]),
+  gaps: z
+    .array(
+      z.object({
+        type: z.string().optional(),
+        description: z.string().optional(),
+        affected_sections: stringArray.optional(),
+      })
+    )
+    .default([]),
   cross_references: z.array(z.unknown()).default([]),
   thematic_connections: z.array(z.unknown()).default([]),
-  coherence_issues: z.array(z.object({
-    severity: z.string().optional(),
-    description: z.string().optional(),
-  })).default([]),
+  coherence_issues: z
+    .array(
+      z.object({
+        severity: z.string().optional(),
+        description: z.string().optional(),
+      })
+    )
+    .default([]),
 });
 
 const benchmarkReasoningEntry = z.object({
