@@ -5,7 +5,6 @@ import { LLMProvider } from '../interfaces/llm-provider.interface';
 import {
   ChatParams,
   ChatResponse,
-  EmbedParams,
   EmbedResponse,
   LLMProviderName,
 } from '../types/llm.types';
@@ -15,6 +14,7 @@ import {
   LLMServiceUnavailableError,
   LLMTimeoutError,
   LLMValidationError,
+  toProviderError,
 } from '../errors/llm.errors';
 
 @Injectable()
@@ -27,11 +27,14 @@ export class AnthropicProvider implements LLMProvider {
   constructor(private configService: ConfigService) {
     const apiKey = this.configService.get<string>('ANTHROPIC_API_KEY');
     if (!apiKey) {
-      this.logger.warn('ANTHROPIC_API_KEY not configured. Anthropic provider will be disabled.');
+      this.logger.warn(
+        'ANTHROPIC_API_KEY not configured. Anthropic provider will be disabled.'
+      );
       return;
     }
 
-    this.defaultChatModel = this.configService.get<string>('ANTHROPIC_MODEL') || 'claude-sonnet-3.5';
+    this.defaultChatModel =
+      this.configService.get<string>('ANTHROPIC_MODEL') || 'claude-opus-4-8';
 
     this.client = new Anthropic({
       apiKey,
@@ -55,18 +58,21 @@ export class AnthropicProvider implements LLMProvider {
 
   async chat(params: ChatParams): Promise<ChatResponse> {
     if (!this.client) {
-      throw new LLMProviderError('Anthropic client not initialized', 'anthropic');
+      throw new LLMProviderError(
+        'Anthropic client not initialized',
+        'anthropic'
+      );
     }
 
     try {
       const model = params.model || this.defaultChatModel;
       const timeout = params.timeout || this.timeout;
-      const systemMessage = params.messages.find((msg) => msg.role === 'system');
-      const userMessages = params.messages.filter((msg) => msg.role !== 'system');
+      const systemMessage = params.messages.find(msg => msg.role === 'system');
+      const userMessages = params.messages.filter(msg => msg.role !== 'system');
 
       // Use AbortController for per-request timeout if custom timeout is provided
       const controller = params.timeout ? new AbortController() : undefined;
-      const timeoutId = params.timeout 
+      const timeoutId = params.timeout
         ? setTimeout(() => controller?.abort(), timeout)
         : undefined;
 
@@ -76,24 +82,25 @@ export class AnthropicProvider implements LLMProvider {
           max_tokens: params.max_tokens || 4096,
           temperature: params.temperature,
           system: systemMessage?.content,
-          messages: userMessages.map((msg) => ({
+          messages: userMessages.map(msg => ({
             role: msg.role === 'assistant' ? 'assistant' : 'user',
             content: msg.content,
           })),
-          tools: params.tools?.map((tool) => ({
+          tools: params.tools?.map(tool => ({
             name: tool.function.name,
             description: tool.function.description,
             input_schema: tool.function.parameters,
-          })) as any,
+          })) as Anthropic.Tool[],
         },
-        { signal: controller?.signal },
+        { signal: controller?.signal }
       );
 
       if (timeoutId) {
         clearTimeout(timeoutId);
       }
 
-      const content = response.content[0]?.type === 'text' ? response.content[0].text : '';
+      const content =
+        response.content[0]?.type === 'text' ? response.content[0].text : '';
       const usage = response.usage;
 
       return {
@@ -106,19 +113,23 @@ export class AnthropicProvider implements LLMProvider {
         model: response.model,
         provider: 'anthropic',
       };
-    } catch (error: any) {
+    } catch (error: unknown) {
       throw this.handleError(error, params.timeout);
     }
   }
 
-  async embed(_params: EmbedParams): Promise<EmbedResponse> {
+  async embed(): Promise<EmbedResponse> {
     throw new LLMProviderError(
       'Anthropic does not support embeddings. Use OpenAI or Google provider.',
-      'anthropic',
+      'anthropic'
     );
   }
 
-  async checkHealth(): Promise<{ healthy: boolean; responseTimeMs?: number; error?: string }> {
+  async checkHealth(): Promise<{
+    healthy: boolean;
+    responseTimeMs?: number;
+    error?: string;
+  }> {
     if (!this.client) {
       return { healthy: false, error: 'Client not initialized' };
     }
@@ -126,48 +137,63 @@ export class AnthropicProvider implements LLMProvider {
     try {
       const startTime = Date.now();
       await this.client.messages.create({
-        model: 'claude-3-haiku-20240307',
+        model: 'claude-haiku-4-5',
         max_tokens: 10,
         messages: [{ role: 'user', content: 'test' }],
       });
       const responseTimeMs = Date.now() - startTime;
       return { healthy: true, responseTimeMs };
-    } catch (error: any) {
-      if (error.status === 401 || error.status === 403) {
+    } catch (error: unknown) {
+      const e = toProviderError(error);
+      if (e.status === 401 || e.status === 403) {
         return { healthy: false, error: 'Invalid API key' };
       }
       return {
         healthy: false,
-        error: error.message || 'Health check failed',
+        error: e.message || 'Health check failed',
       };
     }
   }
 
-  private handleError(error: any, timeout?: number): Error {
+  private handleError(error: unknown, timeout?: number): Error {
+    const e = toProviderError(error);
+    const cause = error instanceof Error ? error : undefined;
     const effectiveTimeout = timeout || this.timeout;
-    if (error.code === 'ECONNABORTED' || error.message?.includes('timeout') || error.name === 'AbortError') {
-      return new LLMTimeoutError('anthropic', effectiveTimeout, error);
+    if (
+      e.code === 'ECONNABORTED' ||
+      e.message?.includes('timeout') ||
+      e.name === 'AbortError'
+    ) {
+      return new LLMTimeoutError('anthropic', effectiveTimeout, cause);
     }
 
-    if (error.status === 429) {
-      const retryAfter = error.response?.headers?.['retry-after'];
-      return new LLMRateLimitError('anthropic', retryAfter ? parseInt(retryAfter) : undefined, error);
+    if (e.status === 429) {
+      const retryAfter = e.response?.headers?.['retry-after'];
+      return new LLMRateLimitError(
+        'anthropic',
+        typeof retryAfter === 'string' ? parseInt(retryAfter) : undefined,
+        cause
+      );
     }
 
-    if (error.status === 503 || error.status === 502 || error.status === 500) {
-      return new LLMServiceUnavailableError('anthropic', error);
+    if (e.status === 503 || e.status === 502 || e.status === 500) {
+      return new LLMServiceUnavailableError('anthropic', cause);
     }
 
-    if (error.status >= 400 && error.status < 500) {
-      return new LLMValidationError('anthropic', error.message || 'Validation error', error.status, error);
+    if (e.status !== undefined && e.status >= 400 && e.status < 500) {
+      return new LLMValidationError(
+        'anthropic',
+        e.message || 'Validation error',
+        e.status,
+        cause
+      );
     }
 
     return new LLMProviderError(
-      error.message || 'Unknown error',
+      e.message || 'Unknown error',
       'anthropic',
-      error.status,
-      error,
+      e.status,
+      cause
     );
   }
 }
-
