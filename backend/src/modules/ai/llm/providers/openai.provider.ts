@@ -15,6 +15,7 @@ import {
   LLMServiceUnavailableError,
   LLMTimeoutError,
   LLMValidationError,
+  toProviderError,
 } from '../errors/llm.errors';
 
 @Injectable()
@@ -28,11 +29,14 @@ export class OpenAIProvider implements LLMProvider {
   constructor(private configService: ConfigService) {
     const apiKey = this.configService.get<string>('OPENAI_API_KEY');
     if (!apiKey) {
-      this.logger.warn('OPENAI_API_KEY not configured. OpenAI provider will be disabled.');
+      this.logger.warn(
+        'OPENAI_API_KEY not configured. OpenAI provider will be disabled.'
+      );
       return;
     }
 
-    this.defaultChatModel = this.configService.get<string>('OPENAI_MODEL') || 'gpt-4-turbo';
+    this.defaultChatModel =
+      this.configService.get<string>('OPENAI_MODEL') || 'gpt-4-turbo';
 
     this.client = new OpenAI({
       apiKey,
@@ -62,27 +66,29 @@ export class OpenAIProvider implements LLMProvider {
     try {
       const model = params.model || this.defaultChatModel;
       const timeout = params.timeout || this.timeout;
-      
+
       // Use AbortController for per-request timeout if custom timeout is provided
       const controller = params.timeout ? new AbortController() : undefined;
-      const timeoutId = params.timeout 
+      const timeoutId = params.timeout
         ? setTimeout(() => controller?.abort(), timeout)
         : undefined;
 
       const response = await this.client.chat.completions.create(
         {
           model,
-          messages: params.messages.map((msg) => ({
+          messages: params.messages.map(msg => ({
             role: msg.role,
             content: msg.content,
           })),
           temperature: params.temperature,
           max_tokens: params.max_tokens,
-          response_format: params.response_format as any,
-          tools: params.tools as any,
-          tool_choice: params.tool_choice as any,
+          response_format:
+            params.response_format as OpenAI.Chat.Completions.ChatCompletionCreateParams['response_format'],
+          tools: params.tools as OpenAI.Chat.Completions.ChatCompletionTool[],
+          tool_choice:
+            params.tool_choice as OpenAI.Chat.Completions.ChatCompletionToolChoiceOption,
         },
-        { signal: controller?.signal },
+        { signal: controller?.signal }
       );
 
       if (timeoutId) {
@@ -101,10 +107,11 @@ export class OpenAIProvider implements LLMProvider {
         },
         model: response.model,
         provider: 'openai',
-        tool_calls: response.choices[0]?.message?.tool_calls as any,
+        tool_calls: response.choices[0]?.message
+          ?.tool_calls as ChatResponse['tool_calls'],
         finish_reason: response.choices[0]?.finish_reason ?? undefined,
       };
-    } catch (error: any) {
+    } catch (error: unknown) {
       throw this.handleError(error, params.timeout);
     }
   }
@@ -123,7 +130,7 @@ export class OpenAIProvider implements LLMProvider {
         input,
       });
 
-      const embeddings = response.data.map((item) => item.embedding);
+      const embeddings = response.data.map(item => item.embedding);
       const usage = response.usage;
 
       return {
@@ -134,12 +141,16 @@ export class OpenAIProvider implements LLMProvider {
         model: response.model,
         provider: 'openai',
       };
-    } catch (error: any) {
+    } catch (error: unknown) {
       throw this.handleError(error);
     }
   }
 
-  async checkHealth(): Promise<{ healthy: boolean; responseTimeMs?: number; error?: string }> {
+  async checkHealth(): Promise<{
+    healthy: boolean;
+    responseTimeMs?: number;
+    error?: string;
+  }> {
     if (!this.client) {
       return { healthy: false, error: 'Client not initialized' };
     }
@@ -149,39 +160,53 @@ export class OpenAIProvider implements LLMProvider {
       await this.client.models.list();
       const responseTimeMs = Date.now() - startTime;
       return { healthy: true, responseTimeMs };
-    } catch (error: any) {
+    } catch (error: unknown) {
       return {
         healthy: false,
-        error: error.message || 'Health check failed',
+        error: toProviderError(error).message || 'Health check failed',
       };
     }
   }
 
-  private handleError(error: any, timeout?: number): Error {
+  private handleError(error: unknown, timeout?: number): Error {
+    const e = toProviderError(error);
+    const cause = error instanceof Error ? error : undefined;
     const effectiveTimeout = timeout || this.timeout;
-    if (error.code === 'ECONNABORTED' || error.message?.includes('timeout') || error.name === 'AbortError') {
-      return new LLMTimeoutError('openai', effectiveTimeout, error);
+    if (
+      e.code === 'ECONNABORTED' ||
+      e.message?.includes('timeout') ||
+      e.name === 'AbortError'
+    ) {
+      return new LLMTimeoutError('openai', effectiveTimeout, cause);
     }
 
-    if (error.status === 429) {
-      const retryAfter = error.response?.headers?.['retry-after'];
-      return new LLMRateLimitError('openai', retryAfter ? parseInt(retryAfter) : undefined, error);
+    if (e.status === 429) {
+      const retryAfter = e.response?.headers?.['retry-after'];
+      return new LLMRateLimitError(
+        'openai',
+        typeof retryAfter === 'string' ? parseInt(retryAfter) : undefined,
+        cause
+      );
     }
 
-    if (error.status === 503 || error.status === 502 || error.status === 500) {
-      return new LLMServiceUnavailableError('openai', error);
+    if (e.status === 503 || e.status === 502 || e.status === 500) {
+      return new LLMServiceUnavailableError('openai', cause);
     }
 
-    if (error.status >= 400 && error.status < 500) {
-      return new LLMValidationError('openai', error.message || 'Validation error', error.status, error);
+    if (e.status !== undefined && e.status >= 400 && e.status < 500) {
+      return new LLMValidationError(
+        'openai',
+        e.message || 'Validation error',
+        e.status,
+        cause
+      );
     }
 
     return new LLMProviderError(
-      error.message || 'Unknown error',
+      e.message || 'Unknown error',
       'openai',
-      error.status,
-      error,
+      e.status,
+      cause
     );
   }
 }
-
