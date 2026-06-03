@@ -31,4 +31,3 @@ import { DeadLetterQueue } from './dead-letter.queue';
   ],
 })
 export class QueuesModule {}
-
