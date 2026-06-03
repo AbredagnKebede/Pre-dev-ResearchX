@@ -17,7 +17,9 @@ const SCHEDULER_LOCK_KEY = 'retention:scheduler:leader-lock';
 const SCHEDULER_LOCK_TTL_MS = 5 * 60 * 1000;
 
 @Injectable()
-export class RetentionSchedulerService implements OnModuleInit, OnModuleDestroy {
+export class RetentionSchedulerService
+  implements OnModuleInit, OnModuleDestroy
+{
   private readonly logger = new Logger(RetentionSchedulerService.name);
   private backstopStartTimeout: NodeJS.Timeout | null = null;
   private backstopInterval: NodeJS.Timeout | null = null;
@@ -25,7 +27,7 @@ export class RetentionSchedulerService implements OnModuleInit, OnModuleDestroy 
   constructor(
     private readonly retentionQueue: RetentionQueue,
     private readonly prisma: PrismaService,
-    private readonly redis: RedisService,
+    private readonly redis: RedisService
   ) {}
 
   async onModuleInit() {
@@ -52,7 +54,10 @@ export class RetentionSchedulerService implements OnModuleInit, OnModuleDestroy 
     }
   }
 
-  private async runWithSchedulerLock(reason: string, work: () => Promise<void>): Promise<void> {
+  private async runWithSchedulerLock(
+    reason: string,
+    work: () => Promise<void>
+  ): Promise<void> {
     const token = uuidv4();
     const acquired = await this.redis
       .getClient()
@@ -60,7 +65,9 @@ export class RetentionSchedulerService implements OnModuleInit, OnModuleDestroy 
 
     if (acquired !== 'OK') {
       retentionSchedulerMetrics.recordLockResult('skipped');
-      this.logger.log(`Retention scheduler lock not acquired for ${reason}; another instance is active`);
+      this.logger.log(
+        `Retention scheduler lock not acquired for ${reason}; another instance is active`
+      );
       return;
     }
 
@@ -68,20 +75,23 @@ export class RetentionSchedulerService implements OnModuleInit, OnModuleDestroy 
     try {
       await work();
     } finally {
-      await this.redis.getClient().eval(
-        "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
-        1,
-        SCHEDULER_LOCK_KEY,
-        token,
-      );
+      await this.redis
+        .getClient()
+        .eval(
+          "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+          1,
+          SCHEDULER_LOCK_KEY,
+          token
+        );
     }
   }
 
   private async scheduleDailyBatchCleanupJobs() {
     for (const tier of RETENTION_TIERS) {
       const jobId = `retention-batch-${tier}`;
-      const existingJobs = await this.retentionQueue.cleanupQueue.getRepeatableJobs();
-      const existingJob = existingJobs.find((job) => job.id === jobId);
+      const existingJobs =
+        await this.retentionQueue.cleanupQueue.getRepeatableJobs();
+      const existingJob = existingJobs.find(job => job.id === jobId);
       let shouldAddJob = !existingJob;
 
       if (
@@ -89,7 +99,9 @@ export class RetentionSchedulerService implements OnModuleInit, OnModuleDestroy 
         ((existingJob as { pattern?: string }).pattern !== '0 2 * * *' ||
           (existingJob as { tz?: string }).tz !== 'UTC')
       ) {
-        await this.retentionQueue.cleanupQueue.removeRepeatableByKey(existingJob.key);
+        await this.retentionQueue.cleanupQueue.removeRepeatableByKey(
+          existingJob.key
+        );
         shouldAddJob = true;
       }
 
@@ -112,7 +124,7 @@ export class RetentionSchedulerService implements OnModuleInit, OnModuleDestroy 
             pattern: '0 2 * * *',
             tz: 'UTC',
           },
-        },
+        }
       );
     }
 
@@ -122,9 +134,13 @@ export class RetentionSchedulerService implements OnModuleInit, OnModuleDestroy 
   private scheduleDailyHardDeleteBackstop() {
     const msUntilNextRun = this.getMsUntilNextUtcRun(2, 5);
     this.backstopStartTimeout = setTimeout(() => {
-      void this.runWithSchedulerLock('hard-delete backstop', () => this.runHardDeleteBackstop());
+      void this.runWithSchedulerLock('hard-delete backstop', () =>
+        this.runHardDeleteBackstop()
+      );
       this.backstopInterval = setInterval(() => {
-        void this.runWithSchedulerLock('hard-delete backstop', () => this.runHardDeleteBackstop());
+        void this.runWithSchedulerLock('hard-delete backstop', () =>
+          this.runHardDeleteBackstop()
+        );
       }, DAILY_INTERVAL_MS);
     }, msUntilNextRun);
   }
@@ -154,12 +170,14 @@ export class RetentionSchedulerService implements OnModuleInit, OnModuleDestroy 
         },
         {
           jobId,
-        },
+        }
       );
     }
 
     if (eligibleUsers.length > 0) {
-      this.logger.log(`Enqueued ${eligibleUsers.length} hard-delete backstop jobs`);
+      this.logger.log(
+        `Enqueued ${eligibleUsers.length} hard-delete backstop jobs`
+      );
     }
   }
 
