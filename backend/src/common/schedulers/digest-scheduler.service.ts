@@ -17,13 +17,16 @@ export class DigestSchedulerService implements OnModuleInit {
   }
 
   private async scheduleWeeklyDigest() {
-    const existingJobs = await this.digestsQueue.digestsQueue.getRepeatableJobs();
+    const existingJobs =
+      await this.digestsQueue.digestsQueue.getRepeatableJobs();
     const existingJob = existingJobs.find(
-      (job) => job.id === 'weekly-digest-all-users',
+      job => job.id === 'weekly-digest-all-users'
     );
 
     if (existingJob) {
-      await this.digestsQueue.digestsQueue.removeRepeatableByKey(existingJob.key);
+      await this.digestsQueue.digestsQueue.removeRepeatableByKey(
+        existingJob.key
+      );
     }
 
     await this.digestsQueue.digestsQueue.add(
@@ -35,7 +38,7 @@ export class DigestSchedulerService implements OnModuleInit {
           pattern: '0 9 * * 1',
           tz: 'UTC',
         },
-      },
+      }
     );
 
     this.logger.log('Scheduled weekly digest job (every Monday at 9 AM UTC)');
