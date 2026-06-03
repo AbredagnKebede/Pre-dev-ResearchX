@@ -26,7 +26,11 @@ import type { KeyLease, KeyOutcome } from './key-pool.types';
 
 // ─── Fakes & helpers ───────────────────────────────────────────────────────
 
-type EvalImpl = (script: string, numKeys: number, ...argv: string[]) => Promise<unknown>;
+type EvalImpl = (
+  script: string,
+  numKeys: number,
+  ...argv: string[]
+) => Promise<unknown>;
 
 interface FakeRedis {
   eval: jest.Mock<Promise<unknown>, Parameters<EvalImpl>>;
@@ -35,7 +39,7 @@ interface FakeRedis {
 function makeFakeRedis(evalImpl?: EvalImpl): FakeRedis {
   return {
     eval: jest.fn(
-      evalImpl ?? (async () => [0, '', '0,0,0,0,0', -1]),
+      evalImpl ?? (async () => [0, '', '0,0,0,0,0', -1])
     ) as FakeRedis['eval'],
   };
 }
@@ -57,12 +61,12 @@ function makeMetricSink() {
       increment: (
         name: string,
         labels?: Record<string, string | number | boolean | undefined>,
-        value?: number,
+        value?: number
       ) => calls.increment.push({ name, labels, value }),
       setGauge: (
         name: string,
         value: number,
-        labels?: Record<string, string | number | boolean | undefined>,
+        labels?: Record<string, string | number | boolean | undefined>
       ) => calls.gauge.push({ name, value, labels }),
     },
   };
@@ -105,7 +109,10 @@ function emptyConfig(): KeyPoolConfig {
 describe('classifyError', () => {
   it('maps LLMRateLimitError → rate_limited with retryAfter', () => {
     const err = new LLMRateLimitError('google', 30);
-    expect(classifyError(err)).toEqual({ kind: 'rate_limited', retryAfterSec: 30 });
+    expect(classifyError(err)).toEqual({
+      kind: 'rate_limited',
+      retryAfterSec: 30,
+    });
   });
 
   it('maps LLMResourceLimitError(credits) → insufficient_credits (key-level)', () => {
@@ -133,22 +140,30 @@ describe('classifyError', () => {
   });
 
   it('maps LLMProviderValidationError 401 → auth_failed', () => {
-    expect(classifyError(new LLMProviderValidationError('google', 'unauth', 401))).toEqual({
+    expect(
+      classifyError(new LLMProviderValidationError('google', 'unauth', 401))
+    ).toEqual({
       kind: 'auth_failed',
     });
   });
 
   it('maps LLMProviderValidationError 403 → auth_failed', () => {
-    expect(classifyError(new LLMProviderValidationError('google', 'forbidden', 403))).toEqual({
+    expect(
+      classifyError(new LLMProviderValidationError('google', 'forbidden', 403))
+    ).toEqual({
       kind: 'auth_failed',
     });
   });
 
   it('maps LLMProviderValidationError 400/422 → permanent_failure (do not blame the key)', () => {
-    expect(classifyError(new LLMProviderValidationError('google', 'bad', 400))).toEqual({
+    expect(
+      classifyError(new LLMProviderValidationError('google', 'bad', 400))
+    ).toEqual({
       kind: 'permanent_failure',
     });
-    expect(classifyError(new LLMProviderValidationError('google', 'bad', 422))).toEqual({
+    expect(
+      classifyError(new LLMProviderValidationError('google', 'bad', 422))
+    ).toEqual({
       kind: 'permanent_failure',
     });
   });
@@ -189,7 +204,10 @@ describe('LLMKeyPoolService.leaseKey', () => {
   it('returns null when the provider has no keys configured', async () => {
     const redis = makeFakeRedis();
     const svc = new LLMKeyPoolService({ redis, config: emptyConfig() });
-    const lease = await svc.leaseKey('google', { model: 'gemini-1.5-flash', perKeyRpmCap: 12 });
+    const lease = await svc.leaseKey('google', {
+      model: 'gemini-1.5-flash',
+      perKeyRpmCap: 12,
+    });
     expect(lease).toBeNull();
     expect(redis.eval).not.toHaveBeenCalled();
   });
@@ -216,8 +234,11 @@ describe('LLMKeyPoolService.leaseKey', () => {
     expect(metrics.calls.increment).toContainEqual(
       expect.objectContaining({
         name: 'llm_keypool_lease_total',
-        labels: expect.objectContaining({ outcome: 'success', key_id: chosenKeyId }),
-      }),
+        labels: expect.objectContaining({
+          outcome: 'success',
+          key_id: chosenKeyId,
+        }),
+      })
     );
   });
 
@@ -230,13 +251,16 @@ describe('LLMKeyPoolService.leaseKey', () => {
       metrics: metrics.sink,
     });
 
-    const lease = await svc.leaseKey('google', { model: 'gemini-1.5-flash', perKeyRpmCap: 12 });
+    const lease = await svc.leaseKey('google', {
+      model: 'gemini-1.5-flash',
+      perKeyRpmCap: 12,
+    });
     expect(lease).toBeNull();
     expect(metrics.calls.increment).toContainEqual(
       expect.objectContaining({
         name: 'llm_keypool_lease_total',
         labels: expect.objectContaining({ outcome: 'exhausted' }),
-      }),
+      })
     );
   });
 
@@ -291,9 +315,18 @@ describe('LLMKeyPoolService.leaseKey', () => {
       logger: logger.sink,
     });
 
-    const first = await svc.leaseKey('google', { model: 'gemini-1.5-flash', perKeyRpmCap: 12 });
-    const second = await svc.leaseKey('google', { model: 'gemini-1.5-flash', perKeyRpmCap: 12 });
-    const third = await svc.leaseKey('google', { model: 'gemini-1.5-flash', perKeyRpmCap: 12 });
+    const first = await svc.leaseKey('google', {
+      model: 'gemini-1.5-flash',
+      perKeyRpmCap: 12,
+    });
+    const second = await svc.leaseKey('google', {
+      model: 'gemini-1.5-flash',
+      perKeyRpmCap: 12,
+    });
+    const third = await svc.leaseKey('google', {
+      model: 'gemini-1.5-flash',
+      perKeyRpmCap: 12,
+    });
 
     expect(first!.source).toBe('fail_open');
     expect(second!.source).toBe('fail_open');
@@ -301,10 +334,14 @@ describe('LLMKeyPoolService.leaseKey', () => {
     expect([first!.slot, second!.slot, third!.slot]).toEqual([0, 1, 2]);
 
     const degradedCalls = metrics.calls.increment.filter(
-      (c) => c.name === 'llm_keypool_redis_degraded_total',
+      c => c.name === 'llm_keypool_redis_degraded_total'
     );
     expect(degradedCalls).toHaveLength(3);
-    expect(logger.lines.some((l) => l.level === 'warn' && l.message.includes('degraded'))).toBe(true);
+    expect(
+      logger.lines.some(
+        l => l.level === 'warn' && l.message.includes('degraded')
+      )
+    ).toBe(true);
   });
 
   it('returns null when Lua reports a key_id that is not in the loaded config (inconsistency guard)', async () => {
@@ -316,9 +353,14 @@ describe('LLMKeyPoolService.leaseKey', () => {
       logger: logger.sink,
     });
 
-    const lease = await svc.leaseKey('google', { model: 'gemini-1.5-flash', perKeyRpmCap: 12 });
+    const lease = await svc.leaseKey('google', {
+      model: 'gemini-1.5-flash',
+      perKeyRpmCap: 12,
+    });
     expect(lease).toBeNull();
-    expect(logger.lines.some((l) => l.message.includes('inconsistency'))).toBe(true);
+    expect(logger.lines.some(l => l.message.includes('inconsistency'))).toBe(
+      true
+    );
   });
 
   it('encodes the daily cap into ARGV when provided', async () => {
@@ -345,7 +387,10 @@ describe('LLMKeyPoolService.leaseKey', () => {
 // =============================================================================
 
 describe('LLMKeyPoolService.reportOutcome', () => {
-  function leaseFor(provider: 'google' | 'groq' | 'openrouter', keyId: string): KeyLease {
+  function leaseFor(
+    provider: 'google' | 'groq' | 'openrouter',
+    keyId: string
+  ): KeyLease {
     return {
       provider,
       keyId,
@@ -361,7 +406,9 @@ describe('LLMKeyPoolService.reportOutcome', () => {
     const redis = makeFakeRedis(async () => 'available');
     const svc = new LLMKeyPoolService({ redis, config: configWithKeys() });
 
-    await svc.reportOutcome(leaseFor('google', 'abc12345'), { kind: 'success' });
+    await svc.reportOutcome(leaseFor('google', 'abc12345'), {
+      kind: 'success',
+    });
 
     const argv = redis.eval.mock.calls[0]!.slice(2) as string[];
     expect(argv[2]).toBe('success');
@@ -385,14 +432,22 @@ describe('LLMKeyPoolService.reportOutcome', () => {
   it('sends outcome=auth_failed and logs a CRITICAL warning', async () => {
     const redis = makeFakeRedis(async () => 'revoked');
     const logger = makeLogger();
-    const svc = new LLMKeyPoolService({ redis, config: configWithKeys(), logger: logger.sink });
+    const svc = new LLMKeyPoolService({
+      redis,
+      config: configWithKeys(),
+      logger: logger.sink,
+    });
 
-    await svc.reportOutcome(leaseFor('google', 'abc12345'), { kind: 'auth_failed' });
+    await svc.reportOutcome(leaseFor('google', 'abc12345'), {
+      kind: 'auth_failed',
+    });
 
-    expect((redis.eval.mock.calls[0]![2] as string)).toBe('google');
-    expect(logger.lines.some((l) => l.level === 'warn' && l.message.includes('CRITICAL'))).toBe(
-      true,
-    );
+    expect(redis.eval.mock.calls[0]![2] as string).toBe('google');
+    expect(
+      logger.lines.some(
+        l => l.level === 'warn' && l.message.includes('CRITICAL')
+      )
+    ).toBe(true);
   });
 
   it('sends outcome=insufficient_credits for 402-class errors', async () => {
@@ -439,18 +494,21 @@ describe('LLMKeyPoolService.reportOutcome', () => {
     });
 
     await expect(
-      svc.reportOutcome(leaseFor('google', 'abc12345'), { kind: 'success' }),
+      svc.reportOutcome(leaseFor('google', 'abc12345'), { kind: 'success' })
     ).resolves.toBeUndefined();
 
     expect(
       metrics.calls.increment.some(
-        (c) =>
-          c.name === 'llm_keypool_redis_degraded_total' && c.labels?.op === 'report',
-      ),
+        c =>
+          c.name === 'llm_keypool_redis_degraded_total' &&
+          c.labels?.op === 'report'
+      )
     ).toBe(true);
-    expect(logger.lines.some((l) => l.level === 'warn' && l.message.includes('reportOutcome'))).toBe(
-      true,
-    );
+    expect(
+      logger.lines.some(
+        l => l.level === 'warn' && l.message.includes('reportOutcome')
+      )
+    ).toBe(true);
   });
 
   it('emits outcome metric labelled with provider + outcome + key_id', async () => {
@@ -475,7 +533,7 @@ describe('LLMKeyPoolService.reportOutcome', () => {
           outcome: 'rate_limited',
           key_id: 'xyz98765',
         }),
-      }),
+      })
     );
   });
 });
@@ -490,15 +548,15 @@ describe('LLMKeyPoolService.withKey', () => {
       leaseSequence: Array<{ ok: 0 | 1; keyId: string } | { degraded: true }>;
       report?: (...argv: string[]) => string;
       snapshot?: [number, number, number, number, number, number];
-    }> = {},
+    }> = {}
   ) {
     const config = configWithKeys();
     const allKeys = config.providers.get('google')!.keys;
-    const defaultSeq = allKeys.map((k) => ({ ok: 1 as const, keyId: k.id }));
+    const defaultSeq = allKeys.map(k => ({ ok: 1 as const, keyId: k.id }));
     const seq = overrides.leaseSequence ?? defaultSeq;
 
     let leaseIdx = 0;
-    const redis = makeFakeRedis(async (script) => {
+    const redis = makeFakeRedis(async script => {
       if (script.includes("redis.call('INCR', chosenPrefix .. ':inflight')")) {
         const item = seq[leaseIdx++];
         if (!item) return [0, '', '3,0,3,0,0', 30];
@@ -506,7 +564,7 @@ describe('LLMKeyPoolService.withKey', () => {
         if (item.ok === 0) return [0, '', '3,0,3,0,0', 30];
         return [1, item.keyId, '3,2,1,0,0', 0];
       }
-      if (script.includes("DECR")) {
+      if (script.includes('DECR')) {
         return overrides.report?.(...[]) ?? 'available';
       }
       if (script.includes('return {total')) {
@@ -530,8 +588,8 @@ describe('LLMKeyPoolService.withKey', () => {
     const { svc, redis } = setupSvc();
     const result = await svc.withKey(
       'google',
-      async (lease) => ({ ok: true, used: lease.keyId }),
-      { model: 'gemini-1.5-flash', perKeyRpmCap: 12 },
+      async lease => ({ ok: true, used: lease.keyId }),
+      { model: 'gemini-1.5-flash', perKeyRpmCap: 12 }
     );
 
     expect(result.ok).toBe(true);
@@ -546,20 +604,20 @@ describe('LLMKeyPoolService.withKey', () => {
 
     const result = await svc.withKey(
       'google',
-      async (lease) => {
+      async lease => {
         used.push(lease.keyId);
         if (used.length === 1) {
           throw new LLMRateLimitError('google', 10);
         }
         return 'ok';
       },
-      { model: 'gemini-1.5-flash', perKeyRpmCap: 12 },
+      { model: 'gemini-1.5-flash', perKeyRpmCap: 12 }
     );
 
     expect(result).toBe('ok');
     expect(used).toHaveLength(2);
     expect(used[0]).not.toBe(used[1]);
-    expect(keys.map((k) => k.id)).toEqual(expect.arrayContaining(used));
+    expect(keys.map(k => k.id)).toEqual(expect.arrayContaining(used));
   });
 
   it('retries with a different key when fn throws LLMTimeoutError', async () => {
@@ -573,7 +631,7 @@ describe('LLMKeyPoolService.withKey', () => {
         if (attempts < 3) throw new LLMTimeoutError('google', 30000);
         return 'ok';
       },
-      { model: 'gemini-1.5-flash', perKeyRpmCap: 12 },
+      { model: 'gemini-1.5-flash', perKeyRpmCap: 12 }
     );
 
     expect(result).toBe('ok');
@@ -592,8 +650,8 @@ describe('LLMKeyPoolService.withKey', () => {
           attempts++;
           throw err;
         },
-        { model: 'gemini-1.5-flash', perKeyRpmCap: 12 },
-      ),
+        { model: 'gemini-1.5-flash', perKeyRpmCap: 12 }
+      )
     ).rejects.toBe(err);
 
     expect(attempts).toBe(1);
@@ -611,8 +669,8 @@ describe('LLMKeyPoolService.withKey', () => {
           attempts++;
           throw err;
         },
-        { model: 'gemini-1.5-flash', perKeyRpmCap: 12 },
-      ),
+        { model: 'gemini-1.5-flash', perKeyRpmCap: 12 }
+      )
     ).rejects.toBe(err);
 
     expect(attempts).toBe(1);
@@ -632,8 +690,8 @@ describe('LLMKeyPoolService.withKey', () => {
           attempts++;
           throw err;
         },
-        { model: 'gemini-1.5-flash', perKeyRpmCap: 12 },
-      ),
+        { model: 'gemini-1.5-flash', perKeyRpmCap: 12 }
+      )
     ).rejects.toBe(err);
 
     expect(attempts).toBe(1);
@@ -649,7 +707,7 @@ describe('LLMKeyPoolService.withKey', () => {
         attempts++;
         throw new LLMRateLimitError('google', 10);
       },
-      { model: 'gemini-1.5-flash', perKeyRpmCap: 12 },
+      { model: 'gemini-1.5-flash', perKeyRpmCap: 12 }
     );
 
     await expect(promise).rejects.toBeInstanceOf(LLMProviderKeysExhaustedError);
@@ -665,7 +723,7 @@ describe('LLMKeyPoolService.withKey', () => {
         async () => {
           throw new LLMRateLimitError('google', 5);
         },
-        { model: 'gemini-1.5-flash', perKeyRpmCap: 12 },
+        { model: 'gemini-1.5-flash', perKeyRpmCap: 12 }
       );
       fail('expected to throw');
     } catch (err) {
@@ -684,7 +742,7 @@ describe('LLMKeyPoolService.withKey', () => {
         async () => {
           throw inner;
         },
-        { model: 'gemini-1.5-flash', perKeyRpmCap: 12 },
+        { model: 'gemini-1.5-flash', perKeyRpmCap: 12 }
       );
       fail('expected to throw');
     } catch (err) {
@@ -700,7 +758,7 @@ describe('LLMKeyPoolService.withKey', () => {
       svc.withKey('google', async () => 'unused', {
         model: 'gemini-1.5-flash',
         perKeyRpmCap: 12,
-      }),
+      })
     ).rejects.toBeInstanceOf(LLMProviderKeysExhaustedError);
     expect(redis.eval).not.toHaveBeenCalled();
   });
@@ -716,8 +774,8 @@ describe('LLMKeyPoolService.withKey', () => {
           attempts++;
           throw new LLMRateLimitError('google', 5);
         },
-        { model: 'gemini-1.5-flash', perKeyRpmCap: 12, maxAttempts: 2 },
-      ),
+        { model: 'gemini-1.5-flash', perKeyRpmCap: 12, maxAttempts: 2 }
+      )
     ).rejects.toBeInstanceOf(LLMProviderKeysExhaustedError);
 
     expect(attempts).toBe(2);
@@ -734,8 +792,8 @@ describe('LLMKeyPoolService.withKey', () => {
           attempts++;
           throw new LLMRateLimitError('google', 5);
         },
-        { model: 'gemini-1.5-flash', perKeyRpmCap: 12, maxAttempts: 99 },
-      ),
+        { model: 'gemini-1.5-flash', perKeyRpmCap: 12, maxAttempts: 99 }
+      )
     ).rejects.toBeInstanceOf(LLMProviderKeysExhaustedError);
 
     expect(attempts).toBe(3); // capped at config size
@@ -776,21 +834,21 @@ describe('LLMKeyPoolService.getSnapshot', () => {
 
     const gauges = metrics.calls.gauge;
     expect(
-      gauges.find((g) => g.name === 'llm_keypool_keys_total' && g.value === 5),
+      gauges.find(g => g.name === 'llm_keypool_keys_total' && g.value === 5)
     ).toBeTruthy();
     expect(
-      gauges.find((g) => g.name === 'llm_keypool_keys_available' && g.value === 2),
+      gauges.find(g => g.name === 'llm_keypool_keys_available' && g.value === 2)
     ).toBeTruthy();
     expect(
-      gauges.find((g) => g.name === 'llm_keypool_keys_cooling' && g.value === 2),
+      gauges.find(g => g.name === 'llm_keypool_keys_cooling' && g.value === 2)
     ).toBeTruthy();
     expect(
-      gauges.find((g) => g.name === 'llm_keypool_keys_long_cool' && g.value === 1),
+      gauges.find(g => g.name === 'llm_keypool_keys_long_cool' && g.value === 1)
     ).toBeTruthy();
     expect(
-      gauges.find((g) => g.name === 'llm_keypool_keys_revoked' && g.value === 0),
+      gauges.find(g => g.name === 'llm_keypool_keys_revoked' && g.value === 0)
     ).toBeTruthy();
-    gauges.forEach((g) => expect(g.labels).toEqual({ provider: 'google' }));
+    gauges.forEach(g => expect(g.labels).toEqual({ provider: 'google' }));
   });
 
   it('returns optimistic counts (everything available) when Redis errors', async () => {
@@ -811,9 +869,10 @@ describe('LLMKeyPoolService.getSnapshot', () => {
     expect(snap.cooling).toBe(0);
     expect(
       metrics.calls.increment.some(
-        (c) =>
-          c.name === 'llm_keypool_redis_degraded_total' && c.labels?.op === 'snapshot',
-      ),
+        c =>
+          c.name === 'llm_keypool_redis_degraded_total' &&
+          c.labels?.op === 'snapshot'
+      )
     ).toBe(true);
   });
 
@@ -842,7 +901,10 @@ describe('LLMKeyPoolService.getSnapshot', () => {
 describe('LLMKeyPoolService.isEnabled', () => {
   it('returns the config.enabled flag', () => {
     const redis = makeFakeRedis();
-    const svcEnabled = new LLMKeyPoolService({ redis, config: configWithKeys() });
+    const svcEnabled = new LLMKeyPoolService({
+      redis,
+      config: configWithKeys(),
+    });
     expect(svcEnabled.isEnabled()).toBe(true);
 
     const svcDisabled = new LLMKeyPoolService({ redis, config: emptyConfig() });
@@ -857,7 +919,7 @@ describe('LLMKeyPoolService.isEnabled', () => {
 describe('LLMKeyPoolService.getKeyDetails', () => {
   it('returns one row per configured key with parsed numeric fields', async () => {
     const config = configWithKeys();
-    const keyIds = config.providers.get('google')!.keys.map((k) => k.id);
+    const keyIds = config.providers.get('google')!.keys.map(k => k.id);
     const redis = makeFakeRedis(async () =>
       keyIds.map((id, i) => [
         id,
@@ -868,7 +930,7 @@ describe('LLMKeyPoolService.getKeyDetails', () => {
         i === 0 ? '3' : '0',
         '0',
         i === 0 ? '2' : '0',
-      ]),
+      ])
     );
     const svc = new LLMKeyPoolService({ redis, config });
 
@@ -911,9 +973,10 @@ describe('LLMKeyPoolService.getKeyDetails', () => {
     expect(await svc.getKeyDetails('google')).toEqual([]);
     expect(
       metrics.calls.increment.some(
-        (c) =>
-          c.name === 'llm_keypool_redis_degraded_total' && c.labels?.op === 'details',
-      ),
+        c =>
+          c.name === 'llm_keypool_redis_degraded_total' &&
+          c.labels?.op === 'details'
+      )
     ).toBe(true);
   });
 });
@@ -963,18 +1026,22 @@ describe('LLMKeyPoolService.restoreKey', () => {
           key_id: keyId,
           previous_state: 'cooling',
         }),
-      }),
+      })
     );
-    expect(logger.lines.some((l) => l.level === 'warn' && l.message.includes('ADMIN RESTORE'))).toBe(
-      true,
-    );
+    expect(
+      logger.lines.some(
+        l => l.level === 'warn' && l.message.includes('ADMIN RESTORE')
+      )
+    ).toBe(true);
   });
 
   it('throws when the keyId is not in the loaded config (no ghost restore)', async () => {
     const redis = makeFakeRedis();
     const svc = new LLMKeyPoolService({ redis, config: configWithKeys() });
 
-    await expect(svc.restoreKey('google', 'ghost00')).rejects.toThrow(/not found/);
+    await expect(svc.restoreKey('google', 'ghost00')).rejects.toThrow(
+      /not found/
+    );
     expect(redis.eval).not.toHaveBeenCalled();
   });
 
@@ -982,7 +1049,9 @@ describe('LLMKeyPoolService.restoreKey', () => {
     const redis = makeFakeRedis();
     const svc = new LLMKeyPoolService({ redis, config: emptyConfig() });
 
-    await expect(svc.restoreKey('google', 'anything')).rejects.toThrow(/no keys configured/);
+    await expect(svc.restoreKey('google', 'anything')).rejects.toThrow(
+      /no keys configured/
+    );
   });
 });
 
@@ -995,12 +1064,12 @@ describe('LLMKeyPoolService.listConfiguredKeys', () => {
     const list = svc.listConfiguredKeys('google');
 
     expect(list).toHaveLength(3);
-    list.forEach((entry) => {
+    list.forEach(entry => {
       expect(entry).toHaveProperty('keyId');
       expect(entry).toHaveProperty('slot');
       expect(entry).not.toHaveProperty('value');
     });
-    expect(list.map((e) => e.slot).sort()).toEqual([0, 1, 2]);
+    expect(list.map(e => e.slot).sort()).toEqual([0, 1, 2]);
   });
 
   it('returns an empty array for providers without configured keys', () => {
