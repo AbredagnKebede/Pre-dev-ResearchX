@@ -1,3 +1,7 @@
+import { RetentionQueue } from '../queues/retention.queue';
+import { PrismaService } from '../prisma/prisma.service';
+import { RedisService } from '../redis/redis.service';
+
 import { RetentionSchedulerService } from './retention-scheduler.service';
 import { retentionSchedulerMetrics } from './retention-scheduler.metrics';
 
@@ -33,9 +37,9 @@ describe('RetentionSchedulerService', () => {
       eval: jest.fn().mockResolvedValue(1),
     };
     service = new RetentionSchedulerService(
-      { cleanupQueue } as any,
-      prisma as any,
-      { getClient: () => redisClient } as any,
+      { cleanupQueue } as unknown as RetentionQueue,
+      prisma as unknown as PrismaService,
+      { getClient: () => redisClient } as unknown as RedisService
     );
     retentionSchedulerMetrics.resetForTest();
   });
@@ -55,12 +59,12 @@ describe('RetentionSchedulerService', () => {
       expect.any(String),
       'PX',
       5 * 60 * 1000,
-      'NX',
+      'NX'
     );
     expect(cleanupQueue.add).toHaveBeenCalledWith(
       'retention-batch-cleanup',
       expect.objectContaining({ mode: 'batch', tier: 'free' }),
-      expect.objectContaining({ jobId: 'retention-batch-free' }),
+      expect.objectContaining({ jobId: 'retention-batch-free' })
     );
     expect(cleanupQueue.add).toHaveBeenCalledWith(
       'cleanup-user-hard-delete-backstop',
@@ -69,7 +73,7 @@ describe('RetentionSchedulerService', () => {
         user_id: 'user-1',
         hard_delete: true,
       }),
-      { jobId: 'retention-hard-delete-backstop-user-1' },
+      { jobId: 'retention-hard-delete-backstop-user-1' }
     );
     expect(retentionSchedulerMetrics.snapshot()).toMatchObject({
       'retention_scheduler_lock_total{result="acquired"}': 1,
@@ -91,9 +95,24 @@ describe('RetentionSchedulerService', () => {
 
   it('does not remove and re-add existing repeatable jobs when schedule is unchanged', async () => {
     cleanupQueue.getRepeatableJobs.mockResolvedValue([
-      { id: 'retention-batch-free', key: 'free-key', pattern: '0 2 * * *', tz: 'UTC' },
-      { id: 'retention-batch-basic', key: 'basic-key', pattern: '0 2 * * *', tz: 'UTC' },
-      { id: 'retention-batch-premium', key: 'premium-key', pattern: '0 2 * * *', tz: 'UTC' },
+      {
+        id: 'retention-batch-free',
+        key: 'free-key',
+        pattern: '0 2 * * *',
+        tz: 'UTC',
+      },
+      {
+        id: 'retention-batch-basic',
+        key: 'basic-key',
+        pattern: '0 2 * * *',
+        tz: 'UTC',
+      },
+      {
+        id: 'retention-batch-premium',
+        key: 'premium-key',
+        pattern: '0 2 * * *',
+        tz: 'UTC',
+      },
     ]);
 
     await service.onModuleInit();
@@ -102,13 +121,18 @@ describe('RetentionSchedulerService', () => {
     expect(cleanupQueue.add).not.toHaveBeenCalledWith(
       'retention-batch-cleanup',
       expect.anything(),
-      expect.anything(),
+      expect.anything()
     );
   });
 
   it('replaces repeatable jobs when the registered schedule changed', async () => {
     cleanupQueue.getRepeatableJobs.mockResolvedValue([
-      { id: 'retention-batch-free', key: 'free-key', pattern: '0 1 * * *', tz: 'UTC' },
+      {
+        id: 'retention-batch-free',
+        key: 'free-key',
+        pattern: '0 1 * * *',
+        tz: 'UTC',
+      },
     ]);
 
     await service.onModuleInit();
@@ -117,7 +141,7 @@ describe('RetentionSchedulerService', () => {
     expect(cleanupQueue.add).toHaveBeenCalledWith(
       'retention-batch-cleanup',
       expect.objectContaining({ mode: 'batch', tier: 'free' }),
-      expect.objectContaining({ jobId: 'retention-batch-free' }),
+      expect.objectContaining({ jobId: 'retention-batch-free' })
     );
   });
 
@@ -133,7 +157,7 @@ describe('RetentionSchedulerService', () => {
       expect.any(String),
       'PX',
       5 * 60 * 1000,
-      'NX',
+      'NX'
     );
 
     service.onModuleDestroy();
