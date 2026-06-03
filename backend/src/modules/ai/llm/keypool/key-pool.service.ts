@@ -437,7 +437,7 @@ export class LLMKeyPoolService {
       perKeyDailyCap?: number;
       isProbe?: boolean;
       excludeKeyIds?: ReadonlyArray<string>;
-    },
+    }
   ): Promise<KeyLease | null> {
     const providerCfg = this.config.providers.get(provider);
     if (!providerCfg || providerCfg.keys.length === 0) return null;
@@ -459,7 +459,7 @@ export class LLMKeyPoolService {
         String(PROBE_COUNTER_TTL_SEC),
         String(excludeIds.length),
         ...excludeIds,
-        ...providerCfg.keys.map((k) => k.id),
+        ...providerCfg.keys.map(k => k.id),
       ];
 
       const result = (await this.redis.eval(LUA_LEASE_KEY, 0, ...argv)) as [
@@ -479,10 +479,10 @@ export class LLMKeyPoolService {
         return null;
       }
 
-      const descriptor = providerCfg.keys.find((k) => k.id === chosenKeyId);
+      const descriptor = providerCfg.keys.find(k => k.id === chosenKeyId);
       if (!descriptor) {
         this.logger.warn(
-          `KeyPool inconsistency: leased key_id ${chosenKeyId} not in config for ${provider}`,
+          `KeyPool inconsistency: leased key_id ${chosenKeyId} not in config for ${provider}`
         );
         return null;
       }
@@ -506,7 +506,7 @@ export class LLMKeyPoolService {
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       this.logger.warn(
-        `KeyPool leaseKey degraded for ${provider}; using in-memory round-robin. ${msg}`,
+        `KeyPool leaseKey degraded for ${provider}; using in-memory round-robin. ${msg}`
       );
       this.metrics?.increment('llm_keypool_redis_degraded_total', {
         provider,
@@ -532,7 +532,7 @@ export class LLMKeyPoolService {
 
     if (outcome.kind === 'auth_failed') {
       this.logger.warn(
-        `KeyPool CRITICAL: key ${lease.provider}/${lease.keyId} revoked (auth_failed); restore via admin endpoint after env-fix`,
+        `KeyPool CRITICAL: key ${lease.provider}/${lease.keyId} revoked (auth_failed); restore via admin endpoint after env-fix`
       );
     }
 
@@ -540,7 +540,7 @@ export class LLMKeyPoolService {
 
     try {
       const retryAfter =
-        outcome.kind === 'rate_limited' ? outcome.retryAfterSec ?? 0 : 0;
+        outcome.kind === 'rate_limited' ? (outcome.retryAfterSec ?? 0) : 0;
       const argv = [
         lease.provider,
         lease.keyId,
@@ -560,16 +560,16 @@ export class LLMKeyPoolService {
       const newState = (await this.redis.eval(
         LUA_REPORT_OUTCOME,
         0,
-        ...argv,
+        ...argv
       )) as string;
 
       this.logger.debug(
-        `KeyPool ${lease.provider}/${lease.keyId} ${outcome.kind} → ${newState}`,
+        `KeyPool ${lease.provider}/${lease.keyId} ${outcome.kind} → ${newState}`
       );
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       this.logger.warn(
-        `KeyPool reportOutcome degraded for ${lease.provider}/${lease.keyId}; transition lost. ${msg}`,
+        `KeyPool reportOutcome degraded for ${lease.provider}/${lease.keyId}; transition lost. ${msg}`
       );
       this.metrics?.increment('llm_keypool_redis_degraded_total', {
         provider: lease.provider,
@@ -598,7 +598,7 @@ export class LLMKeyPoolService {
     }
 
     try {
-      const argv = [provider, ...providerCfg.keys.map((k) => k.id)];
+      const argv = [provider, ...providerCfg.keys.map(k => k.id)];
       const result = (await this.redis.eval(LUA_SNAPSHOT, 0, ...argv)) as [
         number,
         number,
@@ -616,15 +616,23 @@ export class LLMKeyPoolService {
       // would be cleaner but adds a cross-process timer that we don't yet
       // need — `GET /admin/llm/keys` is polled by dashboards anyway.
       this.metrics?.setGauge?.('llm_keypool_keys_total', total, { provider });
-      this.metrics?.setGauge?.('llm_keypool_keys_available', available, { provider });
-      this.metrics?.setGauge?.('llm_keypool_keys_cooling', cooling, { provider });
-      this.metrics?.setGauge?.('llm_keypool_keys_long_cool', long_cool, { provider });
-      this.metrics?.setGauge?.('llm_keypool_keys_revoked', revoked, { provider });
+      this.metrics?.setGauge?.('llm_keypool_keys_available', available, {
+        provider,
+      });
+      this.metrics?.setGauge?.('llm_keypool_keys_cooling', cooling, {
+        provider,
+      });
+      this.metrics?.setGauge?.('llm_keypool_keys_long_cool', long_cool, {
+        provider,
+      });
+      this.metrics?.setGauge?.('llm_keypool_keys_revoked', revoked, {
+        provider,
+      });
 
       return { provider, total, available, cooling, long_cool, revoked };
     } catch (error) {
       this.logger.warn(
-        `KeyPool snapshot degraded for ${provider}; reporting optimistic counts.`,
+        `KeyPool snapshot degraded for ${provider}; reporting optimistic counts.`
       );
       this.metrics?.increment('llm_keypool_redis_degraded_total', {
         provider,
@@ -655,8 +663,12 @@ export class LLMKeyPoolService {
     if (!providerCfg || providerCfg.keys.length === 0) return [];
 
     try {
-      const argv = [provider, ...providerCfg.keys.map((k) => k.id)];
-      const rows = (await this.redis.eval(LUA_KEY_DETAILS, 0, ...argv)) as Array<
+      const argv = [provider, ...providerCfg.keys.map(k => k.id)];
+      const rows = (await this.redis.eval(
+        LUA_KEY_DETAILS,
+        0,
+        ...argv
+      )) as Array<
         [string, string, string, string, string, string, string, string]
       >;
 
@@ -679,12 +691,12 @@ export class LLMKeyPoolService {
           failures: Number.parseInt(failures, 10),
           probeAttempts: Number.parseInt(probeAttempts, 10),
           consecutive429: Number.parseInt(consecutive429, 10),
-        }),
+        })
       );
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       this.logger.warn(
-        `KeyPool getKeyDetails degraded for ${provider}; admin runbook will show no data. ${msg}`,
+        `KeyPool getKeyDetails degraded for ${provider}; admin runbook will show no data. ${msg}`
       );
       this.metrics?.increment('llm_keypool_redis_degraded_total', {
         provider,
@@ -706,26 +718,28 @@ export class LLMKeyPoolService {
    */
   async restoreKey(
     provider: LLMProviderName,
-    keyId: string,
+    keyId: string
   ): Promise<KeyRestoreResult> {
     const providerCfg = this.config.providers.get(provider);
     if (!providerCfg || providerCfg.keys.length === 0) {
       throw new Error(`KeyPool: provider ${provider} has no keys configured`);
     }
-    const known = providerCfg.keys.find((k) => k.id === keyId);
+    const known = providerCfg.keys.find(k => k.id === keyId);
     if (!known) {
-      throw new Error(`KeyPool: key_id ${keyId} not found for provider ${provider}`);
+      throw new Error(
+        `KeyPool: key_id ${keyId} not found for provider ${provider}`
+      );
     }
 
     const previousState = (await this.redis.eval(
       LUA_RESTORE_KEY,
       0,
       provider,
-      keyId,
+      keyId
     )) as string;
 
     this.logger.warn(
-      `KeyPool ADMIN RESTORE: ${provider}/${keyId} state ${previousState} → available (manual override)`,
+      `KeyPool ADMIN RESTORE: ${provider}/${keyId} state ${previousState} → available (manual override)`
     );
     this.metrics?.increment('llm_keypool_admin_restore_total', {
       provider,
@@ -747,10 +761,12 @@ export class LLMKeyPoolService {
    * a "what keys does this process know about" view without reaching into
    * the raw secret material.
    */
-  listConfiguredKeys(provider: LLMProviderName): Array<{ keyId: string; slot: number }> {
+  listConfiguredKeys(
+    provider: LLMProviderName
+  ): Array<{ keyId: string; slot: number }> {
     const providerCfg = this.config.providers.get(provider);
     if (!providerCfg) return [];
-    return providerCfg.keys.map((k) => ({ keyId: k.id, slot: k.slot }));
+    return providerCfg.keys.map(k => ({ keyId: k.id, slot: k.slot }));
   }
 
   /**
@@ -772,7 +788,7 @@ export class LLMKeyPoolService {
   async withKey<T>(
     provider: LLMProviderName,
     fn: (lease: KeyLease) => Promise<T>,
-    opts: WithKeyOptions,
+    opts: WithKeyOptions
   ): Promise<T> {
     const providerCfg = this.config.providers.get(provider);
     const total = providerCfg?.keys.length ?? 0;
@@ -832,7 +848,7 @@ export class LLMKeyPoolService {
 
   private leaseKeyFailOpen(
     provider: LLMProviderName,
-    keys: ReadonlyArray<KeyDescriptor>,
+    keys: ReadonlyArray<KeyDescriptor>
   ): KeyLease {
     const cursor = (this.failOpenCursor.get(provider) ?? 0) % keys.length;
     this.failOpenCursor.set(provider, cursor + 1);
@@ -871,7 +887,10 @@ export function classifyError(err: Error): KeyOutcome {
   if (err instanceof LLMRateLimitError) {
     return { kind: 'rate_limited', retryAfterSec: err.retryAfter };
   }
-  if (err instanceof LLMTimeoutError || err instanceof LLMServiceUnavailableError) {
+  if (
+    err instanceof LLMTimeoutError ||
+    err instanceof LLMServiceUnavailableError
+  ) {
     return { kind: 'transient_failure' };
   }
   if (err instanceof LLMProviderValidationError) {
@@ -885,7 +904,8 @@ export function classifyError(err: Error): KeyOutcome {
       return { kind: 'auth_failed' };
     }
     if (err.statusCode === 429) return { kind: 'rate_limited' };
-    if (err.statusCode && err.statusCode >= 500) return { kind: 'transient_failure' };
+    if (err.statusCode && err.statusCode >= 500)
+      return { kind: 'transient_failure' };
   }
   return { kind: 'transient_failure' };
 }
@@ -922,7 +942,7 @@ function secondsUntilUtcMidnight(): number {
     0,
     0,
     0,
-    0,
+    0
   );
   return Math.max(60, Math.floor((tomorrow - now.getTime()) / 1000));
 }
@@ -930,9 +950,9 @@ function secondsUntilUtcMidnight(): number {
 function buildDefaultLogger(): KeyPoolLoggerLike {
   const nestLogger = new Logger('LLMKeyPoolService');
   return {
-    log: (m) => nestLogger.log(m),
-    warn: (m) => nestLogger.warn(m),
-    debug: (m) => nestLogger.debug(m),
+    log: m => nestLogger.log(m),
+    warn: m => nestLogger.warn(m),
+    debug: m => nestLogger.debug(m),
   };
 }
 
