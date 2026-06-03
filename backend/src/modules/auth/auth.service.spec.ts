@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   HttpException,
   HttpStatus,
   UnauthorizedException,
@@ -134,13 +135,13 @@ describe('AuthService', () => {
       jwtService as unknown as JwtService,
       configService as unknown as ConfigService,
       notificationQueue as unknown as NotificationQueue,
-      redisService as unknown as RedisService,
+      redisService as unknown as RedisService
     );
   });
 
   it.each(['google', 'github'] as const)(
     'handles %s OAuth callback for an already linked account',
-    async (provider) => {
+    async provider => {
       const req = {
         headers: { 'user-agent': 'jest-agent' },
         ip: '127.0.0.1',
@@ -168,7 +169,7 @@ describe('AuthService', () => {
           firstName: 'OAuth',
           lastName: 'User',
         },
-        req,
+        req
       );
 
       expect(prisma.oAuthAccount.findUnique).toHaveBeenCalledWith(
@@ -179,7 +180,7 @@ describe('AuthService', () => {
               providerAccountId: 'provider-account-1',
             },
           },
-        }),
+        })
       );
       expect(result).toMatchObject({
         user: {
@@ -190,7 +191,7 @@ describe('AuthService', () => {
         access_token: 'access-token',
       });
       expect(result.refresh_token).toEqual(expect.any(String));
-    },
+    }
   );
 
   it('completes forgot password flow for existing users without leaking email existence', async () => {
@@ -212,12 +213,12 @@ describe('AuthService', () => {
           tokenHash: expect.any(String),
           expiresAt: expect.any(Date),
         }),
-      }),
+      })
     );
     expect(redisService.set).toHaveBeenCalledWith(
       expect.stringMatching(/^password_reset_token:/),
       expect.any(String),
-      3600,
+      3600
     );
     expect(notificationQueue.emailQueue.add).toHaveBeenCalledWith(
       'send-password-reset',
@@ -229,7 +230,7 @@ describe('AuthService', () => {
       }),
       expect.objectContaining({
         jobId: expect.stringMatching(/^password-reset-user-1-/),
-      }),
+      })
     );
   });
 
@@ -265,12 +266,12 @@ describe('AuthService', () => {
     };
     prisma.$transaction.mockImplementation(
       async (callback: (transactionClient: typeof tx) => Promise<void>) =>
-        callback(tx),
+        callback(tx)
     );
 
     const result = await service.resetPassword(
       resetToken,
-      'NewSecurePassword123!',
+      'NewSecurePassword123!'
     );
 
     expect(result).toEqual({ message: 'Password has been reset successfully' });
@@ -278,7 +279,7 @@ describe('AuthService', () => {
       expect.objectContaining({
         where: { id: 'user-1' },
         data: { passwordHash: expect.any(String) },
-      }),
+      })
     );
     expect(tx.passwordResetToken.update).toHaveBeenCalledWith({
       where: { id: 'password-reset-token-1' },
@@ -291,10 +292,10 @@ describe('AuthService', () => {
           revokedAt: null,
         },
         data: { revokedAt: expect.any(Date) },
-      }),
+      })
     );
     expect(redisService.delete).toHaveBeenCalledWith(
-      `password_reset_token:${tokenHash}`,
+      `password_reset_token:${tokenHash}`
     );
   });
 
@@ -328,7 +329,7 @@ describe('AuthService', () => {
     };
     prisma.$transaction.mockImplementation(
       async (callback: (transactionClient: typeof tx) => Promise<void>) =>
-        callback(tx),
+        callback(tx)
     );
 
     const result = await service.verifyEmail(verificationToken);
@@ -343,7 +344,7 @@ describe('AuthService', () => {
       data: { usedAt: expect.any(Date) },
     });
     expect(redisService.delete).toHaveBeenCalledWith(
-      `email_verification_token:${tokenHash}`,
+      `email_verification_token:${tokenHash}`
     );
   });
 
@@ -351,11 +352,11 @@ describe('AuthService', () => {
     redisService.checkRateLimit.mockResolvedValue(true);
 
     await expect(
-      service.resendVerificationEmail('rate-limit@example.com'),
+      service.resendVerificationEmail('rate-limit@example.com')
     ).rejects.toEqual(
       expect.objectContaining({
         status: HttpStatus.TOO_MANY_REQUESTS,
-      }),
+      })
     );
   });
 
@@ -370,8 +371,8 @@ describe('AuthService', () => {
       service.changePassword(
         'user-1',
         'WrongCurrentPassword!',
-        'NewSecurePassword123!',
-      ),
+        'NewSecurePassword123!'
+      )
     ).rejects.toBeInstanceOf(UnauthorizedException);
 
     expect(prisma.$transaction).not.toHaveBeenCalled();
@@ -412,7 +413,7 @@ describe('AuthService', () => {
         data: expect.objectContaining({
           familyId: '11111111-1111-1111-1111-111111111111',
         }),
-      }),
+      })
     );
     expect(result).toMatchObject({
       access_token: 'access-token',
@@ -443,9 +444,9 @@ describe('AuthService', () => {
     });
     prisma.refreshToken.updateMany.mockResolvedValue({ count: 3 });
 
-    await expect(service.refresh('reused-refresh-token', req)).rejects.toBeInstanceOf(
-      UnauthorizedException,
-    );
+    await expect(
+      service.refresh('reused-refresh-token', req)
+    ).rejects.toBeInstanceOf(UnauthorizedException);
     expect(prisma.refreshToken.updateMany).toHaveBeenCalledWith({
       where: {
         familyId: '22222222-2222-2222-2222-222222222222',
@@ -482,11 +483,13 @@ describe('AuthService', () => {
         email: 'login@example.com',
         password: 'SecurePassword123!',
       },
-      req,
+      req
     );
 
     const refreshCreateCall = prisma.refreshToken.create.mock.calls[0];
-    const familyId = refreshCreateCall?.[0]?.data?.familyId as string | undefined;
+    const familyId = refreshCreateCall?.[0]?.data?.familyId as
+      | string
+      | undefined;
     const uuidRegex =
       /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -509,18 +512,20 @@ describe('AuthService', () => {
           firstName: 'Dev',
           lastName: 'User',
         },
-        req,
-      ),
+        req
+      )
     ).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('throws 429 error when forgot-password rate limit is exceeded', async () => {
     redisService.checkRateLimit.mockResolvedValue(true);
 
-    await expect(service.forgotPassword('rate-limit@example.com')).rejects.toEqual(
+    await expect(
+      service.forgotPassword('rate-limit@example.com')
+    ).rejects.toEqual(
       expect.objectContaining({
         status: HttpStatus.TOO_MANY_REQUESTS,
-      }),
+      })
     );
   });
 
@@ -528,7 +533,7 @@ describe('AuthService', () => {
     redisService.checkRateLimit.mockResolvedValue(true);
 
     await expect(
-      service.resendVerificationEmail('another-rate-limit@example.com'),
+      service.resendVerificationEmail('another-rate-limit@example.com')
     ).rejects.toBeInstanceOf(HttpException);
   });
 
@@ -555,5 +560,491 @@ describe('AuthService', () => {
       message: 'Logged out successfully',
     });
     expect(prisma.refreshToken.findFirst).not.toHaveBeenCalled();
+  });
+
+  describe('register', () => {
+    const registerDto = {
+      email: 'new@example.com',
+      password: 'SuperSecurePassword123!',
+      firstName: 'New',
+      lastName: 'User',
+    };
+
+    function mockRegisterTransaction(createdUser: Record<string, unknown>) {
+      const tx = {
+        user: { create: jest.fn().mockResolvedValue(createdUser) },
+        emailVerificationToken: {
+          create: jest.fn().mockResolvedValue(undefined),
+        },
+        subscription: { create: jest.fn().mockResolvedValue(undefined) },
+      };
+      prisma.$transaction.mockImplementation(
+        async (cb: (client: typeof tx) => Promise<unknown>) => cb(tx)
+      );
+      return tx;
+    }
+
+    it('should_reject_when_email_already_exists_on_precheck', async () => {
+      prisma.user.findUnique.mockResolvedValue({ id: 'existing' });
+
+      await expect(service.register(registerDto)).rejects.toBeInstanceOf(
+        ConflictException
+      );
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('should_create_user_and_send_verification_after_commit', async () => {
+      prisma.user.findUnique.mockResolvedValue(null);
+      mockRegisterTransaction({
+        id: 'user-new',
+        email: registerDto.email,
+        firstName: 'New',
+        lastName: 'User',
+        emailVerified: false,
+      });
+
+      const result = await service.register(registerDto);
+
+      expect(result.user).toMatchObject({
+        id: 'user-new',
+        tier: 'free',
+        emailVerified: false,
+      });
+      expect(result.access_token).toBe('access-token');
+      // Verification side effects happen post-commit, not inside the tx.
+      expect(redisService.set).toHaveBeenCalledWith(
+        expect.stringContaining('email_verification_token:'),
+        expect.any(String),
+        24 * 60 * 60
+      );
+      expect(notificationQueue.emailQueue.add).toHaveBeenCalledWith(
+        'send-email-verification',
+        expect.objectContaining({ userId: 'user-new' }),
+        expect.any(Object)
+      );
+    });
+
+    it('should_translate_unique_constraint_race_into_conflict', async () => {
+      prisma.user.findUnique.mockResolvedValue(null);
+      prisma.$transaction.mockRejectedValue({ code: 'P2002' });
+
+      await expect(service.register(registerDto)).rejects.toBeInstanceOf(
+        ConflictException
+      );
+      expect(notificationQueue.emailQueue.add).not.toHaveBeenCalled();
+    });
+
+    it('should_rethrow_non_unique_transaction_errors', async () => {
+      prisma.user.findUnique.mockResolvedValue(null);
+      prisma.$transaction.mockRejectedValue(new Error('db exploded'));
+
+      await expect(service.register(registerDto)).rejects.toThrow(
+        'db exploded'
+      );
+    });
+  });
+
+  describe('login validation gates', () => {
+    const loginDto = { email: 'u@example.com', password: 'pw' };
+    const req = { headers: {}, ip: '127.0.0.1' } as unknown as Request;
+
+    it('should_reject_unknown_email', async () => {
+      prisma.user.findUnique.mockResolvedValue(null);
+      await expect(service.login(loginDto, req)).rejects.toThrow(
+        'Invalid email or password'
+      );
+    });
+
+    it('should_reject_inactive_account', async () => {
+      prisma.user.findUnique.mockResolvedValue({
+        id: 'u1',
+        status: 'suspended',
+        emailVerified: true,
+        passwordHash: 'h',
+        subscriptions: [],
+      });
+      await expect(service.login(loginDto, req)).rejects.toThrow(
+        'Account is not active'
+      );
+    });
+
+    it('should_reject_unverified_email', async () => {
+      prisma.user.findUnique.mockResolvedValue({
+        id: 'u1',
+        status: 'active',
+        emailVerified: false,
+        passwordHash: 'h',
+        subscriptions: [],
+      });
+      await expect(service.login(loginDto, req)).rejects.toThrow(
+        'Email is not verified'
+      );
+    });
+
+    it('should_reject_account_without_password_hash', async () => {
+      prisma.user.findUnique.mockResolvedValue({
+        id: 'u1',
+        status: 'active',
+        emailVerified: true,
+        passwordHash: null,
+        subscriptions: [],
+      });
+      await expect(service.login(loginDto, req)).rejects.toThrow(
+        'Invalid email or password'
+      );
+    });
+
+    it('should_reject_wrong_password', async () => {
+      const hash = await bcrypt.hash('correct-password', 10);
+      prisma.user.findUnique.mockResolvedValue({
+        id: 'u1',
+        status: 'active',
+        emailVerified: true,
+        passwordHash: hash,
+        subscriptions: [],
+      });
+      await expect(
+        service.login({ email: 'u@example.com', password: 'wrong' }, req)
+      ).rejects.toThrow('Invalid email or password');
+    });
+  });
+
+  describe('changePassword', () => {
+    it('should_reject_when_current_password_user_has_no_password', async () => {
+      prisma.user.findUnique.mockResolvedValue({
+        id: 'u1',
+        passwordHash: null,
+      });
+      await expect(
+        service.changePassword('u1', 'cur', 'NewSecurePassword123!')
+      ).rejects.toThrow('does not have a password set');
+    });
+
+    it('should_reject_when_new_password_too_short', async () => {
+      const hash = await bcrypt.hash('current-password', 10);
+      prisma.user.findUnique.mockResolvedValue({
+        id: 'u1',
+        passwordHash: hash,
+      });
+      await expect(
+        service.changePassword('u1', 'current-password', 'short')
+      ).rejects.toThrow('at least 12 characters');
+    });
+
+    it('should_reject_when_new_password_same_as_current', async () => {
+      const hash = await bcrypt.hash('SameSecurePassword123!', 10);
+      prisma.user.findUnique.mockResolvedValue({
+        id: 'u1',
+        passwordHash: hash,
+      });
+      await expect(
+        service.changePassword(
+          'u1',
+          'SameSecurePassword123!',
+          'SameSecurePassword123!'
+        )
+      ).rejects.toThrow('must be different');
+    });
+
+    it('should_update_password_and_revoke_sessions_on_success', async () => {
+      const hash = await bcrypt.hash('CurrentSecurePass123!', 10);
+      prisma.user.findUnique.mockResolvedValue({
+        id: 'u1',
+        passwordHash: hash,
+      });
+      const tx = {
+        user: { update: jest.fn().mockResolvedValue(undefined) },
+        refreshToken: { updateMany: jest.fn().mockResolvedValue({ count: 3 }) },
+      };
+      prisma.$transaction.mockImplementation(
+        async (cb: (client: typeof tx) => Promise<unknown>) => cb(tx)
+      );
+
+      const result = await service.changePassword(
+        'u1',
+        'CurrentSecurePass123!',
+        'BrandNewSecurePass123!'
+      );
+
+      expect(result).toEqual({ message: 'Password changed successfully' });
+      expect(tx.refreshToken.updateMany).toHaveBeenCalled();
+    });
+
+    it('should_reject_for_unknown_user', async () => {
+      prisma.user.findUnique.mockResolvedValue(null);
+      await expect(
+        service.changePassword('ghost', 'cur', 'NewSecurePassword123!')
+      ).rejects.toThrow('User not found');
+    });
+  });
+
+  describe('getCurrentUser and validateUser', () => {
+    it('should_return_profile_with_resolved_tier', async () => {
+      prisma.user.findUnique.mockResolvedValue({
+        id: 'u1',
+        email: 'u@example.com',
+        firstName: 'A',
+        lastName: 'B',
+        emailVerified: true,
+        createdAt: new Date(),
+        lastLogin: null,
+        subscriptions: [{ tier: 'premium' }],
+      });
+
+      await expect(service.getCurrentUser('u1')).resolves.toMatchObject({
+        id: 'u1',
+        tier: 'premium',
+      });
+    });
+
+    it('should_reject_unknown_current_user', async () => {
+      prisma.user.findUnique.mockResolvedValue(null);
+      await expect(service.getCurrentUser('ghost')).rejects.toThrow(
+        'User not found'
+      );
+    });
+
+    it('should_return_null_from_validateUser_for_inactive_or_missing', async () => {
+      prisma.user.findUnique.mockResolvedValueOnce(null);
+      await expect(
+        service.validateUser({ sub: 'x', email: 'e', tier: 'free' })
+      ).resolves.toBeNull();
+
+      prisma.user.findUnique.mockResolvedValueOnce({
+        id: 'u1',
+        status: 'suspended',
+        subscriptions: [],
+      });
+      await expect(
+        service.validateUser({ sub: 'u1', email: 'e', tier: 'free' })
+      ).resolves.toBeNull();
+    });
+
+    it('should_return_user_from_validateUser_for_active', async () => {
+      const activeUser = { id: 'u1', status: 'active', subscriptions: [] };
+      prisma.user.findUnique.mockResolvedValue(activeUser);
+      await expect(
+        service.validateUser({ sub: 'u1', email: 'e', tier: 'free' })
+      ).resolves.toBe(activeUser);
+    });
+  });
+
+  describe('handleOAuthCallback flows', () => {
+    const req = { headers: {}, ip: '10.0.0.1' } as unknown as Request;
+    const profile = {
+      provider: 'google',
+      providerAccountId: 'g-123',
+      email: 'oauth@example.com',
+      firstName: 'O',
+      lastName: 'Auth',
+    };
+
+    it('should_reject_when_email_is_missing', async () => {
+      await expect(
+        service.handleOAuthCallback('google', { ...profile, email: '   ' }, req)
+      ).rejects.toThrow('Email is required');
+    });
+
+    it('should_reject_github_noreply_emails', async () => {
+      await expect(
+        service.handleOAuthCallback(
+          'github',
+          { ...profile, email: 'x@users.noreply.github.com' },
+          req
+        )
+      ).rejects.toThrow('GitHub email is not public');
+    });
+
+    it('should_reject_inactive_already_linked_account', async () => {
+      prisma.oAuthAccount.findUnique.mockResolvedValue({
+        user: { id: 'u1', status: 'suspended', subscriptions: [] },
+      });
+      await expect(
+        service.handleOAuthCallback('google', profile, req)
+      ).rejects.toThrow('Account is not active');
+    });
+
+    it('should_reject_inactive_local_account_before_linking', async () => {
+      prisma.oAuthAccount.findUnique.mockResolvedValue(null);
+      prisma.user.findUnique.mockResolvedValue({
+        id: 'u-inactive',
+        status: 'suspended',
+        subscriptions: [],
+      });
+
+      await expect(
+        service.handleOAuthCallback('google', profile, req)
+      ).rejects.toThrow('Account is not active');
+      // Critical: no linkage write happens for a rejected inactive account.
+      expect(prisma.oAuthAccount.create).not.toHaveBeenCalled();
+    });
+
+    it('should_link_oauth_to_an_active_existing_local_account', async () => {
+      prisma.oAuthAccount.findUnique
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(null);
+      prisma.user.findUnique.mockResolvedValue({
+        id: 'u-existing',
+        email: profile.email,
+        firstName: 'O',
+        lastName: 'Auth',
+        status: 'active',
+        emailVerified: true,
+        subscriptions: [{ tier: 'basic' }],
+      });
+      prisma.oAuthAccount.create.mockResolvedValue({ id: 'oa-1' });
+      prisma.user.update.mockResolvedValue(undefined);
+      prisma.refreshToken.create.mockResolvedValue({ id: 'rt-1' });
+
+      const result = await service.handleOAuthCallback('google', profile, req);
+
+      expect(prisma.oAuthAccount.create).toHaveBeenCalled();
+      expect(result).toMatchObject({
+        user: { id: 'u-existing', tier: 'basic' },
+      });
+      expect(result.refresh_token).toEqual(expect.any(String));
+    });
+
+    it('should_create_user_oauth_and_subscription_for_a_brand_new_account', async () => {
+      prisma.oAuthAccount.findUnique.mockResolvedValue(null);
+      prisma.user.findUnique.mockResolvedValue(null);
+      const tx = {
+        user: {
+          create: jest.fn().mockResolvedValue({
+            id: 'u-new',
+            email: profile.email,
+            firstName: 'O',
+            lastName: 'Auth',
+            emailVerified: true,
+          }),
+        },
+        oAuthAccount: { create: jest.fn().mockResolvedValue(undefined) },
+        subscription: { create: jest.fn().mockResolvedValue(undefined) },
+      };
+      prisma.$transaction.mockImplementation(
+        async (cb: (client: typeof tx) => Promise<unknown>) => cb(tx)
+      );
+      prisma.refreshToken.create.mockResolvedValue({ id: 'rt-1' });
+
+      const result = await service.handleOAuthCallback('google', profile, req);
+
+      expect(tx.user.create).toHaveBeenCalled();
+      expect(tx.oAuthAccount.create).toHaveBeenCalled();
+      expect(tx.subscription.create).toHaveBeenCalled();
+      expect(result).toMatchObject({ user: { id: 'u-new', tier: 'free' } });
+    });
+  });
+
+  describe('verifyEmail edge cases', () => {
+    const token = 'verify-token';
+    const tokenHash = createHash('sha256').update(token).digest('hex');
+
+    it('should_reject_when_no_db_token_record', async () => {
+      prisma.emailVerificationToken.findFirst.mockResolvedValue(null);
+      await expect(service.verifyEmail(token)).rejects.toThrow(
+        'Invalid or expired verification token'
+      );
+    });
+
+    it('should_reject_when_redis_hash_is_absent', async () => {
+      prisma.emailVerificationToken.findFirst.mockResolvedValue({
+        id: 'evt-1',
+        userId: 'u1',
+        tokenHash,
+        expiresAt: new Date(Date.now() + 1000),
+        usedAt: null,
+        user: { id: 'u1' },
+      });
+      redisService.get.mockResolvedValue(null);
+      await expect(service.verifyEmail(token)).rejects.toThrow(
+        'Invalid or expired verification token'
+      );
+    });
+
+    it('should_reject_an_expired_token', async () => {
+      const bcryptHash = await bcrypt.hash(token, 10);
+      prisma.emailVerificationToken.findFirst.mockResolvedValue({
+        id: 'evt-1',
+        userId: 'u1',
+        tokenHash,
+        expiresAt: new Date(Date.now() - 1000),
+        usedAt: null,
+        user: { id: 'u1' },
+      });
+      redisService.get.mockResolvedValue(bcryptHash);
+      await expect(service.verifyEmail(token)).rejects.toThrow('has expired');
+    });
+
+    it('should_reject_an_already_used_token', async () => {
+      const bcryptHash = await bcrypt.hash(token, 10);
+      prisma.emailVerificationToken.findFirst.mockResolvedValue({
+        id: 'evt-1',
+        userId: 'u1',
+        tokenHash,
+        expiresAt: new Date(Date.now() + 1000),
+        usedAt: new Date(),
+        user: { id: 'u1' },
+      });
+      redisService.get.mockResolvedValue(bcryptHash);
+      await expect(service.verifyEmail(token)).rejects.toThrow(
+        'already been used'
+      );
+    });
+  });
+
+  describe('resendVerificationEmail', () => {
+    it('should_not_reveal_existence_for_unknown_email', async () => {
+      prisma.user.findUnique.mockResolvedValue(null);
+      await expect(
+        service.resendVerificationEmail('ghost@example.com')
+      ).resolves.toMatchObject({
+        message: expect.stringContaining('If the email'),
+      });
+      expect(notificationQueue.emailQueue.add).not.toHaveBeenCalled();
+    });
+
+    it('should_short_circuit_for_already_verified_users', async () => {
+      prisma.user.findUnique.mockResolvedValue({
+        id: 'u1',
+        email: 'v@example.com',
+        emailVerified: true,
+      });
+      await expect(
+        service.resendVerificationEmail('v@example.com')
+      ).resolves.toEqual({ message: 'Email is already verified' });
+      expect(notificationQueue.emailQueue.add).not.toHaveBeenCalled();
+    });
+
+    it('should_rotate_token_and_enqueue_for_unverified_users', async () => {
+      prisma.user.findUnique.mockResolvedValue({
+        id: 'u1',
+        email: 'v@example.com',
+        emailVerified: false,
+      });
+      prisma.emailVerificationToken.deleteMany.mockResolvedValue({ count: 1 });
+      prisma.emailVerificationToken.create.mockResolvedValue(undefined);
+
+      await service.resendVerificationEmail('v@example.com');
+
+      expect(prisma.emailVerificationToken.deleteMany).toHaveBeenCalledWith({
+        where: { userId: 'u1' },
+      });
+      expect(notificationQueue.emailQueue.add).toHaveBeenCalledWith(
+        'send-email-verification',
+        expect.objectContaining({ userId: 'u1' }),
+        expect.any(Object)
+      );
+    });
+  });
+
+  describe('revokeAllRefreshTokens', () => {
+    it('should_revoke_all_active_tokens_for_a_user', async () => {
+      prisma.refreshToken.updateMany.mockResolvedValue({ count: 4 });
+      await service.revokeAllRefreshTokens('u1');
+      expect(prisma.refreshToken.updateMany).toHaveBeenCalledWith({
+        where: { userId: 'u1', revokedAt: null },
+        data: { revokedAt: expect.any(Date) },
+      });
+    });
   });
 });
