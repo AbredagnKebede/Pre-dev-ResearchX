@@ -30,6 +30,28 @@ export interface JwtPayload {
   refresh_token_id?: string;
 }
 
+export interface OAuthProfile {
+  provider: string;
+  providerAccountId: string;
+  email: string;
+  firstName?: string | null;
+  lastName?: string | null;
+  picture?: string | null;
+}
+
+export interface AuthTokens {
+  user: {
+    id: string;
+    email: string;
+    tier: string;
+    firstName: string | null;
+    lastName: string | null;
+    emailVerified: boolean;
+  };
+  access_token: string;
+  refresh_token: string;
+}
+
 @Injectable()
 export class AuthService {
   constructor(
@@ -37,115 +59,145 @@ export class AuthService {
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
     private readonly notificationQueue: NotificationQueue,
-    private readonly redisService: RedisService,
+    private readonly redisService: RedisService
   ) {}
 
   /**
    * Register a new user
    */
   async register(registerDto: RegisterDto) {
-    // Check if user already exists
     const existingUser = await this.prisma.user.findUnique({
       where: { email: registerDto.email },
+      select: { id: true },
     });
 
     if (existingUser) {
       throw new ConflictException('User with this email already exists');
     }
 
-    // Hash password
     const passwordHash = await bcrypt.hash(registerDto.password, BCRYPT_ROUNDS);
 
-    // Create user and subscription in a transaction
-    const result = await this.prisma.$transaction(async (tx) => {
-      // Create user
-      const user = await tx.user.create({
-        data: {
-          email: registerDto.email,
-          passwordHash,
-          firstName: registerDto.firstName,
-          lastName: registerDto.lastName,
-          status: 'active',
-          emailVerified: false,
-        },
-      });
+    // A raw verification token is generated inside the transaction but every
+    // side effect that depends on it (Redis hash, email enqueue) is deferred
+    // until AFTER commit: Redis is non-transactional and the email must never
+    // be sent for a user whose row was rolled back.
+    const verificationToken = randomBytes(32).toString('hex');
+    const verificationTokenHash = createHash('sha256')
+      .update(verificationToken)
+      .digest('hex');
 
-      // Generate email verification token
-      const verificationToken = randomBytes(32).toString('hex');
-      const verificationTokenHash = createHash('sha256')
-        .update(verificationToken)
-        .digest('hex');
-      const verificationBcryptHash = await bcrypt.hash(
-        verificationToken,
-        BCRYPT_ROUNDS,
-      );
-
-      await tx.emailVerificationToken.create({
-        data: {
-          userId: user.id,
-          tokenHash: verificationTokenHash,
-          expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000), // 24 hours
-        },
-      });
-
-      // Store bcrypt hash in Redis for verification
-      await this.redisService.set(
-        `email_verification_token:${verificationTokenHash}`,
-        verificationBcryptHash,
-        24 * 60 * 60, // 24 hours TTL
-      );
-
-      // Enqueue email job (after transaction)
-      // Note: We'll enqueue after transaction commits
-      setImmediate(async () => {
-        await this.notificationQueue.emailQueue.add(
-          'send-email-verification',
-          {
-            job_id: uuidv4(),
-            type: 'email_verification',
-            userId: user.id,
-            email: user.email,
-            token: verificationToken,
+    let user: User;
+    try {
+      user = await this.prisma.$transaction(async tx => {
+        const created = await tx.user.create({
+          data: {
+            email: registerDto.email,
+            passwordHash,
+            firstName: registerDto.firstName,
+            lastName: registerDto.lastName,
+            status: 'active',
+            emailVerified: false,
           },
-          {
-            jobId: `email-verification-${user.id}-${Date.now()}`,
+        });
+
+        await tx.emailVerificationToken.create({
+          data: {
+            userId: created.id,
+            tokenHash: verificationTokenHash,
+            expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
           },
-        );
+        });
+
+        await tx.subscription.create({
+          data: {
+            userId: created.id,
+            tier: 'free',
+            status: 'active',
+          },
+        });
+
+        return created;
       });
+    } catch (error) {
+      // Lost race against a concurrent registration: the unique email index
+      // throws P2002. Translate to the same friendly conflict the pre-check
+      // would have produced rather than leaking a Prisma error.
+      if (this.isUniqueConstraintError(error)) {
+        throw new ConflictException('User with this email already exists');
+      }
+      throw error;
+    }
 
-      // Create default free tier subscription
-      await tx.subscription.create({
-        data: {
-          userId: user.id,
-          tier: 'free',
-          status: 'active',
-        },
-      });
+    await this.persistAndSendEmailVerification(
+      user,
+      verificationToken,
+      verificationTokenHash
+    );
 
-      return user;
-    });
-
-    // Generate access token
-    const accessToken = await this.generateAccessToken(result, 'free');
+    const accessToken = await this.generateAccessToken(user, 'free');
 
     return {
       user: {
-        id: result.id,
-        email: result.email,
+        id: user.id,
+        email: user.email,
         tier: 'free',
-        firstName: result.firstName,
-        lastName: result.lastName,
-        emailVerified: result.emailVerified,
+        firstName: user.firstName,
+        lastName: user.lastName,
+        emailVerified: user.emailVerified,
       },
       access_token: accessToken,
     };
   }
 
   /**
+   * Post-commit side effects for an email-verification token: store the bcrypt
+   * hash in Redis (the value compared at verify time) and enqueue the email.
+   * Kept out of any DB transaction because neither Redis nor the queue is
+   * transactional.
+   */
+  private async persistAndSendEmailVerification(
+    user: Pick<User, 'id' | 'email'>,
+    verificationToken: string,
+    verificationTokenHash: string
+  ): Promise<void> {
+    const verificationBcryptHash = await bcrypt.hash(
+      verificationToken,
+      BCRYPT_ROUNDS
+    );
+
+    await this.redisService.set(
+      `email_verification_token:${verificationTokenHash}`,
+      verificationBcryptHash,
+      24 * 60 * 60
+    );
+
+    await this.notificationQueue.emailQueue.add(
+      'send-email-verification',
+      {
+        job_id: uuidv4(),
+        type: 'email_verification',
+        userId: user.id,
+        email: user.email,
+        token: verificationToken,
+      },
+      {
+        jobId: `email-verification-${user.id}-${Date.now()}`,
+      }
+    );
+  }
+
+  private isUniqueConstraintError(error: unknown): boolean {
+    return (
+      typeof error === 'object' &&
+      error !== null &&
+      (error as { code?: string }).code === 'P2002'
+    );
+  }
+
+  /**
    * Login user and generate tokens
    */
   async login(loginDto: LoginDto, req: Request) {
-    // Find user by email
     const user = await this.prisma.user.findUnique({
       where: { email: loginDto.email },
       include: {
@@ -161,43 +213,36 @@ export class AuthService {
       throw new UnauthorizedException('Invalid email or password');
     }
 
-    // Check user status
     if (user.status !== 'active') {
       throw new UnauthorizedException('Account is not active');
     }
-    //check if the user is verified or not
     if (!user.emailVerified) {
       throw new UnauthorizedException('Email is not verified');
     }
-    // Verify password
     if (!user.passwordHash) {
       throw new UnauthorizedException('Invalid email or password');
     }
 
     const isPasswordValid = await bcrypt.compare(
       loginDto.password,
-      user.passwordHash,
+      user.passwordHash
     );
 
     if (!isPasswordValid) {
       throw new UnauthorizedException('Invalid email or password');
     }
 
-    // Update last login
     await this.prisma.user.update({
       where: { id: user.id },
       data: { lastLogin: new Date() },
     });
 
-    // Get user tier (default to 'free' if no subscription)
     const tier = user.subscriptions[0]?.tier || 'free';
 
-    // Generate tokens
     const refreshToken = this.generateRefreshToken();
     const refreshTokenHash = this.hashRefreshToken(refreshToken);
     const familyId = uuidv4();
 
-    // Create refresh token record
     const refreshTokenRecord = await this.prisma.refreshToken.create({
       data: {
         userId: user.id,
@@ -206,19 +251,18 @@ export class AuthService {
         expiresAt: new Date(
           Date.now() +
             this.parseExpiresIn(
-              this.configService.get('jwt')?.refreshExpiresIn || '30d',
-            ),
+              this.configService.get('jwt')?.refreshExpiresIn || '30d'
+            )
         ),
         userAgent: req.headers['user-agent'] || null,
         ipAddress: req.ip || null,
       },
     });
 
-    // Generate access token with refresh token ID
     const accessToken = await this.generateAccessToken(
       user,
       tier,
-      refreshTokenRecord.id,
+      refreshTokenRecord.id
     );
 
     return {
@@ -245,7 +289,6 @@ export class AuthService {
 
     const refreshTokenHash = this.hashRefreshToken(refreshToken);
 
-    // Find refresh token record using the unique constraint
     const refreshTokenRecord = await this.prisma.refreshToken.findFirst({
       where: { tokenHash: refreshTokenHash },
       include: {
@@ -265,9 +308,7 @@ export class AuthService {
       throw new UnauthorizedException('Invalid refresh token');
     }
 
-    // Check if token is revoked - if so, revoke entire family (token reuse attack)
     if (refreshTokenRecord.revokedAt) {
-      // Revoke entire family (sign-out everywhere)
       await this.prisma.refreshToken.updateMany({
         where: {
           familyId: refreshTokenRecord.familyId,
@@ -277,34 +318,29 @@ export class AuthService {
           revokedAt: new Date(),
         },
       });
-      throw new UnauthorizedException('Refresh token has been revoked. All sessions have been signed out.');
+      throw new UnauthorizedException(
+        'Refresh token has been revoked. All sessions have been signed out.'
+      );
     }
 
-    // Check if token is expired
     if (refreshTokenRecord.expiresAt < new Date()) {
       throw new UnauthorizedException('Refresh token has expired');
     }
 
-    // Check user status
     if (refreshTokenRecord.user.status !== 'active') {
       throw new UnauthorizedException('User account is not active');
     }
 
-    // Revoke old refresh token
     await this.prisma.refreshToken.update({
       where: { id: refreshTokenRecord.id },
       data: { revokedAt: new Date() },
     });
 
-    // Generate new refresh token (same family)
     const newRefreshToken = this.generateRefreshToken();
     const newRefreshTokenHash = this.hashRefreshToken(newRefreshToken);
 
-    // Get user tier
-    const tier =
-      refreshTokenRecord.user.subscriptions[0]?.tier || 'free';
+    const tier = refreshTokenRecord.user.subscriptions[0]?.tier || 'free';
 
-    // Create new refresh token record
     const newRefreshTokenRecord = await this.prisma.refreshToken.create({
       data: {
         userId: refreshTokenRecord.userId,
@@ -313,19 +349,18 @@ export class AuthService {
         expiresAt: new Date(
           Date.now() +
             this.parseExpiresIn(
-              this.configService.get('jwt')?.refreshExpiresIn || '30d',
-            ),
+              this.configService.get('jwt')?.refreshExpiresIn || '30d'
+            )
         ),
         userAgent: req.headers['user-agent'] || null,
         ipAddress: req.ip || null,
       },
     });
 
-    // Generate new access token
     const accessToken = await this.generateAccessToken(
       refreshTokenRecord.user,
       tier,
-      newRefreshTokenRecord.id,
+      newRefreshTokenRecord.id
     );
 
     return {
@@ -395,7 +430,7 @@ export class AuthService {
   private async generateAccessToken(
     user: User,
     tier: string,
-    refreshTokenId?: string,
+    refreshTokenId?: string
   ): Promise<string> {
     const payload: JwtPayload = {
       sub: user.id,
@@ -412,7 +447,9 @@ export class AuthService {
     const expiresIn = jwtConfig?.expiresIn || '7d';
 
     if (!secret) {
-      throw new Error('JWT_SECRET is not configured. Please set it in your .env file.');
+      throw new Error(
+        'JWT_SECRET is not configured. Please set it in your .env file.'
+      );
     }
 
     return this.jwtService.signAsync(payload, {
@@ -440,25 +477,20 @@ export class AuthService {
    */
   async handleOAuthCallback(
     provider: 'google' | 'github',
-    profile: {
-      provider: string;
-      providerAccountId: string;
-      email: string;
-      firstName?: string | null;
-      lastName?: string | null;
-      picture?: string | null;
-    },
-    req: Request,
+    profile: OAuthProfile,
+    req: Request
   ) {
     // Validate email is provided
     if (!profile.email || !profile.email.trim()) {
-      throw new BadRequestException('Email is required for OAuth authentication');
+      throw new BadRequestException(
+        'Email is required for OAuth authentication'
+      );
     }
-    
+
     // Reject GitHub noreply emails as they're not valid for account creation
     if (profile.email.endsWith('@users.noreply.github.com')) {
       throw new BadRequestException(
-        'GitHub email is not public. Please make your email public in GitHub settings or use a different authentication method.',
+        'GitHub email is not public. Please make your email public in GitHub settings or use a different authentication method.'
       );
     }
     // Check if OAuth account already exists
@@ -489,7 +521,6 @@ export class AuthService {
         throw new UnauthorizedException('Account is not active');
       }
 
-      // Update last login
       await this.prisma.user.update({
         where: { id: user.id },
         data: { lastLogin: new Date() },
@@ -512,18 +543,19 @@ export class AuthService {
     });
 
     if (existingUser) {
-      // Link OAuth account to existing user
-      await this.linkOAuthAccount(
-        existingUser.id,
-        provider,
-        profile.providerAccountId,
-      );
-
+      // Reject inactive accounts before mutating any linkage so a deactivated
+      // user cannot have a new OAuth identity attached on a rejected login.
       if (existingUser.status !== 'active') {
         throw new UnauthorizedException('Account is not active');
       }
 
-      // Update last login
+      // Link OAuth account to existing user
+      await this.linkOAuthAccount(
+        existingUser.id,
+        provider,
+        profile.providerAccountId
+      );
+
       await this.prisma.user.update({
         where: { id: existingUser.id },
         data: { lastLogin: new Date() },
@@ -534,7 +566,7 @@ export class AuthService {
     }
 
     // New user - create user, OAuth account, and subscription
-    const result = await this.prisma.$transaction(async (tx) => {
+    const result = await this.prisma.$transaction(async tx => {
       const user = await tx.user.create({
         data: {
           email: profile.email,
@@ -574,7 +606,7 @@ export class AuthService {
   async linkOAuthAccount(
     userId: string,
     provider: 'google' | 'github',
-    providerAccountId: string,
+    providerAccountId: string
   ) {
     // Check if OAuth account already exists
     const existing = await this.prisma.oAuthAccount.findUnique({
@@ -589,7 +621,7 @@ export class AuthService {
     if (existing) {
       if (existing.userId !== userId) {
         throw new ConflictException(
-          'OAuth account is already linked to another user',
+          'OAuth account is already linked to another user'
         );
       }
       return existing;
@@ -607,11 +639,7 @@ export class AuthService {
   /**
    * Generate tokens for user (used by OAuth and login)
    */
-  private async generateTokensForUser(
-    user: User,
-    tier: string,
-    req: Request,
-  ) {
+  private async generateTokensForUser(user: User, tier: string, req: Request) {
     const refreshToken = this.generateRefreshToken();
     const refreshTokenHash = this.hashRefreshToken(refreshToken);
     const familyId = uuidv4();
@@ -624,8 +652,8 @@ export class AuthService {
         expiresAt: new Date(
           Date.now() +
             this.parseExpiresIn(
-              this.configService.get('jwt')?.refreshExpiresIn || '30d',
-            ),
+              this.configService.get('jwt')?.refreshExpiresIn || '30d'
+            )
         ),
         userAgent: req.headers['user-agent'] || null,
         ipAddress: req.ip || null,
@@ -635,7 +663,7 @@ export class AuthService {
     const accessToken = await this.generateAccessToken(
       user,
       tier,
-      refreshTokenRecord.id,
+      refreshTokenRecord.id
     );
 
     return {
@@ -662,33 +690,29 @@ export class AuthService {
     const isRateLimited = await this.redisService.checkRateLimit(
       rateLimitKey,
       3,
-      3600,
+      3600
     );
 
     if (isRateLimited) {
       throw new HttpException(
         'Too many password reset requests. Please try again later.',
-        HttpStatus.TOO_MANY_REQUESTS,
+        HttpStatus.TOO_MANY_REQUESTS
       );
     }
 
-    // Find user by email
     const user = await this.prisma.user.findUnique({
       where: { email },
     });
 
-    // Don't reveal if user exists (security best practice)
     if (!user) {
-      return { message: 'If the email exists, a password reset link has been sent.' };
+      return {
+        message: 'If the email exists, a password reset link has been sent.',
+      };
     }
 
-    // Generate secure token (32 bytes)
     const token = randomBytes(32).toString('hex');
-    // Store SHA256 hash for lookup (bcrypt is too slow for queries)
-    // We'll verify the actual token when user submits it
     const tokenHash = createHash('sha256').update(token).digest('hex');
 
-    // Store token in database (expires in 1 hour)
     await this.prisma.passwordResetToken.create({
       data: {
         userId: user.id,
@@ -697,15 +721,13 @@ export class AuthService {
       },
     });
 
-    // Also store bcrypt hash in Redis for verification (keyed by SHA256 hash)
     const bcryptHash = await bcrypt.hash(token, BCRYPT_ROUNDS);
     await this.redisService.set(
       `password_reset_token:${tokenHash}`,
       bcryptHash,
-      3600, // 1 hour TTL
+      3600 // 1 hour TTL
     );
 
-    // Enqueue email job
     await this.notificationQueue.emailQueue.add(
       'send-password-reset',
       {
@@ -717,20 +739,20 @@ export class AuthService {
       },
       {
         jobId: `password-reset-${user.id}-${Date.now()}`,
-      },
+      }
     );
 
-    return { message: 'If the email exists, a password reset link has been sent.' };
+    return {
+      message: 'If the email exists, a password reset link has been sent.',
+    };
   }
 
   /**
    * Reset password using token
    */
   async resetPassword(token: string, newPassword: string) {
-    // Hash token with SHA256 for database lookup
     const tokenHash = createHash('sha256').update(token).digest('hex');
 
-    // Find token record in database
     const tokenRecord = await this.prisma.passwordResetToken.findFirst({
       where: { tokenHash },
       include: {
@@ -742,9 +764,8 @@ export class AuthService {
       throw new BadRequestException('Invalid or expired password reset token');
     }
 
-    // Verify token with bcrypt hash from Redis
     const storedBcryptHash = await this.redisService.get(
-      `password_reset_token:${tokenHash}`,
+      `password_reset_token:${tokenHash}`
     );
     if (!storedBcryptHash) {
       throw new BadRequestException('Invalid or expired password reset token');
@@ -755,34 +776,35 @@ export class AuthService {
       throw new BadRequestException('Invalid password reset token');
     }
 
-    // Check expiration
     if (tokenRecord.expiresAt < new Date()) {
       throw new BadRequestException('Password reset token has expired');
     }
 
-    // Check if already used
     if (tokenRecord.usedAt) {
-      throw new BadRequestException('Password reset token has already been used');
+      throw new BadRequestException(
+        'Password reset token has already been used'
+      );
     }
 
-    // Validate new password
     if (newPassword.length < 12) {
-      throw new BadRequestException('Password must be at least 12 characters long');
+      throw new BadRequestException(
+        'Password must be at least 12 characters long'
+      );
     }
 
-    // Check if new password is different from current (if user has password)
     if (tokenRecord.user.passwordHash) {
       const isSamePassword = await bcrypt.compare(
         newPassword,
-        tokenRecord.user.passwordHash,
+        tokenRecord.user.passwordHash
       );
       if (isSamePassword) {
-        throw new BadRequestException('New password must be different from current password');
+        throw new BadRequestException(
+          'New password must be different from current password'
+        );
       }
     }
 
-    // Update password and mark token as used
-    await this.prisma.$transaction(async (tx) => {
+    await this.prisma.$transaction(async tx => {
       const newPasswordHash = await bcrypt.hash(newPassword, BCRYPT_ROUNDS);
 
       await tx.user.update({
@@ -807,7 +829,6 @@ export class AuthService {
       });
     });
 
-    // Delete token from Redis
     await this.redisService.delete(`password_reset_token:${tokenHash}`);
 
     return { message: 'Password has been reset successfully' };
@@ -817,10 +838,8 @@ export class AuthService {
    * Verify email using token
    */
   async verifyEmail(token: string) {
-    // Hash token with SHA256 for database lookup
     const tokenHash = createHash('sha256').update(token).digest('hex');
 
-    // Find token record in database
     const tokenRecord = await this.prisma.emailVerificationToken.findFirst({
       where: { tokenHash },
       include: {
@@ -832,9 +851,8 @@ export class AuthService {
       throw new BadRequestException('Invalid or expired verification token');
     }
 
-    // Verify token with bcrypt hash from Redis
     const storedBcryptHash = await this.redisService.get(
-      `email_verification_token:${tokenHash}`,
+      `email_verification_token:${tokenHash}`
     );
     if (!storedBcryptHash) {
       throw new BadRequestException('Invalid or expired verification token');
@@ -845,18 +863,16 @@ export class AuthService {
       throw new BadRequestException('Invalid verification token');
     }
 
-    // Check expiration
     if (tokenRecord.expiresAt < new Date()) {
       throw new BadRequestException('Verification token has expired');
     }
 
-    // Check if already used
     if (tokenRecord.usedAt) {
       throw new BadRequestException('Verification token has already been used');
     }
 
     // Update user email_verified and mark token as used
-    await this.prisma.$transaction(async (tx) => {
+    await this.prisma.$transaction(async tx => {
       await tx.user.update({
         where: { id: tokenRecord.userId },
         data: { emailVerified: true },
@@ -868,7 +884,6 @@ export class AuthService {
       });
     });
 
-    // Delete token from Redis
     await this.redisService.delete(`email_verification_token:${tokenHash}`);
 
     return { message: 'Email verified successfully' };
@@ -884,47 +899,39 @@ export class AuthService {
     const isRateLimited = await this.redisService.checkRateLimit(
       rateLimitKey,
       1,
-      60,
+      60
     );
 
     if (isRateLimited) {
       throw new HttpException(
         'Please wait 60 seconds before requesting another verification email.',
-        HttpStatus.TOO_MANY_REQUESTS,
+        HttpStatus.TOO_MANY_REQUESTS
       );
     }
 
-    // Find user by email
     const user = await this.prisma.user.findUnique({
       where: { email },
     });
 
-    // Don't reveal if user exists (security best practice)
     if (!user) {
       return {
-        message: 'If the email exists and is not verified, a verification email has been sent.',
+        message:
+          'If the email exists and is not verified, a verification email has been sent.',
       };
     }
 
-    // Check if already verified
     if (user.emailVerified) {
       return { message: 'Email is already verified' };
     }
 
-    // Delete old verification tokens for this user
     await this.prisma.emailVerificationToken.deleteMany({
       where: { userId: user.id },
     });
 
-    // Generate new verification token
     const verificationToken = randomBytes(32).toString('hex');
     const verificationTokenHash = createHash('sha256')
       .update(verificationToken)
       .digest('hex');
-    const verificationBcryptHash = await bcrypt.hash(
-      verificationToken,
-      BCRYPT_ROUNDS,
-    );
 
     await this.prisma.emailVerificationToken.create({
       data: {
@@ -934,30 +941,15 @@ export class AuthService {
       },
     });
 
-    // Store bcrypt hash in Redis
-    await this.redisService.set(
-      `email_verification_token:${verificationTokenHash}`,
-      verificationBcryptHash,
-      24 * 60 * 60, // 24 hours TTL
-    );
-
-    // Enqueue email job
-    await this.notificationQueue.emailQueue.add(
-      'send-email-verification',
-      {
-        job_id: uuidv4(),
-        type: 'email_verification',
-        userId: user.id,
-        email: user.email,
-        token: verificationToken,
-      },
-      {
-        jobId: `email-verification-${user.id}-${Date.now()}`,
-      },
+    await this.persistAndSendEmailVerification(
+      user,
+      verificationToken,
+      verificationTokenHash
     );
 
     return {
-      message: 'If the email exists and is not verified, a verification email has been sent.',
+      message:
+        'If the email exists and is not verified, a verification email has been sent.',
     };
   }
 
@@ -967,9 +959,8 @@ export class AuthService {
   async changePassword(
     userId: string,
     currentPassword: string,
-    newPassword: string,
+    newPassword: string
   ) {
-    // Get user with password hash
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
     });
@@ -979,35 +970,36 @@ export class AuthService {
     }
 
     if (!user.passwordHash) {
-      throw new BadRequestException('User does not have a password set. Use password reset instead.');
+      throw new BadRequestException(
+        'User does not have a password set. Use password reset instead.'
+      );
     }
 
-    // Verify current password
     const isCurrentPasswordValid = await bcrypt.compare(
       currentPassword,
-      user.passwordHash,
+      user.passwordHash
     );
 
     if (!isCurrentPasswordValid) {
       throw new UnauthorizedException('Current password is incorrect');
     }
 
-    // Validate new password
     if (newPassword.length < 12) {
-      throw new BadRequestException('Password must be at least 12 characters long');
+      throw new BadRequestException(
+        'Password must be at least 12 characters long'
+      );
     }
 
-    // Check if new password is different from current
     const isSamePassword = await bcrypt.compare(newPassword, user.passwordHash);
     if (isSamePassword) {
-      throw new BadRequestException('New password must be different from current password');
+      throw new BadRequestException(
+        'New password must be different from current password'
+      );
     }
 
-    // Hash new password
     const newPasswordHash = await bcrypt.hash(newPassword, BCRYPT_ROUNDS);
 
-    // Update password and revoke all refresh tokens
-    await this.prisma.$transaction(async (tx) => {
+    await this.prisma.$transaction(async tx => {
       await tx.user.update({
         where: { id: userId },
         data: { passwordHash: newPasswordHash },
@@ -1093,4 +1085,3 @@ export class AuthService {
     return value * (multipliers[unit] ?? multipliers.d);
   }
 }
-
