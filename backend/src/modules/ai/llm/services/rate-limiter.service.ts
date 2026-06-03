@@ -5,30 +5,24 @@ import type { LLMAdapterMetrics } from './llm-observability.metrics';
 import { LLMRateLimiterTimeoutError } from '../errors/llm.errors';
 
 /**
- * Rate Limiter Service for LLM API Requests
- * 
- * Implements token bucket algorithm with Redis for distributed rate limiting.
- * Supports per-provider rate limits to ensure we never exceed API rate limits.
- * 
- * Strategy:
- * - Tracks requests per minute (RPM) using Redis counters per provider
- * - Uses sliding window with 60-second TTL
- * - Waits and retries if limit approached
- * - Configurable safety margin (80%) to stay well under limits
- * - Per-provider configuration with environment variable overrides
+ * Distributed rate limiter backed by Redis counters with sliding 60s windows.
+ *
+ * Acquiring a slot blocks up to maxWaitTimeMs when the provider/tier cap is
+ * saturated.  A configurable safety margin (80 % default) keeps us well under
+ * the raw API limit so transient bursts don't trip provider 429s.
  */
 @Injectable()
 export class RateLimiterService {
   private readonly logger = new Logger(RateLimiterService.name);
-  
+
   private readonly providerLimits: Map<string, { rpm: number; safety: number }>;
   private readonly providerConcurrencyLimits: Map<string, number>;
   private readonly fallbackConcurrencyLimits: Map<string, number>;
   private readonly windowSeconds = 60;
-  private readonly maxWaitTimeMs = 60000; // Max 60 seconds wait
-  private readonly checkIntervalMs = 500; // Check every 500ms when waiting
+  private readonly maxWaitTimeMs = 60000;
+  private readonly checkIntervalMs = 500;
   private readonly concurrencyLeaseTtlSeconds = 300;
-  
+
   // Cooldown tracking for when we get 429 errors
   private readonly cooldownKeyPrefix = 'llm:cooldown:';
   private readonly defaultCooldownSeconds = 120; // 2 minutes cooldown after 429
@@ -36,7 +30,7 @@ export class RateLimiterService {
 
   constructor(
     private readonly redisService: RedisService,
-    private readonly configService: ConfigService,
+    private readonly configService: ConfigService
   ) {
     this.providerLimits = new Map();
     this.providerConcurrencyLimits = new Map();
@@ -56,7 +50,8 @@ export class RateLimiterService {
    */
   private initializeProviderLimits(): void {
     // Google (Gemini) - maintain backward compatibility
-    const geminiTier = this.configService.get<string>('GEMINI_TIER') || this.detectGeminiTier();
+    const geminiTier =
+      this.configService.get<string>('GEMINI_TIER') || this.detectGeminiTier();
     const geminiLimits = this.getGeminiLimits(geminiTier);
     const geminiManualRpm = this.configService.get<string>('GEMINI_RPM_LIMIT');
     if (geminiManualRpm) {
@@ -91,7 +86,9 @@ export class RateLimiterService {
 
     // OpenRouter - Free tier: 20 RPM, use 16 RPM (80% safety margin)
     // Note: Also has daily limit of 50 requests (handled separately if needed)
-    const openrouterManualRpm = this.configService.get<string>('OPENROUTER_RPM_LIMIT');
+    const openrouterManualRpm = this.configService.get<string>(
+      'OPENROUTER_RPM_LIMIT'
+    );
     if (openrouterManualRpm) {
       const manualLimit = parseInt(openrouterManualRpm, 10);
       if (manualLimit > 0) {
@@ -120,24 +117,24 @@ export class RateLimiterService {
 
     this.providerConcurrencyLimits.set(
       'google',
-      getLimit('LLM_PROVIDER_CONCURRENCY_GOOGLE', 4),
+      getLimit('LLM_PROVIDER_CONCURRENCY_GOOGLE', 4)
     );
     this.providerConcurrencyLimits.set(
       'groq',
-      getLimit('LLM_PROVIDER_CONCURRENCY_GROQ', 2),
+      getLimit('LLM_PROVIDER_CONCURRENCY_GROQ', 2)
     );
     this.providerConcurrencyLimits.set(
       'openrouter',
-      getLimit('LLM_PROVIDER_CONCURRENCY_OPENROUTER', 2),
+      getLimit('LLM_PROVIDER_CONCURRENCY_OPENROUTER', 2)
     );
 
     this.fallbackConcurrencyLimits.set(
       'groq',
-      getLimit('LLM_FALLBACK_CONCURRENCY_GROQ', 1),
+      getLimit('LLM_FALLBACK_CONCURRENCY_GROQ', 1)
     );
     this.fallbackConcurrencyLimits.set(
       'openrouter',
-      getLimit('LLM_FALLBACK_CONCURRENCY_OPENROUTER', 1),
+      getLimit('LLM_FALLBACK_CONCURRENCY_OPENROUTER', 1)
     );
   }
 
@@ -172,7 +169,9 @@ export class RateLimiterService {
   private logProviderLimits(): void {
     const limits: string[] = [];
     this.providerLimits.forEach((limit, provider) => {
-      limits.push(`${provider}: ${limit.safety} RPM (from ${limit.rpm} RPM limit)`);
+      limits.push(
+        `${provider}: ${limit.safety} RPM (from ${limit.rpm} RPM limit)`
+      );
     });
     const logMessage = `Rate limiter initialized with provider limits: ${limits.join(', ')}`;
     this.logger.log(logMessage);
@@ -186,7 +185,7 @@ export class RateLimiterService {
     const limit = this.providerLimits.get(provider);
     if (!limit) {
       this.logger.warn(
-        `No rate limit configured for provider ${provider}, using default (10 RPM, 8 safety)`,
+        `No rate limit configured for provider ${provider}, using default (10 RPM, 8 safety)`
       );
       return { rpm: 10, safety: 8 };
     }
@@ -198,7 +197,7 @@ export class RateLimiterService {
    * Waits if necessary to ensure we don't exceed rate limits
    * Uses atomic increment-and-check to prevent race conditions
    * Also checks for cooldown periods after 429 errors
-   * 
+   *
    * @param provider Provider name (e.g., 'google', 'groq', 'openrouter')
    * @returns Promise that resolves when request can be made
    */
@@ -206,16 +205,16 @@ export class RateLimiterService {
     // First check if we're in cooldown period
     const cooldownKey = `${this.cooldownKeyPrefix}${provider}`;
     const cooldownUntil = await this.redisService.get(cooldownKey);
-    
+
     if (cooldownUntil) {
       const cooldownTime = parseInt(cooldownUntil, 10);
       const now = Math.floor(Date.now() / 1000);
       const remainingCooldown = cooldownTime - now;
-      
+
       if (remainingCooldown > 0) {
         const waitMs = remainingCooldown * 1000;
         this.logger.warn(
-          `Provider ${provider} is in cooldown period. Waiting ${remainingCooldown}s before retry...`,
+          `Provider ${provider} is in cooldown period. Waiting ${remainingCooldown}s before retry...`
         );
         await this.delay(Math.min(waitMs, this.maxWaitTimeMs));
         // Retry after cooldown
@@ -223,7 +222,6 @@ export class RateLimiterService {
       }
     }
 
-    // Get provider-specific limits
     const limit = this.getProviderLimit(provider);
     const safetyMargin = limit.safety;
 
@@ -232,17 +230,20 @@ export class RateLimiterService {
 
     while (Date.now() - startTime < this.maxWaitTimeMs) {
       // Atomically increment and check - prevents race conditions
-      const newCount = await this.redisService.increment(key, this.windowSeconds);
-      
-      this.logger.debug(
-        `Rate limit check: ${newCount}/${safetyMargin} (provider: ${provider}, key: ${key})`,
+      const newCount = await this.redisService.increment(
+        key,
+        this.windowSeconds
       );
-      
+
+      this.logger.debug(
+        `Rate limit check: ${newCount}/${safetyMargin} (provider: ${provider}, key: ${key})`
+      );
+
       if (newCount <= safetyMargin) {
         // We're under the limit, proceed
         if (newCount > safetyMargin * 0.8) {
           this.logger.warn(
-            `Rate limit approaching for ${provider}: ${newCount}/${safetyMargin} requests in current window`,
+            `Rate limit approaching for ${provider}: ${newCount}/${safetyMargin} requests in current window`
           );
         }
         return;
@@ -251,11 +252,11 @@ export class RateLimiterService {
       // We're over the limit, decrement back and wait
       await this.decrement(key);
       const waitTime = this.calculateWaitTime(newCount, safetyMargin);
-      
+
       this.logger.warn(
-        `Rate limit exceeded for ${provider} (${newCount}/${safetyMargin}). Waiting ${waitTime}ms before retry...`,
+        `Rate limit exceeded for ${provider} (${newCount}/${safetyMargin}). Waiting ${waitTime}ms before retry...`
       );
-      
+
       await this.delay(Math.min(waitTime, this.checkIntervalMs));
     }
 
@@ -263,7 +264,7 @@ export class RateLimiterService {
     // the adapter can fail over instead of treating it as a deterministic bug.
     throw new LLMRateLimiterTimeoutError(
       provider,
-      `Rate limit acquisition timeout for ${provider}: Could not acquire permission within ${this.maxWaitTimeMs}ms`,
+      `Rate limit acquisition timeout for ${provider}: Could not acquire permission within ${this.maxWaitTimeMs}ms`
     );
   }
 
@@ -276,11 +277,17 @@ export class RateLimiterService {
     const provider = args.provider;
     const tenantTier = this.normalizeTenantTier(args.tenantTier);
     const providerKey = this.getProviderConcurrencyKey(provider);
-    const tenantKey = args.tenantId ? this.getTenantConcurrencyKey(args.tenantId) : null;
-    const fallbackKey = args.fallback ? this.getFallbackConcurrencyKey(provider) : null;
+    const tenantKey = args.tenantId
+      ? this.getTenantConcurrencyKey(args.tenantId)
+      : null;
+    const fallbackKey = args.fallback
+      ? this.getFallbackConcurrencyKey(provider)
+      : null;
     const providerLimit = this.getProviderConcurrencyLimit(provider);
     const tenantLimit = this.getTenantConcurrencyLimit(tenantTier);
-    const fallbackLimit = fallbackKey ? this.getFallbackConcurrencyLimit(provider) : null;
+    const fallbackLimit = fallbackKey
+      ? this.getFallbackConcurrencyLimit(provider)
+      : null;
     const labels = {
       provider,
       tenant_id: args.tenantId ?? 'unknown',
@@ -294,27 +301,39 @@ export class RateLimiterService {
       const acquired = await this.tryAcquireConcurrencyKeys([
         { key: providerKey, limit: providerLimit },
         ...(tenantKey ? [{ key: tenantKey, limit: tenantLimit }] : []),
-        ...(fallbackKey && fallbackLimit ? [{ key: fallbackKey, limit: fallbackLimit }] : []),
+        ...(fallbackKey && fallbackLimit
+          ? [{ key: fallbackKey, limit: fallbackLimit }]
+          : []),
       ]);
 
       if (acquired.ok) {
         acquiredKeys.push(...acquired.keys);
         this.metrics?.increment('llm_concurrency_acquired_total', labels);
-        this.metrics?.setGauge?.('llm_concurrency_provider_inflight', acquired.counts[providerKey] ?? 0, {
-          provider,
-        });
+        this.metrics?.setGauge?.(
+          'llm_concurrency_provider_inflight',
+          acquired.counts[providerKey] ?? 0,
+          {
+            provider,
+          }
+        );
         if (tenantKey) {
-          this.metrics?.setGauge?.('llm_concurrency_tenant_inflight', acquired.counts[tenantKey] ?? 0, {
-            tenant_id: args.tenantId,
-            tier: tenantTier,
-          });
+          this.metrics?.setGauge?.(
+            'llm_concurrency_tenant_inflight',
+            acquired.counts[tenantKey] ?? 0,
+            {
+              tenant_id: args.tenantId,
+              tier: tenantTier,
+            }
+          );
         }
         let released = false;
         return {
           release: async () => {
             if (released) return;
             released = true;
-            await Promise.all(acquiredKeys.map((key) => this.redisService.decrement(key)));
+            await Promise.all(
+              acquiredKeys.map(key => this.redisService.decrement(key))
+            );
             this.metrics?.increment('llm_concurrency_released_total', labels);
           },
         };
@@ -330,12 +349,12 @@ export class RateLimiterService {
     this.metrics?.increment('llm_concurrency_timeout_total', labels);
     throw new LLMRateLimiterTimeoutError(
       provider,
-      `LLM concurrency acquisition timeout for ${provider} tenant ${args.tenantId ?? 'unknown'}`,
+      `LLM concurrency acquisition timeout for ${provider} tenant ${args.tenantId ?? 'unknown'}`
     );
   }
 
   private async tryAcquireConcurrencyKeys(
-    entries: Array<{ key: string; limit: number }>,
+    entries: Array<{ key: string; limit: number }>
   ): Promise<
     | { ok: true; keys: string[]; counts: Record<string, number> }
     | { ok: false; blockedScope?: string }
@@ -346,14 +365,19 @@ export class RateLimiterService {
     for (const entry of entries) {
       const count = await this.redisService.increment(
         entry.key,
-        this.concurrencyLeaseTtlSeconds,
+        this.concurrencyLeaseTtlSeconds
       );
       acquiredKeys.push(entry.key);
       counts[entry.key] = count;
 
       if (count > entry.limit) {
-        await Promise.all(acquiredKeys.map((key) => this.redisService.decrement(key)));
-        return { ok: false, blockedScope: this.concurrencyScopeFromKey(entry.key) };
+        await Promise.all(
+          acquiredKeys.map(key => this.redisService.decrement(key))
+        );
+        return {
+          ok: false,
+          blockedScope: this.concurrencyScopeFromKey(entry.key),
+        };
       }
     }
 
@@ -413,19 +437,22 @@ export class RateLimiterService {
    * Record a 429 rate limit error and set cooldown period
    * This should be called when we get a 429 error from the API
    */
-  async recordRateLimitError(provider: string, retryAfterSeconds?: number): Promise<void> {
+  async recordRateLimitError(
+    provider: string,
+    retryAfterSeconds?: number
+  ): Promise<void> {
     const cooldownKey = `${this.cooldownKeyPrefix}${provider}`;
     const cooldownSeconds = retryAfterSeconds || this.defaultCooldownSeconds;
     const cooldownUntil = Math.floor(Date.now() / 1000) + cooldownSeconds;
-    
+
     await this.redisService.set(
       cooldownKey,
       cooldownUntil.toString(),
-      cooldownSeconds,
+      cooldownSeconds
     );
-    
+
     this.logger.warn(
-      `Rate limit error recorded for ${provider}. Cooldown until ${new Date(cooldownUntil * 1000).toISOString()} (${cooldownSeconds}s)`,
+      `Rate limit error recorded for ${provider}. Cooldown until ${new Date(cooldownUntil * 1000).toISOString()} (${cooldownSeconds}s)`
     );
   }
 
@@ -458,10 +485,13 @@ export class RateLimiterService {
    * Calculate wait time based on current count
    * Uses exponential backoff with jitter
    */
-  private calculateWaitTime(currentCount: number, safetyMargin: number): number {
+  private calculateWaitTime(
+    currentCount: number,
+    safetyMargin: number
+  ): number {
     const overLimit = currentCount - safetyMargin;
-    const baseWait = Math.min(1000 * Math.pow(2, overLimit), 10000); // Max 10s
-    const jitter = Math.random() * 500; // Add 0-500ms jitter
+    const baseWait = Math.min(1000 * Math.pow(2, overLimit), 10000);
+    const jitter = Math.random() * 500;
     return Math.min(baseWait + jitter, this.maxWaitTimeMs);
   }
 
@@ -478,7 +508,6 @@ export class RateLimiterService {
    * Delay helper
    */
   private delay(ms: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, ms));
+    return new Promise(resolve => setTimeout(resolve, ms));
   }
 }
-
