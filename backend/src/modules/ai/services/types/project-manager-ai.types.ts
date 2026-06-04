@@ -65,4 +65,3 @@ export interface TaskOutput {
   assigned_agent: string;
   coverage_tags: CoverageTag[];
 }
-
