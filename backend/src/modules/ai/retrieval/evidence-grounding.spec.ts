@@ -68,7 +68,36 @@ describe('evidence grounding utilities', () => {
         data_freshness: 'Retrieved on 2026-05-08.',
         confidence: 'medium',
       },
-      retrievalResult.sources,
+      retrievalResult.sources
+    );
+
+    expect(result).toEqual({ valid: true, errors: [] });
+  });
+
+  it('accepts limitations and assumptions returned as prose strings', () => {
+    const result = validateEvidenceGrounding(
+      {
+        sources: [
+          {
+            id: 'src-1',
+            title: 'Source One',
+            url: 'https://example.com/one',
+            retrieved_at: '2026-05-08T00:00:00.000Z',
+          },
+        ],
+        claims: [
+          {
+            claim: 'Market demand exists.',
+            confidence: 'medium',
+            evidence_ids: ['src-1'],
+          },
+        ],
+        assumptions: 'Demand remains concentrated in urban areas.',
+        limitations: 'Only one source was retrieved.',
+        data_freshness: 'Retrieved on 2026-05-08.',
+        confidence: 'medium',
+      },
+      retrievalResult.sources
     );
 
     expect(result).toEqual({ valid: true, errors: [] });
@@ -85,13 +114,19 @@ describe('evidence grounding utilities', () => {
             retrieved_at: '2026-05-08T00:00:00.000Z',
           },
         ],
-        claims: [{ claim: 'Unsupported claim.', confidence: 'low', evidence_ids: ['missing'] }],
+        claims: [
+          {
+            claim: 'Unsupported claim.',
+            confidence: 'low',
+            evidence_ids: ['missing'],
+          },
+        ],
         assumptions: [],
         limitations: [],
         data_freshness: 'Retrieved on 2026-05-08.',
         confidence: 'low',
       },
-      retrievalResult.sources,
+      retrievalResult.sources
     );
 
     expect(result.valid).toBe(false);
@@ -115,11 +150,13 @@ describe('evidence grounding utilities', () => {
         data_freshness: 'Retrieved on 2026-05-08.',
         confidence: 'medium',
       },
-      retrievalResult.sources,
+      retrievalResult.sources
     );
 
     expect(result.valid).toBe(false);
-    expect(result.errors).toContain('sources[0] references unknown evidence ID "missing".');
+    expect(result.errors).toContain(
+      'sources[0] references unknown evidence ID "missing".'
+    );
   });
 
   it('rejects outputs without claims when evidence is required', () => {
@@ -146,11 +183,13 @@ describe('evidence grounding utilities', () => {
         data_freshness: 'Retrieved on 2026-05-08.',
         confidence: 'medium',
       },
-      [{ ...retrievalResult.sources[0]!, url: '' }],
+      [{ ...retrievalResult.sources[0]!, url: '' }]
     );
 
     expect(result.valid).toBe(false);
-    expect(result.errors.join('; ')).toContain('without a valid retrieved source URL');
+    expect(result.errors.join('; ')).toContain(
+      'without a valid retrieved source URL'
+    );
   });
 
   it('rejects grounding when no retrieved evidence IDs are available', () => {
@@ -170,7 +209,7 @@ describe('evidence grounding utilities', () => {
         data_freshness: 'Retrieved on 2026-05-08.',
         confidence: 'medium',
       },
-      [],
+      []
     );
 
     expect(result).toEqual({
@@ -196,7 +235,7 @@ describe('evidence grounding utilities', () => {
         data_freshness: 'Retrieved on 2026-05-08.',
         confidence: 'medium',
       },
-      [{ ...retrievalResult.sources[0]!, retrieved_at: '' }],
+      [{ ...retrievalResult.sources[0]!, retrieved_at: '' }]
     );
 
     expect(result.valid).toBe(false);
@@ -220,11 +259,13 @@ describe('evidence grounding utilities', () => {
         data_freshness: 'Retrieved on 2026-05-08.',
         confidence: 'medium',
       },
-      retrievalResult.sources,
+      retrievalResult.sources
     );
 
     expect(result.valid).toBe(false);
-    expect(result.errors.join('; ')).toContain('does not match retrieved source metadata');
+    expect(result.errors.join('; ')).toContain(
+      'does not match retrieved source metadata'
+    );
   });
 
   it('attaches retrieval audit metadata to result data', () => {
@@ -238,7 +279,13 @@ describe('evidence grounding utilities', () => {
 
   it('formats evidence contract metadata for markdown reports', () => {
     const markdown = formatEvidenceContractMarkdown({
-      claims: [{ claim: 'Demand exists.', confidence: 'high', evidence_ids: ['src-1'] }],
+      claims: [
+        {
+          claim: 'Demand exists.',
+          confidence: 'high',
+          evidence_ids: ['src-1'],
+        },
+      ],
       assumptions: ['The market remains stable.'],
       limitations: ['Limited public data.'],
       data_freshness: 'Retrieved on 2026-05-08.',
@@ -251,5 +298,61 @@ describe('evidence grounding utilities', () => {
     expect(markdown).toContain('The market remains stable.');
     expect(markdown).toContain('Limited public data.');
     expect(markdown).toContain('https://example.com/one');
+  });
+
+  it('rejects a cited source whose URL is present but malformed', () => {
+    const result = validateEvidenceGrounding(
+      {
+        claims: [{ claim: 'Demand exists.', evidence_ids: ['src-1'] }],
+        sources: [
+          {
+            id: 'src-1',
+            title: 'Source One',
+            url: 'https://example.com/one',
+            retrieved_at: '2026-05-08T00:00:00.000Z',
+          },
+        ],
+        assumptions: [],
+        limitations: [],
+        data_freshness: 'Retrieved on 2026-05-08.',
+        confidence: 'medium',
+      },
+      [{ ...retrievalResult.sources[0]!, url: 'not a valid url' }]
+    );
+
+    expect(result.valid).toBe(false);
+    expect(result.errors.join('; ')).toContain(
+      'without a valid retrieved source URL'
+    );
+  });
+
+  it('lists sources declared in output.sources even without claim citations', () => {
+    const markdown = formatEvidenceContractMarkdown({
+      claims: [],
+      sources: [
+        {
+          id: 'src-9',
+          title: 'Standalone Source',
+          url: 'https://example.com/nine',
+          publisher: 'example.com',
+          retrieved_at: '2026-05-08T00:00:00.000Z',
+        },
+      ],
+    });
+
+    expect(markdown).toContain('Sources');
+    expect(markdown).toContain('[src-9] Standalone Source');
+    expect(markdown).toContain('https://example.com/nine');
+  });
+
+  it('returns an empty string when the contract has no usable content', () => {
+    expect(formatEvidenceContractMarkdown({})).toBe('');
+    expect(
+      formatEvidenceContractMarkdown({
+        claims: [],
+        assumptions: [],
+        limitations: [],
+      })
+    ).toBe('');
   });
 });
