@@ -51,7 +51,9 @@ describe('agent entitlements', () => {
   });
 
   it('throws a permanent entitlement error with a stable code', () => {
-    expect(() => assertAgentAccess('osint_ai', 'basic')).toThrow(AgentEntitlementError);
+    expect(() => assertAgentAccess('osint_ai', 'basic')).toThrow(
+      AgentEntitlementError
+    );
 
     try {
       assertAgentAccess('osint_ai', 'basic');
@@ -70,5 +72,35 @@ describe('agent entitlements', () => {
     expect(resolveTierFromSubscriptions(undefined)).toBe('free');
     expect(resolveTierFromSubscriptions([])).toBe('free');
     expect(resolveTierFromSubscriptions([{ tier: 'premium' }])).toBe('premium');
+  });
+
+  it('fails closed for unknown or null tiers on the gated OSINT agent', () => {
+    expect(canAccessAgent('osint_ai', 'legacy_unknown')).toBe(false);
+    expect(canAccessAgent('osint_ai', null)).toBe(false);
+    expect(canAccessAgent('osint_ai', undefined)).toBe(false);
+  });
+
+  it('allows non-OSINT coverage tags for any tier and null tag inputs default to empty', () => {
+    expect(canAccessCoverageTag('market', 'free')).toBe(true);
+    expect(filterCoverageTagsByTier(null, 'free')).toEqual([]);
+    expect(filterCoverageTagsByTier(undefined, 'premium')).toEqual([]);
+  });
+
+  it('leaves authorized agents unrouted', () => {
+    expect(routeAgentForTier('osint_ai', 'premium')).toEqual({
+      agentId: 'osint_ai',
+      changed: false,
+      originalAgentId: 'osint_ai',
+    });
+    expect(routeAgentForTier('finance_ai', 'free')).toEqual({
+      agentId: 'finance_ai',
+      changed: false,
+      originalAgentId: 'finance_ai',
+    });
+  });
+
+  it('does not throw when the agent is accessible', () => {
+    expect(() => assertAgentAccess('osint_ai', 'enterprise')).not.toThrow();
+    expect(() => assertAgentAccess('finance_ai', 'free')).not.toThrow();
   });
 });
