@@ -15,7 +15,7 @@ export class TeamMemberService {
     private readonly prisma: PrismaService,
     private readonly rbacService: RbacService,
     private readonly activityLogger: ActivityLoggerService,
-    private readonly notifications: NotificationsService,
+    private readonly notifications: NotificationsService
   ) {}
 
   /**
@@ -25,7 +25,7 @@ export class TeamMemberService {
     researchProjectId: string,
     userId: string,
     page: number = 1,
-    limit: number = 20,
+    limit: number = 20
   ) {
     await this.rbacService.checkProjectAccess(researchProjectId, userId);
 
@@ -67,10 +67,12 @@ export class TeamMemberService {
     ]);
 
     return {
-      data: members.map((member) => ({
+      data: members.map(member => ({
         user_id: member.userId,
         email: member.user.email,
-        name: `${member.user.firstName || ''} ${member.user.lastName || ''}`.trim() || null,
+        name:
+          `${member.user.firstName || ''} ${member.user.lastName || ''}`.trim() ||
+          null,
         role: member.role,
         joined_at: member.joinedAt.toISOString(),
         invited_by: member.invitedBy,
@@ -90,7 +92,7 @@ export class TeamMemberService {
     researchProjectId: string,
     userId: string,
     newRole: 'editor' | 'viewer' | 'commenter',
-    updatedBy: string,
+    updatedBy: string
   ) {
     await this.rbacService.ensureOwner(researchProjectId, updatedBy);
 
@@ -125,14 +127,24 @@ export class TeamMemberService {
       },
     });
 
-    await this.activityLogger.logActivity(researchProjectId, updatedBy, 'role_changed', {
-      user_id: userId,
-      old_role: oldRole,
-      new_role: newRole,
-    });
+    await this.activityLogger.logActivity(
+      researchProjectId,
+      updatedBy,
+      'role_changed',
+      {
+        user_id: userId,
+        old_role: oldRole,
+        new_role: newRole,
+      }
+    );
 
     await this.publishRoleChanged(researchProjectId, userId, oldRole, newRole);
-    await this.publishNotificationRoleChanged(researchProjectId, userId, oldRole, newRole);
+    await this.publishNotificationRoleChanged(
+      researchProjectId,
+      userId,
+      oldRole,
+      newRole
+    );
 
     return {
       success: true,
@@ -146,7 +158,7 @@ export class TeamMemberService {
   async removeMember(
     researchProjectId: string,
     userId: string,
-    removedBy: string,
+    removedBy: string
   ) {
     await this.rbacService.ensureOwner(researchProjectId, removedBy);
 
@@ -195,9 +207,14 @@ export class TeamMemberService {
       },
     });
 
-    await this.activityLogger.logActivity(researchProjectId, removedBy, 'member_removed', {
-      user_id: userId,
-    });
+    await this.activityLogger.logActivity(
+      researchProjectId,
+      removedBy,
+      'member_removed',
+      {
+        user_id: userId,
+      }
+    );
 
     await this.publishMemberLeft(researchProjectId, userId);
     await this.publishNotificationMemberRemoved(researchProjectId, userId);
@@ -211,7 +228,7 @@ export class TeamMemberService {
     researchProjectId: string,
     userId: string,
     oldRole: string,
-    newRole: string,
+    newRole: string
   ): Promise<void> {
     try {
       const project = await this.prisma.researchProject.findUnique({
@@ -234,7 +251,7 @@ export class TeamMemberService {
 
   private async publishNotificationMemberRemoved(
     researchProjectId: string,
-    userId: string,
+    userId: string
   ): Promise<void> {
     try {
       const project = await this.prisma.researchProject.findUnique({
@@ -260,7 +277,7 @@ export class TeamMemberService {
     researchProjectId: string,
     userId: string,
     oldRole: string,
-    newRole: string,
+    newRole: string
   ): Promise<void> {
     try {
       const user = await this.prisma.user.findUnique({
@@ -288,7 +305,7 @@ export class TeamMemberService {
         timestamp: new Date().toISOString(),
       };
 
-      await createCollaborationOutboxEvent(this.prisma as any, {
+      await createCollaborationOutboxEvent(this.prisma, {
         idempotencyKey: `member-${researchProjectId}-${userId}-role-${newRole}-redis`,
         aggregateType: 'team_member',
         aggregateId: userId,
@@ -308,7 +325,7 @@ export class TeamMemberService {
    */
   private async publishMemberLeft(
     researchProjectId: string,
-    userId: string,
+    userId: string
   ): Promise<void> {
     try {
       const user = await this.prisma.user.findUnique({
@@ -334,7 +351,7 @@ export class TeamMemberService {
         timestamp: new Date().toISOString(),
       };
 
-      await createCollaborationOutboxEvent(this.prisma as any, {
+      await createCollaborationOutboxEvent(this.prisma, {
         idempotencyKey: `member-${researchProjectId}-${userId}-left-redis`,
         aggregateType: 'team_member',
         aggregateId: userId,
