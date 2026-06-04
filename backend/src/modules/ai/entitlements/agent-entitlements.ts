@@ -18,34 +18,38 @@ export class AgentEntitlementError extends Error {
   constructor(
     public readonly agentId: string,
     public readonly currentTier: string,
-    public readonly requiredTier: string,
+    public readonly requiredTier: string
   ) {
     super(
-      `Agent ${agentId} requires ${requiredTier} tier or higher; current tier is ${currentTier}`,
+      `Agent ${agentId} requires ${requiredTier} tier or higher; current tier is ${currentTier}`
     );
     this.name = 'AgentEntitlementError';
   }
 }
 
 export function resolveTierFromSubscriptions(
-  subscriptions: readonly SubscriptionTierRecord[] | null | undefined,
+  subscriptions: readonly SubscriptionTierRecord[] | null | undefined
 ): string {
   return subscriptions?.[0]?.tier || 'free';
 }
 
-export function canAccessAgent(agentId: string, tier: string | null | undefined): boolean {
+export function canAccessAgent(
+  agentId: string,
+  tier: string | null | undefined
+): boolean {
   if (agentId !== OSINT_AGENT_ID) {
     return true;
   }
 
   const userLevel = TIER_HIERARCHY[tier || 'free'] ?? 0;
-  const requiredLevel = TIER_HIERARCHY[OSINT_MINIMUM_TIER] ?? Number.MAX_SAFE_INTEGER;
+  const requiredLevel =
+    TIER_HIERARCHY[OSINT_MINIMUM_TIER] ?? Number.MAX_SAFE_INTEGER;
   return userLevel >= requiredLevel;
 }
 
 export function canAccessCoverageTag(
   tag: CoverageTag | string,
-  tier: string | null | undefined,
+  tier: string | null | undefined
 ): boolean {
   if (tag !== OSINT_COVERAGE_TAG) {
     return true;
@@ -56,9 +60,9 @@ export function canAccessCoverageTag(
 
 export function filterCoverageTagsByTier<T extends string>(
   tags: readonly T[] | null | undefined,
-  tier: string | null | undefined,
+  tier: string | null | undefined
 ): T[] {
-  return (tags ?? []).filter((tag) => canAccessCoverageTag(tag, tier));
+  return (tags ?? []).filter(tag => canAccessCoverageTag(tag, tier));
 }
 
 export interface AgentRoutingDecision {
@@ -69,7 +73,7 @@ export interface AgentRoutingDecision {
 
 export function routeAgentForTier(
   agentId: string,
-  tier: string | null | undefined,
+  tier: string | null | undefined
 ): AgentRoutingDecision {
   if (canAccessAgent(agentId, tier)) {
     return { agentId, changed: false, originalAgentId: agentId };
@@ -82,7 +86,10 @@ export function routeAgentForTier(
   };
 }
 
-export function assertAgentAccess(agentId: string, tier: string | null | undefined): void {
+export function assertAgentAccess(
+  agentId: string,
+  tier: string | null | undefined
+): void {
   const resolvedTier = tier || 'free';
   if (!canAccessAgent(agentId, resolvedTier)) {
     throw new AgentEntitlementError(agentId, resolvedTier, OSINT_MINIMUM_TIER);
