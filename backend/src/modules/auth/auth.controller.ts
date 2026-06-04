@@ -21,6 +21,7 @@ import {
 import { Request, Response } from 'express';
 import { AuthGuard } from '@nestjs/passport';
 import { AuthService } from './auth.service';
+import type { OAuthProfile } from './auth.service';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
 import { ForgotPasswordDto } from './dto/forgot-password.dto';
@@ -40,7 +41,7 @@ import { ConfigService } from '@nestjs/config';
 export class AuthController {
   constructor(
     private readonly authService: AuthService,
-    private readonly configService: ConfigService,
+    private readonly configService: ConfigService
   ) {}
 
   @Post('register')
@@ -72,27 +73,10 @@ export class AuthController {
   async login(
     @Body() loginDto: LoginDto,
     @Req() req: Request,
-    @Res({ passthrough: true }) res: Response,
+    @Res({ passthrough: true }) res: Response
   ) {
     const result = await this.authService.login(loginDto, req);
-
-    // Set refresh token cookie
-    const jwtConfig = this.configService.get('jwt');
-    const cookieName = jwtConfig?.refreshCookieName || 'refresh_token';
-    const refreshExpiresIn = jwtConfig?.refreshExpiresIn || '30d';
-    const maxAge = this.parseExpiresInToSeconds(refreshExpiresIn);
-
-    res.cookie(cookieName, result.refresh_token, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax',
-      path: '/api/v1/auth/refresh',
-      maxAge: maxAge * 1000, // Convert to milliseconds
-    });
-
-    // Remove refresh_token from response body
-    const { refresh_token, ...response } = result;
-    return response;
+    return this.setRefreshTokenCookie(result, res);
   }
 
   @Post('refresh')
@@ -106,7 +90,7 @@ export class AuthController {
   @ApiResponse({ status: 401, description: 'Invalid or expired refresh token' })
   async refresh(
     @Req() req: Request,
-    @Res({ passthrough: true }) res: Response,
+    @Res({ passthrough: true }) res: Response
   ) {
     const jwtConfig = this.configService.get('jwt');
     const cookieName = jwtConfig?.refreshCookieName || 'refresh_token';
@@ -117,22 +101,7 @@ export class AuthController {
     }
 
     const result = await this.authService.refresh(refreshToken, req);
-
-    // Set new refresh token cookie
-    const refreshExpiresIn = jwtConfig?.refreshExpiresIn || '30d';
-    const maxAge = this.parseExpiresInToSeconds(refreshExpiresIn);
-
-    res.cookie(cookieName, result.refresh_token, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax',
-      path: '/api/v1/auth/refresh',
-      maxAge: maxAge * 1000, // Convert to milliseconds
-    });
-
-    // Remove refresh_token from response body
-    const { refresh_token, ...response } = result;
-    return response;
+    return this.setRefreshTokenCookie(result, res);
   }
 
   @Post('logout')
@@ -145,7 +114,7 @@ export class AuthController {
   })
   async logout(
     @Req() req: Request,
-    @Res({ passthrough: true }) res: Response,
+    @Res({ passthrough: true }) res: Response
   ): Promise<LogoutResponseDto> {
     const jwtConfig = this.configService.get('jwt');
     const cookieName = jwtConfig?.refreshCookieName || 'refresh_token';
@@ -193,12 +162,15 @@ export class AuthController {
     type: AuthResponseDto,
   })
   @ApiResponse({ status: 401, description: 'OAuth authentication failed' })
-  async googleCallback(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
-    const profile = req.user as any;
+  async googleCallback(
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response
+  ) {
+    const profile = req.user as OAuthProfile;
     const result = await this.authService.handleOAuthCallback(
       'google',
       profile,
-      req,
+      req
     );
 
     return this.setRefreshTokenCookie(result, res);
@@ -221,12 +193,15 @@ export class AuthController {
     type: AuthResponseDto,
   })
   @ApiResponse({ status: 401, description: 'OAuth authentication failed' })
-  async githubCallback(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
-    const profile = req.user as any;
+  async githubCallback(
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response
+  ) {
+    const profile = req.user as OAuthProfile;
     const result = await this.authService.handleOAuthCallback(
       'github',
       profile,
-      req,
+      req
     );
 
     return this.setRefreshTokenCookie(result, res);
@@ -257,7 +232,7 @@ export class AuthController {
   async resetPassword(@Body() resetPasswordDto: ResetPasswordDto) {
     return this.authService.resetPassword(
       resetPasswordDto.token,
-      resetPasswordDto.new_password,
+      resetPasswordDto.new_password
     );
   }
 
@@ -283,8 +258,12 @@ export class AuthController {
     description: 'Verification email sent (if email exists and not verified)',
   })
   @ApiResponse({ status: 429, description: 'Too many requests' })
-  async resendVerification(@Body() resendVerificationDto: ResendVerificationDto) {
-    return this.authService.resendVerificationEmail(resendVerificationDto.email);
+  async resendVerification(
+    @Body() resendVerificationDto: ResendVerificationDto
+  ) {
+    return this.authService.resendVerificationEmail(
+      resendVerificationDto.email
+    );
   }
 
   @Put('password')
@@ -297,23 +276,31 @@ export class AuthController {
     status: 200,
     description: 'Password changed successfully',
   })
-  @ApiResponse({ status: 401, description: 'Unauthorized or incorrect current password' })
+  @ApiResponse({
+    status: 401,
+    description: 'Unauthorized or incorrect current password',
+  })
   @ApiResponse({ status: 400, description: 'Validation error' })
   async changePassword(
     @CurrentUser() user: User,
-    @Body() changePasswordDto: ChangePasswordDto,
+    @Body() changePasswordDto: ChangePasswordDto
   ) {
     return this.authService.changePassword(
       user.id,
       changePasswordDto.current_password,
-      changePasswordDto.new_password,
+      changePasswordDto.new_password
     );
   }
 
   /**
-   * Helper method to set refresh token cookie and return response
+   * Sets the rotating refresh token as an httpOnly cookie scoped to the refresh
+   * endpoint and returns the result with `refresh_token` stripped from the body,
+   * so the secret only ever travels in the cookie — never in a readable payload.
    */
-  private setRefreshTokenCookie(result: any, res: Response) {
+  private setRefreshTokenCookie<T extends { refresh_token: string }>(
+    result: T,
+    res: Response
+  ): Omit<T, 'refresh_token'> {
     const jwtConfig = this.configService.get('jwt');
     const cookieName = jwtConfig?.refreshCookieName || 'refresh_token';
     const refreshExpiresIn = jwtConfig?.refreshExpiresIn || '30d';
@@ -327,8 +314,8 @@ export class AuthController {
       maxAge: maxAge * 1000,
     });
 
-    // Remove refresh_token from response body
-    const { refresh_token, ...response } = result;
+    const { refresh_token: _refreshToken, ...response } = result;
+    void _refreshToken;
     return response;
   }
 
@@ -354,4 +341,3 @@ export class AuthController {
     return value * (multipliers[unit] ?? multipliers.d ?? 0);
   }
 }
-
