@@ -30,7 +30,7 @@ export interface TaskContext {
 }
 
 export interface AgentResult {
-  result_data: Record<string, any>;
+  result_data: Record<string, unknown>;
   markdown_report: string;
 }
 
@@ -41,7 +41,7 @@ export interface ExpertAgent {
   capabilities: string[];
   knowledgeSources: string[];
   outputSchema: {
-    result_data: Record<string, any>;
+    result_data: Record<string, unknown>;
     markdown_sections: string[];
   };
   /**
@@ -63,9 +63,8 @@ export interface AgentMetadata {
   capabilities: string[];
   knowledgeSources: string[];
   outputSchema: {
-    result_data: Record<string, any>;
+    result_data: Record<string, unknown>;
     markdown_sections: string[];
   };
   coverageTags?: CoverageTag[];
 }
-
