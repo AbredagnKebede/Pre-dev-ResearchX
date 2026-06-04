@@ -22,7 +22,7 @@ type EvidenceClaimLike = {
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object'
-    ? value as Record<string, unknown>
+    ? (value as Record<string, unknown>)
     : undefined;
 }
 
@@ -56,7 +56,7 @@ export function formatEvidenceForPrompt(sources: RetrievedEvidence[]): string {
     '- "data_freshness": concise date/range represented by the cited evidence',
     '- "confidence": "low|medium|high" for the overall evidence-backed section',
     '',
-    ...sources.map((source) =>
+    ...sources.map(source =>
       [
         `Evidence ID: ${source.id}`,
         `Title: ${source.title}`,
@@ -64,17 +64,17 @@ export function formatEvidenceForPrompt(sources: RetrievedEvidence[]): string {
         `Publisher: ${source.publisher}`,
         `Retrieved At: ${source.retrieved_at}`,
         `Snippet: ${source.snippet ?? source.extracted_text ?? 'No snippet available'}`,
-      ].join('\n'),
+      ].join('\n')
     ),
   ].join('\n\n');
 }
 
 export function validateEvidenceGrounding(
   output: Record<string, unknown>,
-  sources: RetrievedEvidence[],
+  sources: RetrievedEvidence[]
 ): EvidenceGroundingResult {
   const errors: string[] = [];
-  const sourceById = new Map(sources.map((source) => [source.id, source]));
+  const sourceById = new Map(sources.map(source => [source.id, source]));
   const allowedIds = new Set(sourceById.keys());
 
   if (allowedIds.size === 0) {
@@ -88,8 +88,9 @@ export function validateEvidenceGrounding(
   if (!contract.success) {
     return {
       valid: false,
-      errors: contract.error.issues.map((issue) =>
-        `${issue.path.join('.') || 'evidence_contract'}: ${issue.message}`,
+      errors: contract.error.issues.map(
+        issue =>
+          `${issue.path.join('.') || 'evidence_contract'}: ${issue.message}`
       ),
     };
   }
@@ -99,15 +100,21 @@ export function validateEvidenceGrounding(
       const source = sourceById.get(evidenceId);
 
       if (!source) {
-        errors.push(`claims[${index}] references unknown evidence ID "${evidenceId}".`);
+        errors.push(
+          `claims[${index}] references unknown evidence ID "${evidenceId}".`
+        );
         continue;
       }
 
       if (!source.url || !isUsableUrl(source.url)) {
-        errors.push(`claims[${index}] cites evidence ID "${evidenceId}" without a valid retrieved source URL.`);
+        errors.push(
+          `claims[${index}] cites evidence ID "${evidenceId}" without a valid retrieved source URL.`
+        );
       }
       if (!source.retrieved_at) {
-        errors.push(`claims[${index}] cites evidence ID "${evidenceId}" without retrieved_at metadata.`);
+        errors.push(
+          `claims[${index}] cites evidence ID "${evidenceId}" without retrieved_at metadata.`
+        );
       }
     }
   });
@@ -115,12 +122,16 @@ export function validateEvidenceGrounding(
   contract.data.sources.forEach((source, index) => {
     const retrievedSource = sourceById.get(source.id);
     if (!retrievedSource) {
-      errors.push(`sources[${index}] references unknown evidence ID "${source.id}".`);
+      errors.push(
+        `sources[${index}] references unknown evidence ID "${source.id}".`
+      );
       return;
     }
 
     if (source.url && source.url !== retrievedSource.url) {
-      errors.push(`sources[${index}].url does not match retrieved source metadata for "${source.id}".`);
+      errors.push(
+        `sources[${index}].url does not match retrieved source metadata for "${source.id}".`
+      );
     }
   });
 
@@ -132,7 +143,7 @@ export function validateEvidenceGrounding(
 
 export function attachRetrievalAudit(
   output: Record<string, unknown>,
-  retrievalResult: RetrievalResult,
+  retrievalResult: RetrievalResult
 ): Record<string, unknown> {
   return {
     ...output,
@@ -145,20 +156,22 @@ export function attachRetrievalAudit(
 
 export function formatEvidenceContractMarkdown(
   output: Record<string, unknown>,
-  options: { headingLevel?: number } = {},
+  options: { headingLevel?: number } = {}
 ): string {
   const headingLevel = Math.min(Math.max(options.headingLevel ?? 2, 2), 4);
   const heading = '#'.repeat(headingLevel);
   const sourceHeading = '#'.repeat(Math.min(headingLevel + 1, 5));
   const claims = asArray(output.claims) as EvidenceClaimLike[];
-  const assumptions = asArray(output.assumptions).filter((item): item is string =>
-    typeof item === 'string' && item.trim().length > 0,
+  const assumptions = asArray(output.assumptions).filter(
+    (item): item is string => typeof item === 'string' && item.trim().length > 0
   );
-  const limitations = asArray(output.limitations).filter((item): item is string =>
-    typeof item === 'string' && item.trim().length > 0,
+  const limitations = asArray(output.limitations).filter(
+    (item): item is string => typeof item === 'string' && item.trim().length > 0
   );
   const outputSources = asArray(output.sources) as EvidenceSourceLike[];
-  const auditSources = asArray(asRecord(output.retrieval_audit)?.sources) as EvidenceSourceLike[];
+  const auditSources = asArray(
+    asRecord(output.retrieval_audit)?.sources
+  ) as EvidenceSourceLike[];
   const sourceById = new Map<string, EvidenceSourceLike>();
 
   for (const source of [...outputSources, ...auditSources]) {
@@ -168,11 +181,17 @@ export function formatEvidenceContractMarkdown(
   }
 
   const claimLines = claims
-    .filter((claim) => typeof claim.claim === 'string' && claim.claim.trim().length > 0)
-    .map((claim) => {
-      const evidenceIds = asArray(claim.evidence_ids)
-        .filter((id): id is string => typeof id === 'string' && id.trim().length > 0);
-      const confidence = typeof claim.confidence === 'string' ? `; confidence: ${claim.confidence}` : '';
+    .filter(
+      claim => typeof claim.claim === 'string' && claim.claim.trim().length > 0
+    )
+    .map(claim => {
+      const evidenceIds = asArray(claim.evidence_ids).filter(
+        (id): id is string => typeof id === 'string' && id.trim().length > 0
+      );
+      const confidence =
+        typeof claim.confidence === 'string'
+          ? `; confidence: ${claim.confidence}`
+          : '';
       return `- ${claim.claim}${confidence}; evidence: ${evidenceIds.join(', ') || 'none'}`;
     });
 
@@ -190,19 +209,26 @@ export function formatEvidenceContractMarkdown(
     }
   }
 
-  const sourceLines = Array.from(sourceIds)
-    .map((sourceId) => {
-      const source = sourceById.get(sourceId);
-      if (!source) return `- [${sourceId}] Source metadata unavailable`;
-      const title = typeof source.title === 'string' ? source.title : sourceId;
-      const publisher = typeof source.publisher === 'string' ? `, ${source.publisher}` : '';
-      const retrievedAt = typeof source.retrieved_at === 'string' ? `, retrieved ${source.retrieved_at}` : '';
-      const url = typeof source.url === 'string' ? ` - ${source.url}` : '';
-      return `- [${sourceId}] ${title}${publisher}${retrievedAt}${url}`;
-    });
+  const sourceLines = Array.from(sourceIds).map(sourceId => {
+    const source = sourceById.get(sourceId);
+    if (!source) return `- [${sourceId}] Source metadata unavailable`;
+    const title = typeof source.title === 'string' ? source.title : sourceId;
+    const publisher =
+      typeof source.publisher === 'string' ? `, ${source.publisher}` : '';
+    const retrievedAt =
+      typeof source.retrieved_at === 'string'
+        ? `, retrieved ${source.retrieved_at}`
+        : '';
+    const url = typeof source.url === 'string' ? ` - ${source.url}` : '';
+    return `- [${sourceId}] ${title}${publisher}${retrievedAt}${url}`;
+  });
 
-  const dataFreshness = typeof output.data_freshness === 'string' ? output.data_freshness : undefined;
-  const confidence = typeof output.confidence === 'string' ? output.confidence : undefined;
+  const dataFreshness =
+    typeof output.data_freshness === 'string'
+      ? output.data_freshness
+      : undefined;
+  const confidence =
+    typeof output.confidence === 'string' ? output.confidence : undefined;
 
   if (
     claimLines.length === 0 &&
@@ -218,20 +244,30 @@ export function formatEvidenceContractMarkdown(
   const sections: string[] = [`${heading} Evidence And Source Notes`];
 
   if (confidence || dataFreshness) {
-    sections.push([
-      confidence ? `**Evidence Confidence:** ${confidence}` : undefined,
-      dataFreshness ? `**Data Freshness:** ${dataFreshness}` : undefined,
-    ].filter(Boolean).join('\n\n'));
+    sections.push(
+      [
+        confidence ? `**Evidence Confidence:** ${confidence}` : undefined,
+        dataFreshness ? `**Data Freshness:** ${dataFreshness}` : undefined,
+      ]
+        .filter(Boolean)
+        .join('\n\n')
+    );
   }
 
   if (claimLines.length > 0) {
-    sections.push(`${sourceHeading} Evidence-Backed Claims\n\n${claimLines.join('\n')}`);
+    sections.push(
+      `${sourceHeading} Evidence-Backed Claims\n\n${claimLines.join('\n')}`
+    );
   }
   if (assumptions.length > 0) {
-    sections.push(`${sourceHeading} Assumptions\n\n${assumptions.map((item) => `- ${item}`).join('\n')}`);
+    sections.push(
+      `${sourceHeading} Assumptions\n\n${assumptions.map(item => `- ${item}`).join('\n')}`
+    );
   }
   if (limitations.length > 0) {
-    sections.push(`${sourceHeading} Limitations\n\n${limitations.map((item) => `- ${item}`).join('\n')}`);
+    sections.push(
+      `${sourceHeading} Limitations\n\n${limitations.map(item => `- ${item}`).join('\n')}`
+    );
   }
   if (sourceLines.length > 0) {
     sections.push(`${sourceHeading} Sources\n\n${sourceLines.join('\n')}`);
