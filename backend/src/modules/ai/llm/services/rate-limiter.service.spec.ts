@@ -4,6 +4,12 @@ import { RedisService } from '../../../../common/redis/redis.service';
 import { RateLimiterService } from './rate-limiter.service';
 import { LLMRateLimiterTimeoutError } from '../errors/llm.errors';
 
+type RateLimiterInternals = {
+  maxWaitTimeMs: number;
+  checkIntervalMs: number;
+  concurrencyScopeFromKey(key: string): string;
+};
+
 class FakeRedisService {
   values = new Map<string, string>();
 
@@ -37,7 +43,10 @@ function makeService(config: Record<string, string> = {}) {
   const configService = {
     get: jest.fn((key: string) => config[key]),
   };
-  const service = new RateLimiterService(redis as any, configService as any);
+  const service = new RateLimiterService(
+    redis as unknown as RedisService,
+    configService as unknown as ConfigService
+  );
   service.setMetrics(metrics);
 
   return {
@@ -62,7 +71,9 @@ describe('Step 10 — RateLimiterService tenant and provider concurrency', () =>
       ],
     }).compile();
 
-    expect(moduleRef.get(RateLimiterService)).toBeInstanceOf(RateLimiterService);
+    expect(moduleRef.get(RateLimiterService)).toBeInstanceOf(
+      RateLimiterService
+    );
     await moduleRef.close();
   });
 
@@ -73,10 +84,13 @@ describe('Step 10 — RateLimiterService tenant and provider concurrency', () =>
       setGauge: jest.fn(),
     };
     const configService = {
-      get: jest.fn((key: string) => ({
-        LLM_PROVIDER_CONCURRENCY_GOOGLE: '1',
-        LLM_TENANT_CONCURRENCY_FREE: '1',
-      })[key]),
+      get: jest.fn(
+        (key: string) =>
+          ({
+            LLM_PROVIDER_CONCURRENCY_GOOGLE: '1',
+            LLM_TENANT_CONCURRENCY_FREE: '1',
+          })[key]
+      ),
     };
 
     const moduleRef = await Test.createTestingModule({
@@ -98,7 +112,7 @@ describe('Step 10 — RateLimiterService tenant and provider concurrency', () =>
 
     expect(metrics.increment).toHaveBeenCalledWith(
       'llm_concurrency_acquired_total',
-      expect.objectContaining({ provider: 'google', tenant_id: 'tenant-a' }),
+      expect.objectContaining({ provider: 'google', tenant_id: 'tenant-a' })
     );
 
     await lease.release();
@@ -124,7 +138,7 @@ describe('Step 10 — RateLimiterService tenant and provider concurrency', () =>
 
     expect(metrics.increment).toHaveBeenCalledWith(
       'llm_concurrency_acquired_total',
-      expect.objectContaining({ provider: 'google', tier: 'free' }),
+      expect.objectContaining({ provider: 'google', tier: 'free' })
     );
 
     await tenantB.release();
@@ -144,16 +158,18 @@ describe('Step 10 — RateLimiterService tenant and provider concurrency', () =>
     });
 
     let resolved = false;
-    const secondPromise = service.acquireConcurrency({
-      provider: 'google',
-      tenantId: 'tenant-a',
-      tenantTier: 'free',
-    }).then((lease) => {
-      resolved = true;
-      return lease;
-    });
+    const secondPromise = service
+      .acquireConcurrency({
+        provider: 'google',
+        tenantId: 'tenant-a',
+        tenantTier: 'free',
+      })
+      .then(lease => {
+        resolved = true;
+        return lease;
+      });
 
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await new Promise(resolve => setTimeout(resolve, 50));
     expect(resolved).toBe(false);
 
     await first.release();
@@ -177,21 +193,23 @@ describe('Step 10 — RateLimiterService tenant and provider concurrency', () =>
     });
 
     let resolved = false;
-    const secondPromise = service.acquireConcurrency({
-      provider: 'groq',
-      tenantId: 'tenant-b',
-      tenantTier: 'premium',
-      fallback: true,
-    }).then((lease) => {
-      resolved = true;
-      return lease;
-    });
+    const secondPromise = service
+      .acquireConcurrency({
+        provider: 'groq',
+        tenantId: 'tenant-b',
+        tenantTier: 'premium',
+        fallback: true,
+      })
+      .then(lease => {
+        resolved = true;
+        return lease;
+      });
 
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await new Promise(resolve => setTimeout(resolve, 50));
     expect(resolved).toBe(false);
     expect(metrics.increment).toHaveBeenCalledWith(
       'llm_concurrency_blocked_total',
-      expect.objectContaining({ provider: 'groq', scope: 'fallback' }),
+      expect.objectContaining({ provider: 'groq', scope: 'fallback' })
     );
 
     await first.release();
@@ -218,16 +236,18 @@ describe('Step 18 — RateLimiterService scale simulations', () => {
     });
 
     let noisySecondResolved = false;
-    const noisySecondPromise = service.acquireConcurrency({
-      provider: 'google',
-      tenantId: 'tenant-noisy',
-      tenantTier: 'free',
-    }).then((lease) => {
-      noisySecondResolved = true;
-      return lease;
-    });
+    const noisySecondPromise = service
+      .acquireConcurrency({
+        provider: 'google',
+        tenantId: 'tenant-noisy',
+        tenantTier: 'free',
+      })
+      .then(lease => {
+        noisySecondResolved = true;
+        return lease;
+      });
 
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await new Promise(resolve => setTimeout(resolve, 50));
     expect(noisySecondResolved).toBe(false);
 
     const quietTenant = await service.acquireConcurrency({
@@ -243,7 +263,7 @@ describe('Step 18 — RateLimiterService scale simulations', () => {
         provider: 'google',
         tenant_id: 'tenant-noisy',
         scope: 'tenant',
-      }),
+      })
     );
 
     await quietTenant.release();
@@ -266,23 +286,27 @@ describe('Step 18 — RateLimiterService scale simulations', () => {
       tenantTier: 'free',
     });
     let freeSecondResolved = false;
-    const freeSecondPromise = service.acquireConcurrency({
-      provider: 'google',
-      tenantId: 'tenant-free',
-      tenantTier: 'free',
-    }).then((lease) => {
-      freeSecondResolved = true;
-      return lease;
-    });
+    const freeSecondPromise = service
+      .acquireConcurrency({
+        provider: 'google',
+        tenantId: 'tenant-free',
+        tenantTier: 'free',
+      })
+      .then(lease => {
+        freeSecondResolved = true;
+        return lease;
+      });
 
     const premiumLeases = await Promise.all(
-      [1, 2, 3].map((index) =>
-        service.acquireConcurrency({
-          provider: 'google',
-          tenantId: 'tenant-premium',
-          tenantTier: 'premium',
-        }).then((lease) => ({ index, lease })),
-      ),
+      [1, 2, 3].map(index =>
+        service
+          .acquireConcurrency({
+            provider: 'google',
+            tenantId: 'tenant-premium',
+            tenantTier: 'premium',
+          })
+          .then(lease => ({ index, lease }))
+      )
     );
 
     expect(premiumLeases).toHaveLength(3);
@@ -350,7 +374,10 @@ describe('Step 18 — RateLimiterService scale simulations', () => {
     await service.recordRateLimitError('google', 30);
     expect(redis.values.get('llm:cooldown:google')).toBeDefined();
 
-    redis.values.set('llm:cooldown:google', String(Math.floor(Date.now() / 1000) - 1));
+    redis.values.set(
+      'llm:cooldown:google',
+      String(Math.floor(Date.now() / 1000) - 1)
+    );
     await service.acquire('google');
 
     expect(await service.getCurrentCount('google')).toBe(1);
@@ -392,13 +419,13 @@ describe('Step 18 — RateLimiterService scale simulations', () => {
       GEMINI_RPM_LIMIT: '1',
     });
     jest.spyOn(Math, 'random').mockReturnValue(0);
-    (service as any).maxWaitTimeMs = 5;
-    (service as any).checkIntervalMs = 1;
+    (service as unknown as RateLimiterInternals).maxWaitTimeMs = 5;
+    (service as unknown as RateLimiterInternals).checkIntervalMs = 1;
 
     await service.acquire('google');
 
     await expect(service.acquire('google')).rejects.toBeInstanceOf(
-      LLMRateLimiterTimeoutError,
+      LLMRateLimiterTimeoutError
     );
   });
 
@@ -407,8 +434,8 @@ describe('Step 18 — RateLimiterService scale simulations', () => {
       LLM_PROVIDER_CONCURRENCY_GOOGLE: '1',
       LLM_TENANT_CONCURRENCY_FREE: '2',
     });
-    (service as any).maxWaitTimeMs = 5;
-    (service as any).checkIntervalMs = 1;
+    (service as unknown as RateLimiterInternals).maxWaitTimeMs = 5;
+    (service as unknown as RateLimiterInternals).checkIntervalMs = 1;
     const first = await service.acquireConcurrency({
       provider: 'google',
       tenantId: 'tenant-a',
@@ -420,7 +447,7 @@ describe('Step 18 — RateLimiterService scale simulations', () => {
         provider: 'google',
         tenantId: 'tenant-b',
         tenantTier: 'free',
-      }),
+      })
     ).rejects.toBeInstanceOf(LLMRateLimiterTimeoutError);
 
     expect(metrics.increment).toHaveBeenCalledWith(
@@ -428,7 +455,7 @@ describe('Step 18 — RateLimiterService scale simulations', () => {
       expect.objectContaining({
         provider: 'google',
         tenant_id: 'tenant-b',
-      }),
+      })
     );
 
     await first.release();
@@ -455,9 +482,11 @@ describe('Step 18 — RateLimiterService scale simulations', () => {
       tenantTier: 'unknown-tier',
     });
 
-    expect((service as any).concurrencyScopeFromKey('not-a-known-concurrency-key')).toBe(
-      'unknown',
-    );
+    expect(
+      (service as unknown as RateLimiterInternals).concurrencyScopeFromKey(
+        'not-a-known-concurrency-key'
+      )
+    ).toBe('unknown');
 
     await invalidTier.release();
     await enterprise.release();
