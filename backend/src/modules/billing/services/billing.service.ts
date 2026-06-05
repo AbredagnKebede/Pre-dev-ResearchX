@@ -357,7 +357,12 @@ export class BillingService {
         OR: [
           { stripeSubscriptionId },
           ...(resolvedCustomerId
-            ? [{ stripeCustomerId: resolvedCustomerId, status: 'checkout_pending' }]
+            ? [
+                {
+                  stripeCustomerId: resolvedCustomerId,
+                  status: 'checkout_pending',
+                },
+              ]
             : []),
         ],
       },
@@ -377,7 +382,10 @@ export class BillingService {
           cancelAtPeriodEnd: false,
         },
       });
-      await this.upsertBillingCustomer(updated.userId, updated.stripeCustomerId);
+      await this.upsertBillingCustomer(
+        updated.userId,
+        updated.stripeCustomerId
+      );
 
       await this.onTierChange(subscription.userId);
       await this.logBillingAudit({
@@ -566,7 +574,9 @@ export class BillingService {
     return subscription;
   }
 
-  private async getExistingCustomerId(userId: string): Promise<string | undefined> {
+  private async getExistingCustomerId(
+    userId: string
+  ): Promise<string | undefined> {
     const customer = await this.prisma.billingCustomer.findUnique({
       where: { userId },
       select: { stripeCustomerId: true },
