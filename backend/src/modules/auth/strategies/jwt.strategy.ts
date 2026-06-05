@@ -8,13 +8,15 @@ import { AuthService, JwtPayload } from '../auth.service';
 export class JwtStrategy extends PassportStrategy(Strategy) {
   constructor(
     private readonly authService: AuthService,
-    configService: ConfigService,
+    configService: ConfigService
   ) {
     const jwtConfig = configService.get('jwt');
     const secret = jwtConfig?.secret;
-    
+
     if (!secret) {
-      throw new Error('JWT_SECRET is not configured. Please set it in your .env file.');
+      throw new Error(
+        'JWT_SECRET is not configured. Please set it in your .env file.'
+      );
     }
 
     super({
@@ -32,4 +34,3 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     return user;
   }
 }
-
