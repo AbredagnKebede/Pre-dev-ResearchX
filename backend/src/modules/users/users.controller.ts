@@ -33,8 +33,9 @@ export class UsersController {
     type: DeleteAccountResponseDto,
   })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
-  async deleteAccount(@CurrentUser() user: User): Promise<DeleteAccountResponseDto> {
+  async deleteAccount(
+    @CurrentUser() user: User
+  ): Promise<DeleteAccountResponseDto> {
     return this.usersService.deleteAccount(user.id);
   }
 }
-
