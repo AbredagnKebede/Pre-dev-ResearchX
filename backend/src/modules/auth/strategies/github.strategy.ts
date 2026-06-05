@@ -2,6 +2,17 @@ import { Injectable } from '@nestjs/common';
 import { PassportStrategy } from '@nestjs/passport';
 import { Strategy } from 'passport-github2';
 import { ConfigService } from '@nestjs/config';
+import type { OAuthProfile } from '../auth.service';
+
+type PassportProfile = {
+  id: string | number;
+  username?: string;
+  displayName?: string;
+  emails?: Array<{ value: string }>;
+  photos?: Array<{ value: string }>;
+};
+
+type DoneCallback = (error: Error | null, user?: OAuthProfile) => void;
 
 @Injectable()
 export class GitHubStrategy extends PassportStrategy(Strategy, 'github') {
@@ -15,27 +26,25 @@ export class GitHubStrategy extends PassportStrategy(Strategy, 'github') {
   }
 
   async validate(
-    accessToken: string,
+    _accessToken: string,
     _refreshToken: string,
-    profile: any,
-    done: (error: any, user?: any) => void,
-  ): Promise<any> {
+    profile: PassportProfile,
+    done: DoneCallback
+  ): Promise<void> {
     const { id, username, emails, displayName, photos } = profile;
-    
-    // GitHub may not provide email if user hasn't made it public
-    // Fallback to noreply email, but this should be handled in the service
+
+    // GitHub may not provide email if user hasn't made it public; fall back to
+    // the noreply form, which the service rejects so login fails cleanly.
     const email = emails?.[0]?.value || `${username}@users.noreply.github.com`;
-    
-    const user = {
+
+    const user: OAuthProfile = {
       provider: 'github',
       providerAccountId: id.toString(),
       email,
       firstName: displayName || username || null,
       lastName: null,
       picture: photos?.[0]?.value || null,
-      accessToken,
     };
     done(null, user);
   }
 }
-
