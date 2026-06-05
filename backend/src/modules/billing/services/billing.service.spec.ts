@@ -4,6 +4,22 @@ import { RedisService } from '../../../common/redis/redis.service';
 import { AuthService } from '../../auth/auth.service';
 import { BillingProvider } from '../interfaces/billing-provider.interface';
 
+// Surfaces the private helpers exercised directly without leaking `any`.
+type BillingServiceInternals = {
+  upsertBillingCustomer(
+    userId: string,
+    customerId: string | null
+  ): Promise<void>;
+  formatSubscriptionResponse(subscription: {
+    id: string;
+    tier: string;
+    status: string;
+    currentPeriodStart: Date | null;
+    currentPeriodEnd: Date | null;
+    cancelAtPeriodEnd: boolean;
+  }): unknown;
+};
+
 describe('BillingService', () => {
   const originalEnv = { ...process.env };
   let service: BillingService;
@@ -78,7 +94,7 @@ describe('BillingService', () => {
       billingProvider as unknown as BillingProvider,
       prisma as unknown as PrismaService,
       redisService as unknown as RedisService,
-      authService as unknown as AuthService,
+      authService as unknown as AuthService
     );
   });
 
@@ -115,7 +131,7 @@ describe('BillingService', () => {
       'sub_stripe_1',
       'premium',
       'active',
-      { customerId: 'cus_1' },
+      { customerId: 'cus_1' }
     );
 
     expect(prisma.subscription.update).toHaveBeenCalledWith(
@@ -125,7 +141,7 @@ describe('BillingService', () => {
           tier: 'premium',
           status: 'active',
         }),
-      }),
+      })
     );
     expect(authService.revokeAllRefreshTokens).toHaveBeenCalledWith('user-1');
     expect(redisService.delete).toHaveBeenCalledWith('user:user-1:tier');
@@ -158,7 +174,11 @@ describe('BillingService', () => {
     const result = await service.getUserTier('user-1');
 
     expect(result.tier).toBe('free');
-    expect(redisService.set).toHaveBeenCalledWith('user:user-1:tier', 'free', 3600);
+    expect(redisService.set).toHaveBeenCalledWith(
+      'user:user-1:tier',
+      'free',
+      3600
+    );
   });
 
   it('rejects subscribe when a paid entitlement already exists', async () => {
@@ -169,7 +189,7 @@ describe('BillingService', () => {
     });
 
     await expect(service.subscribe('user-1', 'premium')).rejects.toThrow(
-      /active paid subscription/,
+      /active paid subscription/
     );
   });
 
@@ -198,17 +218,20 @@ describe('BillingService', () => {
 
     const result = await service.subscribe('user-1', 'basic');
 
-    expect(result).toMatchObject({ subscription_id: 'paid-sub', tier: 'basic' });
+    expect(result).toMatchObject({
+      subscription_id: 'paid-sub',
+      tier: 'basic',
+    });
     expect(prisma.billingCustomer.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
         create: expect.objectContaining({ stripeCustomerId: 'fake_cust_1' }),
-      }),
+      })
     );
     expect(authService.revokeAllRefreshTokens).toHaveBeenCalledWith('user-1');
     expect(prisma.billingAuditEvent.create).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({ action: 'subscription_created' }),
-      }),
+      })
     );
   });
 
@@ -265,15 +288,17 @@ describe('BillingService', () => {
       status: 'checkout_pending',
     });
 
-    await expect(service.subscribe('user-1', 'premium')).resolves.toMatchObject({
-      checkout_session_id: 'cs_provider',
-    });
+    await expect(service.subscribe('user-1', 'premium')).resolves.toMatchObject(
+      {
+        checkout_session_id: 'cs_provider',
+      }
+    );
     expect(prisma.billingAuditEvent.create).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
           metadata: { checkout_session_id: 'cs_provider' },
         }),
-      }),
+      })
     );
   });
 
@@ -295,18 +320,22 @@ describe('BillingService', () => {
     });
 
     await expect(service.subscribe('user-1', 'premium')).rejects.toThrow(
-      /Missing checkout URL/,
+      /Missing checkout URL/
     );
   });
 
   it('rejects invalid paid tiers before calling the provider', async () => {
-    await expect(service.subscribe('user-1', 'free')).rejects.toThrow(/Invalid tier/);
+    await expect(service.subscribe('user-1', 'free')).rejects.toThrow(
+      /Invalid tier/
+    );
     expect(billingProvider.createSubscription).not.toHaveBeenCalled();
   });
 
   it('updates an existing pending checkout instead of creating duplicates', async () => {
     process.env.BILLING_PROVIDER = 'stripe';
-    prisma.billingCustomer.findUnique.mockResolvedValue({ stripeCustomerId: 'cus_existing' });
+    prisma.billingCustomer.findUnique.mockResolvedValue({
+      stripeCustomerId: 'cus_existing',
+    });
     billingProvider.createSubscription.mockResolvedValue({
       providerId: 'cs_2',
       customerId: 'cus_existing',
@@ -333,14 +362,21 @@ describe('BillingService', () => {
 
     await service.subscribe('user-1', 'basic');
 
-    expect(billingProvider.createSubscription).toHaveBeenCalledWith('user-1', 'basic', {
-      customerId: 'cus_existing',
-    });
+    expect(billingProvider.createSubscription).toHaveBeenCalledWith(
+      'user-1',
+      'basic',
+      {
+        customerId: 'cus_existing',
+      }
+    );
     expect(prisma.subscription.update).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { id: 'pending-sub' },
-        data: expect.objectContaining({ tier: 'basic', status: 'checkout_pending' }),
-      }),
+        data: expect.objectContaining({
+          tier: 'basic',
+          status: 'checkout_pending',
+        }),
+      })
     );
   });
 
@@ -362,7 +398,9 @@ describe('BillingService', () => {
       currentPeriodEnd: null,
     });
 
-    await expect(service.updateSubscription('user-1', 'premium')).resolves.toMatchObject({
+    await expect(
+      service.updateSubscription('user-1', 'premium')
+    ).resolves.toMatchObject({
       requires_confirmation: true,
       current_tier: 'basic',
       requested_tier: 'premium',
@@ -394,14 +432,16 @@ describe('BillingService', () => {
       cancelAtPeriodEnd: false,
     });
 
-    await expect(service.updateSubscription('user-1', 'premium')).resolves.toMatchObject({
+    await expect(
+      service.updateSubscription('user-1', 'premium')
+    ).resolves.toMatchObject({
       tier: 'premium',
     });
     expect(authService.revokeAllRefreshTokens).toHaveBeenCalledWith('user-1');
     expect(prisma.billingAuditEvent.create).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({ action: 'subscription_updated' }),
-      }),
+      })
     );
   });
 
@@ -413,18 +453,18 @@ describe('BillingService', () => {
       stripeSubscriptionId: 'fake_sub_1',
     });
     await expect(service.updateSubscription('user-1', 'basic')).rejects.toThrow(
-      /already on/,
+      /already on/
     );
 
     prisma.subscription.findFirst.mockResolvedValueOnce(null);
     await expect(service.cancelSubscription('user-1')).rejects.toThrow(
-      /No active subscription/,
+      /No active subscription/
     );
   });
 
   it('rejects update requests that somehow target free tier', async () => {
     await expect(service.updateSubscription('user-1', 'free')).rejects.toThrow(
-      /Invalid tier/,
+      /Invalid tier/
     );
   });
 
@@ -451,8 +491,10 @@ describe('BillingService', () => {
     });
     expect(prisma.billingAuditEvent.create).toHaveBeenCalledWith(
       expect.objectContaining({
-        data: expect.objectContaining({ action: 'subscription_cancel_scheduled' }),
-      }),
+        data: expect.objectContaining({
+          action: 'subscription_cancel_scheduled',
+        }),
+      })
     );
   });
 
@@ -515,7 +557,9 @@ describe('BillingService', () => {
     });
     billingProvider.getInvoices.mockResolvedValue([{ id: 'inv_1' }]);
 
-    await expect(service.getInvoices('user-1', 5)).resolves.toEqual([{ id: 'inv_1' }]);
+    await expect(service.getInvoices('user-1', 5)).resolves.toEqual([
+      { id: 'inv_1' },
+    ]);
     expect(billingProvider.getInvoices).toHaveBeenCalledWith('cus_1', 5);
   });
 
@@ -566,7 +610,11 @@ describe('BillingService', () => {
     });
     prisma.subscription.findFirst
       .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce({ id: 'latest-sub', tier: 'free', status: 'active' });
+      .mockResolvedValueOnce({
+        id: 'latest-sub',
+        tier: 'free',
+        status: 'active',
+      });
     prisma.subscription.update.mockResolvedValue({
       id: 'latest-sub',
       userId: 'user-1',
@@ -586,7 +634,7 @@ describe('BillingService', () => {
           status: 'trialing',
           stripeSubscriptionId: 'sub_new',
         }),
-      }),
+      })
     );
   });
 
@@ -624,7 +672,7 @@ describe('BillingService', () => {
           currentPeriodStart: new Date('2026-01-01T00:00:00.000Z'),
           currentPeriodEnd: new Date('2026-02-01T00:00:00.000Z'),
         }),
-      }),
+      })
     );
   });
 
@@ -659,7 +707,7 @@ describe('BillingService', () => {
           tier: 'premium',
           status: 'active',
         }),
-      }),
+      })
     );
   });
 
@@ -675,7 +723,9 @@ describe('BillingService', () => {
     });
     prisma.subscription.findFirst.mockResolvedValue(null);
 
-    await expect(service.handleSubscriptionUpdate('sub_unknown', '', '')).resolves.toBeUndefined();
+    await expect(
+      service.handleSubscriptionUpdate('sub_unknown', '', '')
+    ).resolves.toBeUndefined();
     expect(prisma.subscription.create).not.toHaveBeenCalled();
   });
 
@@ -700,27 +750,32 @@ describe('BillingService', () => {
           action: 'payment_failed',
           newStatus: 'past_due',
         }),
-      }),
+      })
     );
   });
 
   it('skips customer upsert when provider does not return a customer ID', async () => {
     await expect(
-      (service as any).upsertBillingCustomer('user-1', null),
+      (service as unknown as BillingServiceInternals).upsertBillingCustomer(
+        'user-1',
+        null
+      )
     ).resolves.toBeUndefined();
     expect(prisma.billingCustomer.upsert).not.toHaveBeenCalled();
   });
 
   it('formats subscriptions with null period dates', () => {
     expect(
-      (service as any).formatSubscriptionResponse({
+      (
+        service as unknown as BillingServiceInternals
+      ).formatSubscriptionResponse({
         id: 'sub-1',
         tier: 'free',
         status: 'active',
         currentPeriodStart: null,
         currentPeriodEnd: null,
         cancelAtPeriodEnd: false,
-      }),
+      })
     ).toMatchObject({
       current_period_start: null,
       current_period_end: null,
@@ -730,15 +785,17 @@ describe('BillingService', () => {
   it('throws webhook update when tier cannot be resolved', async () => {
     billingProvider.getSubscription.mockRejectedValue(new Error('not found'));
 
-    await expect(service.handleSubscriptionUpdate('sub_missing', '', '')).rejects.toThrow(
-      /Unable to resolve subscription tier/,
-    );
+    await expect(
+      service.handleSubscriptionUpdate('sub_missing', '', '')
+    ).rejects.toThrow(/Unable to resolve subscription tier/);
   });
 
   it('ignores deletion and payment failure webhooks for unknown subscriptions', async () => {
     prisma.subscription.findFirst.mockResolvedValue(null);
 
-    await expect(service.handleSubscriptionDeleted('missing')).resolves.toBeUndefined();
+    await expect(
+      service.handleSubscriptionDeleted('missing')
+    ).resolves.toBeUndefined();
     await expect(service.handlePaymentFailed('missing')).resolves.toBeNull();
   });
 });
