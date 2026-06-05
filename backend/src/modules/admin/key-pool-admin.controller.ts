@@ -9,8 +9,14 @@ import {
   Post,
   UseGuards,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBearerAuth,
+  ApiOperation,
+  ApiResponse,
+  ApiTags,
+} from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { AdminGuard } from './guards/admin.guard';
 import { LLMKeyPoolService } from '../ai/llm/keypool/key-pool.service';
 import type { LLMProviderName } from '../ai/llm/types/llm.types';
 import type {
@@ -52,17 +58,22 @@ interface MultiProviderView {
 
 @ApiTags('Admin — LLM Key Pool')
 @Controller('admin/llm/keys')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, AdminGuard)
 @ApiBearerAuth()
 export class KeyPoolAdminController {
   constructor(private readonly keyPool: LLMKeyPoolService) {}
 
   @Get()
-  @ApiOperation({ summary: 'List pool state for every provider (snapshot + per-key detail)' })
-  @ApiResponse({ status: 200, description: 'Aggregate runbook view across providers' })
+  @ApiOperation({
+    summary: 'List pool state for every provider (snapshot + per-key detail)',
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'Aggregate runbook view across providers',
+  })
   async listAll(): Promise<MultiProviderView> {
     const providers = await Promise.all(
-      PROVIDERS.map((p) => this.buildProviderView(p)),
+      PROVIDERS.map(p => this.buildProviderView(p))
     );
     return {
       poolEnabled: this.keyPool.isEnabled(),
@@ -92,7 +103,7 @@ export class KeyPoolAdminController {
   @ApiResponse({ status: 404, description: 'Unknown key_id for this provider' })
   async restore(
     @Param('provider') provider: string,
-    @Param('keyId') keyId: string,
+    @Param('keyId') keyId: string
   ): Promise<KeyRestoreResult> {
     const knownProvider = this.assertProvider(provider);
     try {
@@ -111,13 +122,15 @@ export class KeyPoolAdminController {
   private assertProvider(provider: string): AdminProvider {
     if (!(PROVIDERS as readonly string[]).includes(provider)) {
       throw new BadRequestException(
-        `Unknown provider: ${provider}. Allowed: ${PROVIDERS.join(', ')}`,
+        `Unknown provider: ${provider}. Allowed: ${PROVIDERS.join(', ')}`
       );
     }
     return provider as AdminProvider;
   }
 
-  private async buildProviderView(provider: AdminProvider): Promise<ProviderKeyView> {
+  private async buildProviderView(
+    provider: AdminProvider
+  ): Promise<ProviderKeyView> {
     const [snapshot, keys] = await Promise.all([
       this.keyPool.getSnapshot(provider as LLMProviderName),
       this.keyPool.getKeyDetails(provider as LLMProviderName),
