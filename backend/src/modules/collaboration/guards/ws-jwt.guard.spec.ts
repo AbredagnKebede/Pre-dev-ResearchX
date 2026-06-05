@@ -1,14 +1,29 @@
+import { ExecutionContext } from '@nestjs/common';
+import type { JwtService } from '@nestjs/jwt';
+import type { ConfigService } from '@nestjs/config';
+import type { AuthService } from '../../auth/auth.service';
 import { WsJwtGuard } from './ws-jwt.guard';
 
-function makeContext(client: any) {
+type MockClient = {
+  handshake: {
+    query?: Record<string, unknown>;
+    auth?: Record<string, unknown>;
+  };
+  data: Record<string, unknown>;
+  emit: jest.Mock;
+  disconnect: jest.Mock;
+  conn: { close: jest.Mock };
+};
+
+function makeContext(client: MockClient) {
   return {
     switchToWs: () => ({
       getClient: () => client,
     }),
-  } as any;
+  } as unknown as ExecutionContext;
 }
 
-function makeClient(token?: unknown) {
+function makeClient(token?: unknown): MockClient {
   return {
     handshake: {
       auth: token === undefined ? {} : { token },
@@ -24,19 +39,33 @@ function makeClient(token?: unknown) {
 describe('WsJwtGuard', () => {
   it('authenticates valid socket tokens and stores user data', async () => {
     const jwtService = { verify: jest.fn().mockReturnValue({ sub: 'user-1' }) };
-    const configService = { get: jest.fn().mockReturnValue({ secret: 'secret' }) };
-    const authService = { validateUser: jest.fn().mockResolvedValue({ id: 'user-1' }) };
-    const guard = new WsJwtGuard(jwtService as any, configService as any, authService as any);
+    const configService = {
+      get: jest.fn().mockReturnValue({ secret: 'secret' }),
+    };
+    const authService = {
+      validateUser: jest.fn().mockResolvedValue({ id: 'user-1' }),
+    };
+    const guard = new WsJwtGuard(
+      jwtService as unknown as JwtService,
+      configService as unknown as ConfigService,
+      authService as unknown as AuthService
+    );
     const client = makeClient('token');
 
     await expect(guard.canActivate(makeContext(client))).resolves.toBe(true);
 
-    expect(jwtService.verify).toHaveBeenCalledWith('token', { secret: 'secret' });
-    expect((client.data as any).userId).toBe('user-1');
+    expect(jwtService.verify).toHaveBeenCalledWith('token', {
+      secret: 'secret',
+    });
+    expect(client.data.userId).toBe('user-1');
   });
 
   it('rejects missing tokens with a structured socket close', async () => {
-    const guard = new WsJwtGuard({} as any, { get: jest.fn() } as any, {} as any);
+    const guard = new WsJwtGuard(
+      {} as unknown as JwtService,
+      { get: jest.fn() } as unknown as ConfigService,
+      {} as unknown as AuthService
+    );
     const client = makeClient();
 
     await expect(guard.canActivate(makeContext(client))).resolves.toBe(false);
@@ -50,9 +79,15 @@ describe('WsJwtGuard', () => {
 
   it('rejects invalid users after token verification', async () => {
     const jwtService = { verify: jest.fn().mockReturnValue({ sub: 'user-1' }) };
-    const configService = { get: jest.fn().mockReturnValue({ secret: 'secret' }) };
+    const configService = {
+      get: jest.fn().mockReturnValue({ secret: 'secret' }),
+    };
     const authService = { validateUser: jest.fn().mockResolvedValue(null) };
-    const guard = new WsJwtGuard(jwtService as any, configService as any, authService as any);
+    const guard = new WsJwtGuard(
+      jwtService as unknown as JwtService,
+      configService as unknown as ConfigService,
+      authService as unknown as AuthService
+    );
     const client = makeClient('token');
 
     await expect(guard.canActivate(makeContext(client))).resolves.toBe(false);
