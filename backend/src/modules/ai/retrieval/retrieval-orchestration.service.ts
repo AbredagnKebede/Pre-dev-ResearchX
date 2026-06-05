@@ -16,21 +16,23 @@ export class RetrievalOrchestrationService {
     private readonly sourceNormalizer: SourceNormalizerService,
     private readonly searchAdapter: BraveSearchAdapter,
     private readonly contentFetcher: WebContentFetcherAdapter,
-    private readonly configService: ConfigService,
+    private readonly configService: ConfigService
   ) {}
 
   isConfigured(): boolean {
     return this.searchAdapter.isConfigured();
   }
 
-  async retrieveForExpertTask(input: RetrievalTaskInput): Promise<RetrievalResult> {
+  async retrieveForExpertTask(
+    input: RetrievalTaskInput
+  ): Promise<RetrievalResult> {
     const query = this.buildQuery(input);
     const retrievedAt = new Date().toISOString();
 
     if (!this.searchAdapter.isConfigured()) {
       throw new RetrievalEvidenceUnavailableError(
         'Research retrieval provider is not configured; refusing verified task completion without evidence.',
-        'RETRIEVAL_PROVIDER_NOT_CONFIGURED',
+        'RETRIEVAL_PROVIDER_NOT_CONFIGURED'
       );
     }
 
@@ -40,11 +42,12 @@ export class RetrievalOrchestrationService {
     if (searchResults.length === 0) {
       throw new RetrievalEvidenceUnavailableError(
         'No retrieved sources were available for this expert task; refusing verified task completion without evidence.',
-        'RETRIEVAL_NO_SOURCES',
+        'RETRIEVAL_NO_SOURCES'
       );
     }
 
-    const shouldFetchPages = this.configService.get('RETRIEVAL_FETCH_PAGES') === 'true';
+    const shouldFetchPages =
+      this.configService.get('RETRIEVAL_FETCH_PAGES') === 'true';
     const sources = [];
     for (const result of searchResults.slice(0, limit)) {
       if (!shouldFetchPages) {
@@ -59,10 +62,12 @@ export class RetrievalOrchestrationService {
             retrievedAt,
             extractedText: fetched.extractedText,
             contentHash: fetched.contentHash,
-          }),
+          })
         );
       } catch (error) {
-        this.logger.warn(`Source fetch failed for ${result.url}: ${error instanceof Error ? error.message : String(error)}`);
+        this.logger.warn(
+          `Source fetch failed for ${result.url}: ${error instanceof Error ? error.message : String(error)}`
+        );
         sources.push(this.sourceNormalizer.normalize(result, { retrievedAt }));
       }
     }
@@ -70,7 +75,7 @@ export class RetrievalOrchestrationService {
     if (sources.length === 0) {
       throw new RetrievalEvidenceUnavailableError(
         'Retrieved source normalization produced no usable evidence.',
-        'RETRIEVAL_NORMALIZATION_EMPTY',
+        'RETRIEVAL_NORMALIZATION_EMPTY'
       );
     }
 
