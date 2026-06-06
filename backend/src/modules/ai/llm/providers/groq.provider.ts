@@ -5,7 +5,6 @@ import { LLMProvider } from '../interfaces/llm-provider.interface';
 import {
   ChatParams,
   ChatResponse,
-  EmbedParams,
   EmbedResponse,
   LLMProviderName,
 } from '../types/llm.types';
@@ -16,6 +15,7 @@ import {
   LLMServiceUnavailableError,
   LLMTimeoutError,
   LLMValidationError,
+  toProviderError,
 } from '../errors/llm.errors';
 import { GROQ_CHAT } from '../constants/model-ids';
 import { LLMKeyPoolService } from '../keypool/key-pool.service';
@@ -47,14 +47,14 @@ export class GroqProvider implements LLMProvider {
   constructor(
     private configService: ConfigService,
     private readonly keyPool?: LLMKeyPoolService,
-    keyPoolConfig?: KeyPoolConfig,
+    keyPoolConfig?: KeyPoolConfig
   ) {
     this.defaultChatModel =
       this.configService.get<string>('GROQ_MODEL') || GROQ_CHAT.SMALL;
 
     const providerKeys = keyPoolConfig?.providers.get('groq')?.keys ?? [];
     this.poolEnabled = Boolean(
-      this.keyPool?.isEnabled() && providerKeys.length > 0,
+      this.keyPool?.isEnabled() && providerKeys.length > 0
     );
 
     if (this.poolEnabled) {
@@ -63,13 +63,13 @@ export class GroqProvider implements LLMProvider {
         this.keyClients.set(key.id, this.buildClient(key.value));
       }
       this.logger.log(
-        `Groq provider running with KEY POOL (${providerKeys.length} keys)`,
+        `Groq provider running with KEY POOL (${providerKeys.length} keys)`
       );
     } else {
       const apiKey = this.configService.get<string>('GROQ_API_KEY');
       if (!apiKey) {
         this.logger.warn(
-          'GROQ_API_KEY not configured. Groq provider will be disabled.',
+          'GROQ_API_KEY not configured. Groq provider will be disabled.'
         );
         return;
       }
@@ -96,14 +96,18 @@ export class GroqProvider implements LLMProvider {
     if (this.poolEnabled && this.keyPool && this.keyClients) {
       return this.keyPool.withKey<ChatResponse>(
         'groq',
-        async (lease) => {
-          const response = await this.doChat(this.resolveClient(lease), params, model);
+        async lease => {
+          const response = await this.doChat(
+            this.resolveClient(lease),
+            params,
+            model
+          );
           return { ...response, key_id: lease.keyId };
         },
         {
           model,
-          perKeyRpmCap: this.rpmCapFor(model),
-        },
+          perKeyRpmCap: this.rpmCapFor(),
+        }
       );
     }
 
@@ -113,15 +117,19 @@ export class GroqProvider implements LLMProvider {
     return this.doChat(this.legacyClient, params, model);
   }
 
-  async embed(_params: EmbedParams): Promise<EmbedResponse> {
+  async embed(): Promise<EmbedResponse> {
     throw new LLMProviderError(
       'Groq does not support embeddings. Please use a different provider for embedding operations.',
       'groq',
-      501,
+      501
     );
   }
 
-  async checkHealth(): Promise<{ healthy: boolean; responseTimeMs?: number; error?: string }> {
+  async checkHealth(): Promise<{
+    healthy: boolean;
+    responseTimeMs?: number;
+    error?: string;
+  }> {
     const client = this.pickHealthCheckClient();
     if (!client) {
       return { healthy: false, error: 'Client not initialized' };
@@ -136,13 +144,14 @@ export class GroqProvider implements LLMProvider {
       });
       const responseTimeMs = Date.now() - startTime;
       return { healthy: true, responseTimeMs };
-    } catch (error: any) {
-      if (error.status === 401 || error.status === 403) {
+    } catch (error: unknown) {
+      const e = toProviderError(error);
+      if (e.status === 401 || e.status === 403) {
         return { healthy: false, error: 'Invalid API key' };
       }
       return {
         healthy: false,
-        error: error.message || 'Health check failed',
+        error: e.message || 'Health check failed',
       };
     }
   }
@@ -163,7 +172,7 @@ export class GroqProvider implements LLMProvider {
     if (!client) {
       throw new LLMProviderError(
         `Groq client for leased key_id ${lease.keyId} is missing — provider/pool config drift`,
-        'groq',
+        'groq'
       );
     }
     return client;
@@ -178,7 +187,7 @@ export class GroqProvider implements LLMProvider {
   private async doChat(
     client: OpenAI,
     params: ChatParams,
-    model: string,
+    model: string
   ): Promise<ChatResponse> {
     const timeout = params.timeout || this.timeout;
     const controller = params.timeout ? new AbortController() : undefined;
@@ -190,17 +199,19 @@ export class GroqProvider implements LLMProvider {
       const response = await client.chat.completions.create(
         {
           model,
-          messages: params.messages.map((msg) => ({
+          messages: params.messages.map(msg => ({
             role: msg.role,
             content: msg.content,
           })),
           temperature: params.temperature,
           max_tokens: params.max_tokens,
-          response_format: params.response_format as any,
-          tools: params.tools as any,
-          tool_choice: params.tool_choice as any,
+          response_format:
+            params.response_format as OpenAI.Chat.Completions.ChatCompletionCreateParams['response_format'],
+          tools: params.tools as OpenAI.Chat.Completions.ChatCompletionTool[],
+          tool_choice:
+            params.tool_choice as OpenAI.Chat.Completions.ChatCompletionToolChoiceOption,
         },
-        { signal: controller?.signal },
+        { signal: controller?.signal }
       );
 
       if (timeoutId) clearTimeout(timeoutId);
@@ -224,77 +235,84 @@ export class GroqProvider implements LLMProvider {
         },
         model: response.model,
         provider: 'groq',
-        tool_calls: response.choices[0]?.message?.tool_calls as any,
+        tool_calls: response.choices[0]?.message
+          ?.tool_calls as ChatResponse['tool_calls'],
         finish_reason: response.choices[0]?.finish_reason ?? undefined,
       };
-    } catch (error: any) {
+    } catch (error: unknown) {
       if (timeoutId) clearTimeout(timeoutId);
       throw this.handleError(error, params.timeout);
     }
   }
 
   /**
-   * Per-key per-model RPM cap. Groq's free-tier account-wide RPM cap is 30
-   * across all models (rate limit is account-level, not model-level), so the
-   * per-key cap is a flat 24 = floor(30 × 0.8).
+   * Per-key RPM cap. Groq's free-tier RPM cap is account-wide (30 across all
+   * models, not per-model), so the per-key cap is a flat 24 = floor(30 × 0.8)
+   * regardless of model.
    */
-  private rpmCapFor(_model: string): number {
+  private rpmCapFor(): number {
     return 24;
   }
 
-  private handleError(error: any, timeout?: number): Error {
+  private handleError(error: unknown, timeout?: number): Error {
+    const e = toProviderError(error);
+    const cause = error instanceof Error ? error : undefined;
     const effectiveTimeout = timeout || this.timeout;
 
     if (
-      error.code === 'ECONNABORTED' ||
-      error.code === 'ETIMEDOUT' ||
-      error.message?.includes('timeout') ||
-      error.message?.toLowerCase().includes('timed out') ||
-      error.name === 'AbortError'
+      e.code === 'ECONNABORTED' ||
+      e.code === 'ETIMEDOUT' ||
+      e.message?.includes('timeout') ||
+      e.message?.toLowerCase().includes('timed out') ||
+      e.name === 'AbortError'
     ) {
-      return new LLMTimeoutError('groq', effectiveTimeout, error);
+      return new LLMTimeoutError('groq', effectiveTimeout, cause);
     }
 
-    if (error.status === 429) {
+    if (e.status === 429) {
       const retryAfter =
-        error.response?.headers?.['retry-after'] ||
-        error.response?.headers?.['x-ratelimit-reset-requests'];
-      const retryAfterSeconds = retryAfter ? this.parseRetryAfter(retryAfter) : undefined;
-      return new LLMRateLimitError('groq', retryAfterSeconds, error);
+        e.response?.headers?.['retry-after'] ||
+        e.response?.headers?.['x-ratelimit-reset-requests'];
+      const retryAfterSeconds = retryAfter
+        ? this.parseRetryAfter(retryAfter)
+        : undefined;
+      return new LLMRateLimitError('groq', retryAfterSeconds, cause);
     }
 
-    if (error.status === 413) {
+    if (e.status === 413) {
       const isTokenLimit =
-        error.message?.includes('TPM') ||
-        error.message?.includes('tokens per minute') ||
-        error.message?.includes('token');
+        e.message?.includes('TPM') ||
+        e.message?.includes('tokens per minute') ||
+        e.message?.includes('token');
       return new LLMResourceLimitError(
         'groq',
         isTokenLimit ? 'tokens' : 'size',
         413,
-        error,
+        cause
       );
     }
 
-    if (error.status === 504) return new LLMTimeoutError('groq', effectiveTimeout, error);
-    if (error.status === 503 || error.status === 502 || error.status === 500) {
-      return new LLMServiceUnavailableError('groq', error);
+    if (e.status === 504)
+      return new LLMTimeoutError('groq', effectiveTimeout, cause);
+    if (e.status === 503 || e.status === 502 || e.status === 500) {
+      return new LLMServiceUnavailableError('groq', cause);
     }
-    if (error.status === 409) return new LLMResourceLimitError('groq', 'quota', 409, error);
-    if (error.status >= 400 && error.status < 500) {
+    if (e.status === 409)
+      return new LLMResourceLimitError('groq', 'quota', 409, cause);
+    if (e.status !== undefined && e.status >= 400 && e.status < 500) {
       return new LLMValidationError(
         'groq',
-        error.message || 'Validation error',
-        error.status,
-        error,
+        e.message || 'Validation error',
+        e.status,
+        cause
       );
     }
 
     return new LLMProviderError(
-      error.message || 'Unknown error',
+      e.message || 'Unknown error',
       'groq',
-      error.status,
-      error,
+      e.status,
+      cause
     );
   }
 
