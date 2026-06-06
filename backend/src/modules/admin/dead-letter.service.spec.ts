@@ -5,6 +5,20 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { DeadLetterService } from './dead-letter.service';
+import { DeadLetterQueue } from '../../common/queues/dead-letter.queue';
+import { PrismaService } from '../../common/prisma/prisma.service';
+
+// Surfaces the private replay helpers under test without leaking `any`.
+type DeadLetterServiceInternals = {
+  resolveAggregateId(
+    queueName: string,
+    payload: Record<string, unknown>
+  ): string | undefined;
+  prepareTaskReplay(
+    tx: unknown,
+    payload: Record<string, unknown>
+  ): Promise<void>;
+};
 
 const PROJECT_ID = '11111111-1111-1111-1111-111111111111';
 const TASK_ID = '22222222-2222-2222-2222-222222222222';
@@ -76,7 +90,13 @@ function makeProject(overrides: Record<string, unknown> = {}) {
 describe('DeadLetterService', () => {
   let service: DeadLetterService;
   let dlq: { getJobs: jest.Mock; count: jest.Mock; getJob: jest.Mock };
-  let prisma: any;
+  let prisma: {
+    researchTask: { findUnique: jest.Mock; updateMany: jest.Mock };
+    researchProject: { findUnique: jest.Mock };
+    outboxEvent: { upsert: jest.Mock };
+    $transaction: jest.Mock;
+  };
+  const internals = () => service as unknown as DeadLetterServiceInternals;
 
   beforeEach(() => {
     dlq = {
@@ -95,11 +115,13 @@ describe('DeadLetterService', () => {
       outboxEvent: {
         upsert: jest.fn().mockResolvedValue({}),
       },
-      $transaction: jest.fn(async (callback: (tx: unknown) => Promise<unknown>) => callback(prisma)),
+      $transaction: jest.fn(
+        async (callback: (tx: unknown) => Promise<unknown>) => callback(prisma)
+      ),
     };
     service = new DeadLetterService(
-      { queue: dlq } as any,
-      prisma,
+      { queue: dlq } as unknown as DeadLetterQueue,
+      prisma as unknown as PrismaService
     );
     jest.spyOn(Date, 'now').mockReturnValue(1_715_000_000_000);
   });
@@ -148,7 +170,11 @@ describe('DeadLetterService', () => {
         },
       ],
     });
-    expect(dlq.getJobs).toHaveBeenCalledWith(['failed', 'waiting', 'completed'], 2, 6);
+    expect(dlq.getJobs).toHaveBeenCalledWith(
+      ['failed', 'waiting', 'completed'],
+      2,
+      6
+    );
   });
 
   it('inspects malformed DLQ entries with defensive defaults', async () => {
@@ -173,19 +199,24 @@ describe('DeadLetterService', () => {
         replayEligibility: {
           replayable: false,
           reason: 'budget_exceeded',
-          logicalIdempotencyKey: 'dead-letter-replay:research-tasks:task-original',
+          logicalIdempotencyKey:
+            'dead-letter-replay:research-tasks:task-original',
         },
       }),
     });
 
-    await expect(service.replay('dlq-1')).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.replay('dlq-1')).rejects.toBeInstanceOf(
+      BadRequestException
+    );
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 
   it('returns 404 when inspecting a missing DLQ entry', async () => {
     dlq.getJob.mockResolvedValue(null);
 
-    await expect(service.inspect('missing-dlq')).rejects.toBeInstanceOf(NotFoundException);
+    await expect(service.inspect('missing-dlq')).rejects.toBeInstanceOf(
+      NotFoundException
+    );
   });
 
   it('rejects replay for unsupported source queues', async () => {
@@ -197,7 +228,9 @@ describe('DeadLetterService', () => {
       }),
     });
 
-    await expect(service.replay('dlq-1')).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.replay('dlq-1')).rejects.toBeInstanceOf(
+      BadRequestException
+    );
   });
 
   it('rejects replay when the stored payload is not an object', async () => {
@@ -206,7 +239,9 @@ describe('DeadLetterService', () => {
       data: makeEntry({ payload: 'not-a-payload-object' }),
     });
 
-    await expect(service.replay('dlq-1')).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.replay('dlq-1')).rejects.toBeInstanceOf(
+      BadRequestException
+    );
   });
 
   it('rejects LLM-bearing replay when the payload has no project id', async () => {
@@ -221,7 +256,9 @@ describe('DeadLetterService', () => {
       }),
     });
 
-    await expect(service.replay('dlq-1')).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.replay('dlq-1')).rejects.toBeInstanceOf(
+      BadRequestException
+    );
   });
 
   it('rejects LLM-bearing replay when the project no longer exists', async () => {
@@ -237,7 +274,9 @@ describe('DeadLetterService', () => {
     });
     prisma.researchProject.findUnique.mockResolvedValue(null);
 
-    await expect(service.replay('dlq-1')).rejects.toBeInstanceOf(NotFoundException);
+    await expect(service.replay('dlq-1')).rejects.toBeInstanceOf(
+      NotFoundException
+    );
   });
 
   it('rejects LLM-bearing replay when the project budget is exhausted', async () => {
@@ -251,15 +290,18 @@ describe('DeadLetterService', () => {
         replayEligibility: {
           replayable: true,
           reason: 'eligible_after_operator_review',
-          logicalIdempotencyKey: 'dead-letter-replay:research-synthesis:synthesis-original',
+          logicalIdempotencyKey:
+            'dead-letter-replay:research-synthesis:synthesis-original',
         },
       }),
     });
     prisma.researchProject.findUnique.mockResolvedValue(
-      makeProject({ budgetExceededAt: new Date('2026-05-09T00:00:00.000Z') }),
+      makeProject({ budgetExceededAt: new Date('2026-05-09T00:00:00.000Z') })
     );
 
-    await expect(service.replay('dlq-1')).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.replay('dlq-1')).rejects.toBeInstanceOf(
+      ForbiddenException
+    );
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 
@@ -275,10 +317,12 @@ describe('DeadLetterService', () => {
       }),
     });
     prisma.researchProject.findUnique.mockResolvedValue(
-      makeProject({ llmCallsCount: 10, llmCallsLimit: 10 }),
+      makeProject({ llmCallsCount: 10, llmCallsLimit: 10 })
     );
 
-    await expect(service.replay('dlq-1')).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.replay('dlq-1')).rejects.toBeInstanceOf(
+      ForbiddenException
+    );
   });
 
   it('rejects LLM-bearing replay when the token counter is at its limit', async () => {
@@ -293,10 +337,15 @@ describe('DeadLetterService', () => {
       }),
     });
     prisma.researchProject.findUnique.mockResolvedValue(
-      makeProject({ llmTokensUsed: BigInt(10_000), llmTokensLimit: BigInt(10_000) }),
+      makeProject({
+        llmTokensUsed: BigInt(10_000),
+        llmTokensLimit: BigInt(10_000),
+      })
     );
 
-    await expect(service.replay('dlq-1')).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.replay('dlq-1')).rejects.toBeInstanceOf(
+      ForbiddenException
+    );
   });
 
   it('rejects task replay when the assigned agent is not entitled for the owner tier', async () => {
@@ -308,10 +357,12 @@ describe('DeadLetterService', () => {
           ...makeTask().researchProject,
           owner: { subscriptions: [{ tier: 'basic' }] },
         },
-      }),
+      })
     );
 
-    await expect(service.replay('dlq-1')).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.replay('dlq-1')).rejects.toBeInstanceOf(
+      ForbiddenException
+    );
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 
@@ -321,28 +372,40 @@ describe('DeadLetterService', () => {
       data: makeEntry({ payload: { research_project_id: PROJECT_ID } }),
     });
 
-    await expect(service.replay('dlq-1')).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.replay('dlq-1')).rejects.toBeInstanceOf(
+      BadRequestException
+    );
   });
 
   it('rejects task replay when the task no longer exists', async () => {
     dlq.getJob.mockResolvedValue({ id: 'dlq-1', data: makeEntry() });
     prisma.researchTask.findUnique.mockResolvedValue(null);
 
-    await expect(service.replay('dlq-1')).rejects.toBeInstanceOf(NotFoundException);
+    await expect(service.replay('dlq-1')).rejects.toBeInstanceOf(
+      NotFoundException
+    );
   });
 
   it('rejects task replay while another worker is processing it', async () => {
     dlq.getJob.mockResolvedValue({ id: 'dlq-1', data: makeEntry() });
-    prisma.researchTask.findUnique.mockResolvedValue(makeTask({ status: 'processing' }));
+    prisma.researchTask.findUnique.mockResolvedValue(
+      makeTask({ status: 'processing' })
+    );
 
-    await expect(service.replay('dlq-1')).rejects.toBeInstanceOf(ConflictException);
+    await expect(service.replay('dlq-1')).rejects.toBeInstanceOf(
+      ConflictException
+    );
   });
 
   it('rejects task replay when the task attempt budget is exhausted', async () => {
     dlq.getJob.mockResolvedValue({ id: 'dlq-1', data: makeEntry() });
-    prisma.researchTask.findUnique.mockResolvedValue(makeTask({ attemptsMade: 5 }));
+    prisma.researchTask.findUnique.mockResolvedValue(
+      makeTask({ attemptsMade: 5 })
+    );
 
-    await expect(service.replay('dlq-1')).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.replay('dlq-1')).rejects.toBeInstanceOf(
+      BadRequestException
+    );
   });
 
   it('resets a failed task and schedules replay through the transactional outbox', async () => {
@@ -428,7 +491,9 @@ describe('DeadLetterService', () => {
       .mockResolvedValueOnce({ status: 'failed', version: 7 });
     prisma.researchTask.updateMany.mockResolvedValue({ count: 0 });
 
-    await expect(service.replay('dlq-1')).rejects.toBeInstanceOf(ConflictException);
+    await expect(service.replay('dlq-1')).rejects.toBeInstanceOf(
+      ConflictException
+    );
   });
 
   it('schedules embeddings replay with camel-case payload ids and default job name', async () => {
@@ -477,7 +542,10 @@ describe('DeadLetterService', () => {
       originalQueue: 'monitoring-scrape',
       originalJobId: 'monitoring-original',
       jobName: 'scrape-monitoring',
-      payload: { researchProjectId: PROJECT_ID, monitoringConfigId: 'config-1' },
+      payload: {
+        researchProjectId: PROJECT_ID,
+        monitoringConfigId: 'config-1',
+      },
       aggregateType: 'research_project',
       aggregateId: PROJECT_ID,
     },
@@ -493,43 +561,50 @@ describe('DeadLetterService', () => {
       originalQueue: 'notifications-email',
       originalJobId: 'email-original',
       jobName: 'send-email',
-      payload: { userId: 'user-1', email: 'owner@example.com', type: 'weekly_digest' },
+      payload: {
+        userId: 'user-1',
+        email: 'owner@example.com',
+        type: 'weekly_digest',
+      },
       aggregateType: 'user',
       aggregateId: 'user-1',
     },
-  ])('schedules replay for Step 18 non-LLM queue $originalQueue', async (entry) => {
-    dlq.getJob.mockResolvedValue({
-      id: `dlq-${entry.originalJobId}`,
-      data: makeEntry({
-        originalQueue: entry.originalQueue,
-        originalJobId: entry.originalJobId,
-        originalJobName: undefined,
-        payload: entry.payload,
-        replayEligibility: undefined,
-      }),
-    });
-
-    await service.replay(`dlq-${entry.originalJobId}`);
-
-    const outboxArgs = prisma.outboxEvent.upsert.mock.calls[0][0];
-    expect(outboxArgs.create).toMatchObject({
-      aggregateType: entry.aggregateType,
-      aggregateId: entry.aggregateId,
-      payload: {
-        queueName: entry.originalQueue,
-        jobName: entry.jobName,
-        data: expect.objectContaining({
-          ...entry.payload,
-          job_id: `replay-${entry.originalJobId}-1715000000000`,
+  ])(
+    'schedules replay for Step 18 non-LLM queue $originalQueue',
+    async entry => {
+      dlq.getJob.mockResolvedValue({
+        id: `dlq-${entry.originalJobId}`,
+        data: makeEntry({
+          originalQueue: entry.originalQueue,
+          originalJobId: entry.originalJobId,
+          originalJobName: undefined,
+          payload: entry.payload,
+          replayEligibility: undefined,
         }),
-        options: expect.objectContaining({
-          attempts: 3,
-          removeOnFail: false,
-        }),
-      },
-    });
-    expect(prisma.researchProject.findUnique).not.toHaveBeenCalled();
-  });
+      });
+
+      await service.replay(`dlq-${entry.originalJobId}`);
+
+      const outboxArgs = prisma.outboxEvent.upsert.mock.calls[0][0];
+      expect(outboxArgs.create).toMatchObject({
+        aggregateType: entry.aggregateType,
+        aggregateId: entry.aggregateId,
+        payload: {
+          queueName: entry.originalQueue,
+          jobName: entry.jobName,
+          data: expect.objectContaining({
+            ...entry.payload,
+            job_id: `replay-${entry.originalJobId}-1715000000000`,
+          }),
+          options: expect.objectContaining({
+            attempts: 3,
+            removeOnFail: false,
+          }),
+        },
+      });
+      expect(prisma.researchProject.findUnique).not.toHaveBeenCalled();
+    }
+  );
 
   it('uses stored DLQ correlation id as replay metadata fallback', async () => {
     dlq.getJob.mockResolvedValue({
@@ -538,7 +613,10 @@ describe('DeadLetterService', () => {
         originalQueue: 'monitoring-scrape',
         originalJobId: 'monitoring-fallback',
         originalJobName: undefined,
-        payload: { researchProjectId: PROJECT_ID, monitoringConfigId: 'config-1' },
+        payload: {
+          researchProjectId: PROJECT_ID,
+          monitoringConfigId: 'config-1',
+        },
         correlationId: 'fallback-correlation',
         replayEligibility: undefined,
       }),
@@ -554,28 +632,32 @@ describe('DeadLetterService', () => {
 
   it('resolves report version aggregate ids for PDF/refinement queue replays', () => {
     expect(
-      (service as any).resolveAggregateId('pdf-generation', {
+      internals().resolveAggregateId('pdf-generation', {
         report_version_id: 'report-version-1',
-      }),
+      })
     ).toBe('report-version-1');
     expect(
-      (service as any).resolveAggregateId('research-refinements', {
+      internals().resolveAggregateId('research-refinements', {
         report_version_id: 'report-version-2',
-      }),
+      })
     ).toBe('report-version-2');
   });
 
   it('rejects direct task replay preparation without task_row_id', async () => {
-    await expect((service as any).prepareTaskReplay(prisma, {})).rejects.toBeInstanceOf(
-      BadRequestException,
-    );
+    await expect(
+      internals().prepareTaskReplay(prisma, {})
+    ).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('rejects replay for completed tasks to avoid duplicate completed work', async () => {
     dlq.getJob.mockResolvedValue({ id: 'dlq-1', data: makeEntry() });
-    prisma.researchTask.findUnique.mockResolvedValue(makeTask({ status: 'completed' }));
+    prisma.researchTask.findUnique.mockResolvedValue(
+      makeTask({ status: 'completed' })
+    );
 
-    await expect(service.replay('dlq-1')).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.replay('dlq-1')).rejects.toBeInstanceOf(
+      BadRequestException
+    );
     expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 });
