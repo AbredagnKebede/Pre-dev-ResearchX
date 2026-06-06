@@ -23,9 +23,17 @@ import { COVERAGE_TAGS } from '../validation/schemas/agent-output.schemas';
 describe('coverage-policy', () => {
   describe('requiredTagsFor', () => {
     it('always includes market, tech, risk for any known intent', () => {
-      for (const intent of ['launch', 'pivot', 'expand', 'investigate', 'fundraise']) {
+      for (const intent of [
+        'launch',
+        'pivot',
+        'expand',
+        'investigate',
+        'fundraise',
+      ]) {
         const tags = requiredTagsFor(intent, undefined);
-        expect(tags).toEqual(expect.arrayContaining(['market', 'tech', 'risk']));
+        expect(tags).toEqual(
+          expect.arrayContaining(['market', 'tech', 'risk'])
+        );
       }
     });
 
@@ -33,7 +41,7 @@ describe('coverage-policy', () => {
       for (const intent of ['launch', 'expand']) {
         const tags = requiredTagsFor(intent, undefined);
         expect(tags).toEqual(
-          expect.arrayContaining(['gtm', 'consumer', 'financial']),
+          expect.arrayContaining(['gtm', 'consumer', 'financial'])
         );
       }
     });
@@ -41,16 +49,16 @@ describe('coverage-policy', () => {
     it('fundraise adds osint and financial (investors expect both)', () => {
       const tags = requiredTagsFor('fundraise', undefined);
       expect(tags).toEqual(
-        expect.arrayContaining(['financial', 'osint', 'consumer', 'gtm']),
+        expect.arrayContaining(['financial', 'osint', 'consumer', 'gtm'])
       );
     });
 
     it('removes OSINT from the required floor below Premium+', () => {
-      expect(requiredTagsForTier('fundraise', undefined, 'basic')).not.toContain(
-        'osint',
-      );
+      expect(
+        requiredTagsForTier('fundraise', undefined, 'basic')
+      ).not.toContain('osint');
       expect(requiredTagsForTier('fundraise', undefined, 'premium')).toContain(
-        'osint',
+        'osint'
       );
     });
 
@@ -90,7 +98,7 @@ describe('coverage-policy', () => {
           'gtm',
           'consumer',
           'financial',
-        ]),
+        ])
       );
     });
 
@@ -105,7 +113,7 @@ describe('coverage-policy', () => {
       // later the helper must not duplicate. Manufacture by stubbing input.
       // (We re-derive from a regulated industry to exercise the dedupe path.)
       const tags = requiredTagsFor('launch', 'health');
-      const regulatoryCount = tags.filter((t) => t === 'regulatory').length;
+      const regulatoryCount = tags.filter(t => t === 'regulatory').length;
       expect(regulatoryCount).toBe(1);
     });
 
@@ -122,7 +130,7 @@ describe('coverage-policy', () => {
     it('returns empty when union covers required', () => {
       const result = missingTags(
         ['market', 'tech', 'risk'],
-        [['market', 'risk'], ['tech']],
+        [['market', 'risk'], ['tech']]
       );
       expect(result).toEqual([]);
     });
@@ -130,7 +138,7 @@ describe('coverage-policy', () => {
     it('returns the gap when coverage is partial', () => {
       const result = missingTags(
         ['market', 'tech', 'regulatory', 'risk'],
-        [['market'], ['tech']],
+        [['market'], ['tech']]
       );
       expect(result).toEqual(['regulatory', 'risk']);
     });
@@ -143,7 +151,7 @@ describe('coverage-policy', () => {
     it('treats coverage as a set (duplicates do not matter)', () => {
       const result = missingTags(
         ['market', 'tech'],
-        [['market', 'market'], ['market']],
+        [['market', 'market'], ['market']]
       );
       expect(result).toEqual(['tech']);
     });
