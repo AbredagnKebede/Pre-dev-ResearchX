@@ -27,7 +27,7 @@ export class AgentRegistry {
    * Register multiple agents at once
    */
   registerAll(agents: ExpertAgent[]): void {
-    agents.forEach((agent) => this.register(agent));
+    agents.forEach(agent => this.register(agent));
   }
 
   /**
@@ -68,17 +68,17 @@ export class AgentRegistry {
    * Get all agent metadata
    */
   getAllMetadata(): AgentMetadata[] {
-    return this.getAll().map((agent) => this.getMetadata(agent.id)!);
+    return this.getAll().map(agent => this.getMetadata(agent.id)!);
   }
 
   /**
    * Get agents by capability
    */
   getByCapability(capability: string): ExpertAgent[] {
-    return this.getAll().filter((agent) =>
-      agent.capabilities.some(
-        (cap) => cap.toLowerCase().includes(capability.toLowerCase()),
-      ),
+    return this.getAll().filter(agent =>
+      agent.capabilities.some(cap =>
+        cap.toLowerCase().includes(capability.toLowerCase())
+      )
     );
   }
 
@@ -114,4 +114,3 @@ export class AgentRegistry {
     return this.agents.size;
   }
 }
-
