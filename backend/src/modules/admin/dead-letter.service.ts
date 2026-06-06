@@ -7,6 +7,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Queue } from 'bullmq';
+import { Prisma } from '@prisma/client';
 import { DeadLetterQueue } from '../../common/queues/dead-letter.queue';
 import { QUEUE_NAMES } from '../../common/queues/queue-names';
 import {
@@ -139,18 +140,25 @@ export class DeadLetterService {
   /* istanbul ignore next -- Nest dependency injection constructor has no runtime branch behavior. */
   constructor(
     deadLetterQueue: DeadLetterQueue,
-    private readonly prisma: PrismaService,
+    private readonly prisma: PrismaService
   ) {
     this.dlq = deadLetterQueue.queue;
   }
 
-  async list(offset = 0, limit = 20): Promise<{ entries: DeadLetterSummary[]; total: number }> {
+  async list(
+    offset = 0,
+    limit = 20
+  ): Promise<{ entries: DeadLetterSummary[]; total: number }> {
     const [jobs, total] = await Promise.all([
-      this.dlq.getJobs(['failed', 'waiting', 'completed'], offset, offset + limit - 1),
+      this.dlq.getJobs(
+        ['failed', 'waiting', 'completed'],
+        offset,
+        offset + limit - 1
+      ),
       this.dlq.count(),
     ]);
 
-    const entries: DeadLetterSummary[] = jobs.map((job) => {
+    const entries: DeadLetterSummary[] = jobs.map(job => {
       const data = job.data as DeadLetterEntry;
       return {
         jobId: String(job.id ?? ''),
@@ -210,13 +218,13 @@ export class DeadLetterService {
 
     if (!queueConfig) {
       throw new BadRequestException(
-        `Dead-letter replay is not supported for queue: ${detail.originalQueue}`,
+        `Dead-letter replay is not supported for queue: ${detail.originalQueue}`
       );
     }
 
     if (detail.replayEligibility && !detail.replayEligibility.replayable) {
       throw new BadRequestException(
-        `Dead-letter entry is not replayable: ${detail.replayEligibility.reason}`,
+        `Dead-letter entry is not replayable: ${detail.replayEligibility.reason}`
       );
     }
 
@@ -225,17 +233,27 @@ export class DeadLetterService {
       detail.replayEligibility?.logicalIdempotencyKey ??
       `dead-letter-replay:${detail.originalQueue}:${detail.originalJobId}`;
     const replayPayload = this.withReplayJobId(detail.payload, reenqueuedJobId);
-    const aggregateId = this.resolveAggregateId(detail.originalQueue, replayPayload);
-    const correlationId = this.resolveCorrelationId(replayPayload, detail.correlationId);
+    const aggregateId = this.resolveAggregateId(
+      detail.originalQueue,
+      replayPayload
+    );
+    const correlationId = this.resolveCorrelationId(
+      replayPayload,
+      detail.correlationId
+    );
 
-    await this.enforceReplaySafety(detail, replayPayload, queueConfig.usesLlmBudget);
+    await this.enforceReplaySafety(
+      detail,
+      replayPayload,
+      queueConfig.usesLlmBudget
+    );
 
-    await this.prisma.$transaction(async (tx) => {
+    await this.prisma.$transaction(async tx => {
       if (detail.originalQueue === QUEUE_NAMES.RESEARCH_TASKS) {
         await this.prepareTaskReplay(tx, replayPayload);
       }
 
-      await createQueueOutboxEvent(tx as any, {
+      await createQueueOutboxEvent(tx, {
         idempotencyKey: logicalIdempotencyKey,
         aggregateType: queueConfig.aggregateType,
         aggregateId,
@@ -257,12 +275,14 @@ export class DeadLetterService {
             removeOnComplete: { count: 50 },
             removeOnFail: false,
             priority: this.resolveReplayPriority(replayPayload),
-          },
+          }
         ),
       });
     });
 
-    this.logger.log(`Scheduled DLQ replay ${dlqJobId} -> ${reenqueuedJobId} on ${detail.originalQueue}`);
+    this.logger.log(
+      `Scheduled DLQ replay ${dlqJobId} -> ${reenqueuedJobId} on ${detail.originalQueue}`
+    );
 
     return {
       jobId: dlqJobId,
@@ -273,9 +293,14 @@ export class DeadLetterService {
     };
   }
 
-  private withReplayJobId(payload: unknown, replayJobId: string): ReplayPayload {
+  private withReplayJobId(
+    payload: unknown,
+    replayJobId: string
+  ): ReplayPayload {
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-      throw new BadRequestException('Dead-letter payload is not a queue payload object.');
+      throw new BadRequestException(
+        'Dead-letter payload is not a queue payload object.'
+      );
     }
 
     return {
@@ -284,17 +309,26 @@ export class DeadLetterService {
     };
   }
 
-  private resolveAggregateId(queueName: string, payload: ReplayPayload): string | undefined {
+  private resolveAggregateId(
+    queueName: string,
+    payload: ReplayPayload
+  ): string | undefined {
     if (queueName === QUEUE_NAMES.RESEARCH_TASKS) {
       return this.readString(payload.task_row_id);
     }
-    if (queueName === QUEUE_NAMES.RESEARCH_REFINEMENTS || queueName === QUEUE_NAMES.PDF_GENERATION) {
+    if (
+      queueName === QUEUE_NAMES.RESEARCH_REFINEMENTS ||
+      queueName === QUEUE_NAMES.PDF_GENERATION
+    ) {
       return this.readString(payload.report_version_id);
     }
     if (queueName === QUEUE_NAMES.EMBEDDINGS_GENERATE) {
       return this.readString(payload.reportVersionId);
     }
-    if (queueName === QUEUE_NAMES.DIGESTS_WEEKLY || queueName === QUEUE_NAMES.NOTIFICATIONS_EMAIL) {
+    if (
+      queueName === QUEUE_NAMES.DIGESTS_WEEKLY ||
+      queueName === QUEUE_NAMES.NOTIFICATIONS_EMAIL
+    ) {
       return this.readString(payload.userId);
     }
 
@@ -302,16 +336,28 @@ export class DeadLetterService {
   }
 
   private resolveProjectId(payload: ReplayPayload): string | undefined {
-    return this.readString(payload.research_project_id) ?? this.readString(payload.researchProjectId);
+    return (
+      this.readString(payload.research_project_id) ??
+      this.readString(payload.researchProjectId)
+    );
   }
 
-  private resolveCorrelationId(payload: ReplayPayload, fallback?: string): string | undefined {
-    return this.readString(payload.correlation_id) ?? this.readString(payload.correlationId) ?? fallback;
+  private resolveCorrelationId(
+    payload: ReplayPayload,
+    fallback?: string
+  ): string | undefined {
+    return (
+      this.readString(payload.correlation_id) ??
+      this.readString(payload.correlationId) ??
+      fallback
+    );
   }
 
   private resolveReplayPriority(payload: ReplayPayload): number | undefined {
     const priority = payload.queue_priority;
-    return typeof priority === 'number' && Number.isInteger(priority) && priority > 0
+    return typeof priority === 'number' &&
+      Number.isInteger(priority) &&
+      priority > 0
       ? priority
       : undefined;
   }
@@ -319,7 +365,7 @@ export class DeadLetterService {
   private async enforceReplaySafety(
     detail: DeadLetterDetail,
     payload: ReplayPayload,
-    usesLlmBudget: boolean,
+    usesLlmBudget: boolean
   ): Promise<void> {
     if (detail.originalQueue === QUEUE_NAMES.RESEARCH_TASKS) {
       await this.enforceTaskReplaySafety(payload);
@@ -329,7 +375,9 @@ export class DeadLetterService {
     if (usesLlmBudget) {
       const projectId = this.resolveProjectId(payload);
       if (!projectId) {
-        throw new BadRequestException('Replay payload does not contain a research project ID.');
+        throw new BadRequestException(
+          'Replay payload does not contain a research project ID.'
+        );
       }
       await this.assertProjectBudgetAllowsReplay(projectId);
     }
@@ -338,7 +386,9 @@ export class DeadLetterService {
   private async enforceTaskReplaySafety(payload: ReplayPayload): Promise<void> {
     const taskRowId = this.readString(payload.task_row_id);
     if (!taskRowId) {
-      throw new BadRequestException('Task replay payload does not contain task_row_id.');
+      throw new BadRequestException(
+        'Task replay payload does not contain task_row_id.'
+      );
     }
 
     const task = await this.prisma.researchTask.findUnique({
@@ -372,21 +422,29 @@ export class DeadLetterService {
     });
 
     if (!task) {
-      throw new NotFoundException(`Task not found for dead-letter replay: ${taskRowId}`);
+      throw new NotFoundException(
+        `Task not found for dead-letter replay: ${taskRowId}`
+      );
     }
     if (task.status === 'completed') {
-      throw new BadRequestException('Completed tasks cannot be replayed from dead-letter.');
+      throw new BadRequestException(
+        'Completed tasks cannot be replayed from dead-letter.'
+      );
     }
     if (task.status !== 'failed' && task.status !== 'pending') {
-      throw new ConflictException(`Task is not replayable while status is ${task.status}.`);
+      throw new ConflictException(
+        `Task is not replayable while status is ${task.status}.`
+      );
     }
     if (task.attemptsMade >= MAX_TASK_ATTEMPTS) {
       throw new BadRequestException(
-        `Task has exhausted its retry budget (${task.attemptsMade}/${MAX_TASK_ATTEMPTS}).`,
+        `Task has exhausted its retry budget (${task.attemptsMade}/${MAX_TASK_ATTEMPTS}).`
       );
     }
 
-    const tier = resolveTierFromSubscriptions(task.researchProject.owner.subscriptions);
+    const tier = resolveTierFromSubscriptions(
+      task.researchProject.owner.subscriptions
+    );
     try {
       assertAgentAccess(task.assignedAgent, tier);
     } catch (error) {
@@ -397,10 +455,15 @@ export class DeadLetterService {
       throw error;
     }
 
-    this.assertBudgetFieldsAllowReplay(task.researchProject.id, task.researchProject);
+    this.assertBudgetFieldsAllowReplay(
+      task.researchProject.id,
+      task.researchProject
+    );
   }
 
-  private async assertProjectBudgetAllowsReplay(projectId: string): Promise<void> {
+  private async assertProjectBudgetAllowsReplay(
+    projectId: string
+  ): Promise<void> {
     const project = await this.prisma.researchProject.findUnique({
       where: { id: projectId },
       select: {
@@ -414,7 +477,9 @@ export class DeadLetterService {
     });
 
     if (!project) {
-      throw new NotFoundException(`Research project not found for dead-letter replay: ${projectId}`);
+      throw new NotFoundException(
+        `Research project not found for dead-letter replay: ${projectId}`
+      );
     }
 
     this.assertBudgetFieldsAllowReplay(project.id, project);
@@ -428,23 +493,40 @@ export class DeadLetterService {
       llmCallsLimit: number | null;
       llmTokensUsed: bigint;
       llmTokensLimit: bigint | null;
-    },
+    }
   ): void {
     if (project.budgetExceededAt) {
-      throw new ForbiddenException('Project has exceeded its LLM execution budget. Replay is unavailable.');
+      throw new ForbiddenException(
+        'Project has exceeded its LLM execution budget. Replay is unavailable.'
+      );
     }
-    if (project.llmCallsLimit !== null && project.llmCallsCount >= project.llmCallsLimit) {
-      throw new ForbiddenException(`Project ${projectId} has exhausted its LLM call budget.`);
+    if (
+      project.llmCallsLimit !== null &&
+      project.llmCallsCount >= project.llmCallsLimit
+    ) {
+      throw new ForbiddenException(
+        `Project ${projectId} has exhausted its LLM call budget.`
+      );
     }
-    if (project.llmTokensLimit !== null && project.llmTokensUsed >= project.llmTokensLimit) {
-      throw new ForbiddenException(`Project ${projectId} has exhausted its LLM token budget.`);
+    if (
+      project.llmTokensLimit !== null &&
+      project.llmTokensUsed >= project.llmTokensLimit
+    ) {
+      throw new ForbiddenException(
+        `Project ${projectId} has exhausted its LLM token budget.`
+      );
     }
   }
 
-  private async prepareTaskReplay(tx: any, payload: ReplayPayload): Promise<void> {
+  private async prepareTaskReplay(
+    tx: Prisma.TransactionClient,
+    payload: ReplayPayload
+  ): Promise<void> {
     const taskRowId = this.readString(payload.task_row_id);
     if (!taskRowId) {
-      throw new BadRequestException('Task replay payload does not contain task_row_id.');
+      throw new BadRequestException(
+        'Task replay payload does not contain task_row_id.'
+      );
     }
 
     const task = await tx.researchTask.findUnique({
@@ -471,7 +553,9 @@ export class DeadLetterService {
     });
 
     if (reset.count !== 1) {
-      throw new ConflictException('Task state changed concurrently while scheduling replay.');
+      throw new ConflictException(
+        'Task state changed concurrently while scheduling replay.'
+      );
     }
   }
 
