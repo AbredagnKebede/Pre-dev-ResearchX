@@ -4,7 +4,7 @@ import type { CoverageTag } from '../validation/schemas/agent-output.schemas';
 /**
  * Agent Definitions
  * Metadata and structure for all expert AI agents
- * 
+ *
  * Note: These are definitions only. Actual agent implementations
  * will be created in the Expert Agent Framework.
  */
@@ -33,7 +33,8 @@ export const MARKET_INTELLIGENCE_AGENT: Omit<ExpertAgent, 'execute'> = {
   id: 'market_intelligence_ai',
   name: 'Market Intelligence AI',
   coverageTags: COVERAGE.market_intelligence_ai,
-  description: 'Competitive analysis, market sizing, SWOT analysis, industry trends',
+  description:
+    'Competitive analysis, market sizing, SWOT analysis, industry trends',
   capabilities: [
     'competitive analysis',
     'market sizing',
@@ -71,7 +72,8 @@ export const CONSUMER_PSYCHOLOGY_AGENT: Omit<ExpertAgent, 'execute'> = {
   id: 'consumer_psychology_ai',
   name: 'Consumer Psychology AI',
   coverageTags: COVERAGE.consumer_psychology_ai,
-  description: 'Target audience profiles, behavior analysis, psychographics, pain points',
+  description:
+    'Target audience profiles, behavior analysis, psychographics, pain points',
   capabilities: [
     'target audience profiling',
     'behavior analysis',
@@ -108,7 +110,8 @@ export const ENGINEERING_AGENT: Omit<ExpertAgent, 'execute'> = {
   id: 'engineering_ai',
   name: 'Engineering AI',
   coverageTags: COVERAGE.engineering_ai,
-  description: 'Tech stack recommendations, architecture design, development timeline, technical feasibility',
+  description:
+    'Tech stack recommendations, architecture design, development timeline, technical feasibility',
   capabilities: [
     'tech stack recommendations',
     'architecture design',
@@ -146,7 +149,8 @@ export const LEGAL_POLICY_AGENT: Omit<ExpertAgent, 'execute'> = {
   id: 'legal_policy_ai',
   name: 'Legal/Policy AI',
   coverageTags: COVERAGE.legal_policy_ai,
-  description: 'Regulatory requirements, compliance checklist, legal risk assessment, policy analysis',
+  description:
+    'Regulatory requirements, compliance checklist, legal risk assessment, policy analysis',
   capabilities: [
     'regulatory requirements',
     'compliance checklist',
@@ -183,7 +187,8 @@ export const FINANCE_AGENT: Omit<ExpertAgent, 'execute'> = {
   id: 'finance_ai',
   name: 'Finance AI',
   coverageTags: COVERAGE.finance_ai,
-  description: 'Startup costs, revenue projections, funding options, financial modeling',
+  description:
+    'Startup costs, revenue projections, funding options, financial modeling',
   capabilities: [
     'startup cost estimation',
     'revenue projections',
@@ -220,7 +225,8 @@ export const MARKETING_AGENT: Omit<ExpertAgent, 'execute'> = {
   id: 'marketing_ai',
   name: 'Marketing AI',
   coverageTags: COVERAGE.marketing_ai,
-  description: 'Go-to-market strategy, marketing channels, messaging, growth tactics',
+  description:
+    'Go-to-market strategy, marketing channels, messaging, growth tactics',
   capabilities: [
     'go-to-market strategy',
     'marketing channels',
@@ -257,7 +263,8 @@ export const RISK_ANALYSIS_AGENT: Omit<ExpertAgent, 'execute'> = {
   id: 'risk_analysis_ai',
   name: 'Risk Analysis AI',
   coverageTags: COVERAGE.risk_analysis_ai,
-  description: 'Risk identification, mitigation strategies, probability assessment, failure analysis',
+  description:
+    'Risk identification, mitigation strategies, probability assessment, failure analysis',
   capabilities: [
     'risk identification',
     'mitigation strategies',
@@ -294,7 +301,8 @@ export const OSINT_AGENT: Omit<ExpertAgent, 'execute'> = {
   id: 'osint_ai',
   name: 'OSINT AI',
   coverageTags: COVERAGE.osint_ai,
-  description: 'IP analysis, funding opportunities, hiring signals, sentiment analysis, open-source intelligence',
+  description:
+    'IP analysis, funding opportunities, hiring signals, sentiment analysis, open-source intelligence',
   capabilities: [
     'ip analysis',
     'funding opportunities',
@@ -332,7 +340,8 @@ export const BACKUP_AGENT: Omit<ExpertAgent, 'execute'> = {
   id: 'backup_agent',
   name: 'Backup Agent',
   coverageTags: COVERAGE.backup_agent,
-  description: 'General-purpose research agent that adapts to any domain or task type when specialized agents are unavailable',
+  description:
+    'General-purpose research agent that adapts to any domain or task type when specialized agents are unavailable',
   capabilities: [
     'general research',
     'cross-domain analysis',
@@ -379,4 +388,3 @@ export const ALL_AGENT_DEFINITIONS = [
   OSINT_AGENT,
   BACKUP_AGENT,
 ] as const;
-
