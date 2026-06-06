@@ -16,6 +16,7 @@ import {
   LLMServiceUnavailableError,
   LLMTimeoutError,
   LLMValidationError,
+  toProviderError,
 } from '../errors/llm.errors';
 import { OPENROUTER_CHAT, OPENROUTER_EMBED } from '../constants/model-ids';
 import { LLMKeyPoolService } from '../keypool/key-pool.service';
@@ -44,16 +45,20 @@ export class OpenRouterProvider implements LLMProvider {
   constructor(
     private configService: ConfigService,
     private readonly keyPool?: LLMKeyPoolService,
-    keyPoolConfig?: KeyPoolConfig,
+    keyPoolConfig?: KeyPoolConfig
   ) {
     this.defaultChatModel =
-      this.configService.get<string>('OPENROUTER_MODEL') || OPENROUTER_CHAT.SMALL;
-    this.httpReferer = this.configService.get<string>('OPENROUTER_HTTP_REFERER');
-    this.xTitle = this.configService.get<string>('OPENROUTER_X_TITLE') || 'ResearchX';
+      this.configService.get<string>('OPENROUTER_MODEL') ||
+      OPENROUTER_CHAT.SMALL;
+    this.httpReferer = this.configService.get<string>(
+      'OPENROUTER_HTTP_REFERER'
+    );
+    this.xTitle =
+      this.configService.get<string>('OPENROUTER_X_TITLE') || 'ResearchX';
 
     const providerKeys = keyPoolConfig?.providers.get('openrouter')?.keys ?? [];
     this.poolEnabled = Boolean(
-      this.keyPool?.isEnabled() && providerKeys.length > 0,
+      this.keyPool?.isEnabled() && providerKeys.length > 0
     );
 
     if (this.poolEnabled) {
@@ -62,13 +67,13 @@ export class OpenRouterProvider implements LLMProvider {
         this.keyClients.set(key.id, this.buildClient(key.value));
       }
       this.logger.log(
-        `OpenRouter provider running with KEY POOL (${providerKeys.length} keys)`,
+        `OpenRouter provider running with KEY POOL (${providerKeys.length} keys)`
       );
     } else {
       const apiKey = this.configService.get<string>('OPENROUTER_API_KEY');
       if (!apiKey) {
         this.logger.warn(
-          'OPENROUTER_API_KEY not configured. OpenRouter provider will be disabled.',
+          'OPENROUTER_API_KEY not configured. OpenRouter provider will be disabled.'
         );
         return;
       }
@@ -95,20 +100,27 @@ export class OpenRouterProvider implements LLMProvider {
     if (this.poolEnabled && this.keyPool && this.keyClients) {
       return this.keyPool.withKey<ChatResponse>(
         'openrouter',
-        async (lease) => {
-          const response = await this.doChat(this.resolveClient(lease), params, model);
+        async lease => {
+          const response = await this.doChat(
+            this.resolveClient(lease),
+            params,
+            model
+          );
           return { ...response, key_id: lease.keyId };
         },
         {
           model,
           perKeyRpmCap: this.rpmCapFor(model),
           perKeyDailyCap: this.dailyCapFor(model),
-        },
+        }
       );
     }
 
     if (!this.legacyClient) {
-      throw new LLMProviderError('OpenRouter client not initialized', 'openrouter');
+      throw new LLMProviderError(
+        'OpenRouter client not initialized',
+        'openrouter'
+      );
     }
     return this.doChat(this.legacyClient, params, model);
   }
@@ -119,25 +131,36 @@ export class OpenRouterProvider implements LLMProvider {
     if (this.poolEnabled && this.keyPool && this.keyClients) {
       return this.keyPool.withKey<EmbedResponse>(
         'openrouter',
-        async (lease) => {
-          const response = await this.doEmbed(this.resolveClient(lease), params, model);
+        async lease => {
+          const response = await this.doEmbed(
+            this.resolveClient(lease),
+            params,
+            model
+          );
           return { ...response, key_id: lease.keyId };
         },
         {
           model,
           perKeyRpmCap: this.rpmCapFor(model),
           perKeyDailyCap: this.dailyCapFor(model),
-        },
+        }
       );
     }
 
     if (!this.legacyClient) {
-      throw new LLMProviderError('OpenRouter client not initialized', 'openrouter');
+      throw new LLMProviderError(
+        'OpenRouter client not initialized',
+        'openrouter'
+      );
     }
     return this.doEmbed(this.legacyClient, params, model);
   }
 
-  async checkHealth(): Promise<{ healthy: boolean; responseTimeMs?: number; error?: string }> {
+  async checkHealth(): Promise<{
+    healthy: boolean;
+    responseTimeMs?: number;
+    error?: string;
+  }> {
     const apiKey = this.pickHealthCheckApiKey();
     if (!apiKey) {
       return { healthy: false, error: 'API key not configured' };
@@ -163,13 +186,14 @@ export class OpenRouterProvider implements LLMProvider {
 
       const responseTimeMs = Date.now() - startTime;
       return { healthy: true, responseTimeMs };
-    } catch (error: any) {
-      if (error.status === 401 || error.status === 403) {
+    } catch (error: unknown) {
+      const e = toProviderError(error);
+      if (e.status === 401 || e.status === 403) {
         return { healthy: false, error: 'Invalid API key' };
       }
       return {
         healthy: false,
-        error: error.message || 'Health check failed',
+        error: e.message || 'Health check failed',
       };
     }
   }
@@ -194,7 +218,7 @@ export class OpenRouterProvider implements LLMProvider {
     if (!client) {
       throw new LLMProviderError(
         `OpenRouter client for leased key_id ${lease.keyId} is missing — provider/pool config drift`,
-        'openrouter',
+        'openrouter'
       );
     }
     return client;
@@ -219,7 +243,7 @@ export class OpenRouterProvider implements LLMProvider {
   private async doChat(
     client: OpenAI,
     params: ChatParams,
-    model: string,
+    model: string
   ): Promise<ChatResponse> {
     const timeout = params.timeout || this.timeout;
     const controller = params.timeout ? new AbortController() : undefined;
@@ -231,17 +255,19 @@ export class OpenRouterProvider implements LLMProvider {
       const response = await client.chat.completions.create(
         {
           model,
-          messages: params.messages.map((msg) => ({
+          messages: params.messages.map(msg => ({
             role: msg.role,
             content: msg.content,
           })),
           temperature: params.temperature,
           max_tokens: params.max_tokens,
-          response_format: params.response_format as any,
-          tools: params.tools as any,
-          tool_choice: params.tool_choice as any,
+          response_format:
+            params.response_format as OpenAI.Chat.Completions.ChatCompletionCreateParams['response_format'],
+          tools: params.tools as OpenAI.Chat.Completions.ChatCompletionTool[],
+          tool_choice:
+            params.tool_choice as OpenAI.Chat.Completions.ChatCompletionToolChoiceOption,
         },
-        { signal: controller?.signal },
+        { signal: controller?.signal }
       );
 
       if (timeoutId) clearTimeout(timeoutId);
@@ -249,7 +275,7 @@ export class OpenRouterProvider implements LLMProvider {
       if (!response.choices || response.choices.length === 0) {
         throw new LLMProviderError(
           'No choices returned from OpenRouter API',
-          'openrouter',
+          'openrouter'
         );
       }
 
@@ -268,10 +294,11 @@ export class OpenRouterProvider implements LLMProvider {
         },
         model: response.model,
         provider: 'openrouter',
-        tool_calls: response.choices[0]?.message?.tool_calls as any,
+        tool_calls: response.choices[0]?.message
+          ?.tool_calls as ChatResponse['tool_calls'],
         finish_reason: response.choices[0]?.finish_reason ?? undefined,
       };
-    } catch (error: any) {
+    } catch (error: unknown) {
       if (timeoutId) clearTimeout(timeoutId);
       throw this.handleError(error, params.timeout);
     }
@@ -280,7 +307,7 @@ export class OpenRouterProvider implements LLMProvider {
   private async doEmbed(
     client: OpenAI,
     params: EmbedParams,
-    model: string,
+    model: string
   ): Promise<EmbedResponse> {
     try {
       const input = Array.isArray(params.input) ? params.input : [params.input];
@@ -290,15 +317,15 @@ export class OpenRouterProvider implements LLMProvider {
       if (!response.data || response.data.length === 0) {
         throw new LLMProviderError(
           'No embeddings returned from OpenRouter API',
-          'openrouter',
+          'openrouter'
         );
       }
 
-      const embeddings = response.data.map((item) => {
+      const embeddings = response.data.map(item => {
         if (!item.embedding || item.embedding.length === 0) {
           throw new LLMProviderError(
             'Empty embedding returned from OpenRouter API',
-            'openrouter',
+            'openrouter'
           );
         }
         return item.embedding;
@@ -311,7 +338,7 @@ export class OpenRouterProvider implements LLMProvider {
         model: response.model,
         provider: 'openrouter',
       };
-    } catch (error: any) {
+    } catch (error: unknown) {
       throw this.handleError(error);
     }
   }
@@ -338,61 +365,67 @@ export class OpenRouterProvider implements LLMProvider {
     return undefined;
   }
 
-  private handleError(error: any, timeout?: number): Error {
+  private handleError(error: unknown, timeout?: number): Error {
+    const e = toProviderError(error);
+    const cause = error instanceof Error ? error : undefined;
     const effectiveTimeout = timeout || this.timeout;
 
     if (
-      error.code === 'ECONNABORTED' ||
-      error.code === 'ETIMEDOUT' ||
-      error.message?.includes('timeout') ||
-      error.message?.toLowerCase().includes('timed out') ||
-      error.name === 'AbortError'
+      e.code === 'ECONNABORTED' ||
+      e.code === 'ETIMEDOUT' ||
+      e.message?.includes('timeout') ||
+      e.message?.toLowerCase().includes('timed out') ||
+      e.name === 'AbortError'
     ) {
-      return new LLMTimeoutError('openrouter', effectiveTimeout, error);
+      return new LLMTimeoutError('openrouter', effectiveTimeout, cause);
     }
 
-    if (error.status === 429) {
-      const retryAfter = error.response?.headers?.['retry-after'];
-      const retryAfterSeconds = retryAfter ? parseInt(retryAfter, 10) : undefined;
-      return new LLMRateLimitError('openrouter', retryAfterSeconds, error);
+    if (e.status === 429) {
+      const retryAfter = e.response?.headers?.['retry-after'];
+      const retryAfterSeconds = retryAfter
+        ? parseInt(retryAfter, 10)
+        : undefined;
+      return new LLMRateLimitError('openrouter', retryAfterSeconds, cause);
     }
 
-    if (error.status === 402) {
-      return new LLMResourceLimitError('openrouter', 'credits', 402, error);
+    if (e.status === 402) {
+      return new LLMResourceLimitError('openrouter', 'credits', 402, cause);
     }
 
-    if (error.status === 413) {
+    if (e.status === 413) {
       const isTokenLimit =
-        error.message?.includes('token') ||
-        error.message?.includes('TPM') ||
-        error.message?.includes('size');
+        e.message?.includes('token') ||
+        e.message?.includes('TPM') ||
+        e.message?.includes('size');
       return new LLMResourceLimitError(
         'openrouter',
         isTokenLimit ? 'tokens' : 'size',
         413,
-        error,
+        cause
       );
     }
 
-    if (error.status === 504) return new LLMTimeoutError('openrouter', effectiveTimeout, error);
-    if (error.status === 503 || error.status === 502 || error.status === 500) {
-      return new LLMServiceUnavailableError('openrouter', error);
+    if (e.status === 504)
+      return new LLMTimeoutError('openrouter', effectiveTimeout, cause);
+    if (e.status === 503 || e.status === 502 || e.status === 500) {
+      return new LLMServiceUnavailableError('openrouter', cause);
     }
-    if (error.status === 409) return new LLMResourceLimitError('openrouter', 'quota', 409, error);
-    if (error.status >= 400 && error.status < 500) {
+    if (e.status === 409)
+      return new LLMResourceLimitError('openrouter', 'quota', 409, cause);
+    if (e.status !== undefined && e.status >= 400 && e.status < 500) {
       return new LLMValidationError(
         'openrouter',
-        error.message || 'Validation error',
-        error.status,
-        error,
+        e.message || 'Validation error',
+        e.status,
+        cause
       );
     }
 
     return new LLMProviderError(
-      error.message || 'Unknown error',
+      e.message || 'Unknown error',
       'openrouter',
-      error.status,
-      error,
+      e.status,
+      cause
     );
   }
 }
