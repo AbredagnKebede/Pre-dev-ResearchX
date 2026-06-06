@@ -21,7 +21,7 @@ export interface BaseAgentConfig {
 export interface AgentExecutionOptions {
   skipValidation?: boolean;
   skipMarkdownGeneration?: boolean;
-  customPromptContext?: Record<string, any>;
+  customPromptContext?: Record<string, unknown>;
   qualityRepair?: {
     enabled?: boolean;
     maxAttempts?: number;
@@ -35,7 +35,7 @@ export interface AgentExecutionOptions {
  * Context for building prompts
  */
 export interface PromptContext extends TaskContext {
-  additionalContext?: Record<string, any>;
+  additionalContext?: Record<string, unknown>;
 }
 
 /**
@@ -57,9 +57,8 @@ export interface BaseExpertAgentConstructorParams {
   capabilities: string[];
   knowledgeSources: string[];
   outputSchema: {
-    result_data: Record<string, any>;
+    result_data: Record<string, unknown>;
     markdown_sections: string[];
   };
   config?: BaseAgentConfig;
 }
-
