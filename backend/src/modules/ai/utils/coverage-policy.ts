@@ -52,7 +52,15 @@ export type ImplementationIntent =
 const INTENT_BASE_TAGS: Record<string, CoverageTag[]> = {
   launch: ['market', 'tech', 'risk', 'gtm', 'consumer', 'financial'],
   expand: ['market', 'tech', 'risk', 'gtm', 'consumer', 'financial'],
-  fundraise: ['market', 'tech', 'risk', 'financial', 'consumer', 'gtm', 'osint'],
+  fundraise: [
+    'market',
+    'tech',
+    'risk',
+    'financial',
+    'consumer',
+    'gtm',
+    'osint',
+  ],
   pivot: ['market', 'tech', 'risk', 'consumer', 'gtm'],
   investigate: ['market', 'tech', 'risk'],
 };
@@ -85,13 +93,13 @@ const FALLBACK_TAGS: CoverageTag[] = [
  */
 export function requiredTagsFor(
   implementationIntent: ImplementationIntent | undefined | null,
-  industry: string | undefined | null,
+  industry: string | undefined | null
 ): CoverageTag[] {
   const intent = (implementationIntent || '').toLowerCase();
   const baseTags = INTENT_BASE_TAGS[intent] ?? FALLBACK_TAGS;
 
   const needsRegulatory = industry
-    ? REGULATED_INDUSTRY_PATTERNS.some((re) => re.test(industry))
+    ? REGULATED_INDUSTRY_PATTERNS.some(re => re.test(industry))
     : false;
 
   if (!needsRegulatory) return [...baseTags];
@@ -103,11 +111,11 @@ export function requiredTagsFor(
 export function requiredTagsForTier(
   implementationIntent: ImplementationIntent | undefined | null,
   industry: string | undefined | null,
-  tier: string | null | undefined,
+  tier: string | null | undefined
 ): CoverageTag[] {
   return filterCoverageTagsByTier(
     requiredTagsFor(implementationIntent, industry),
-    tier,
+    tier
   ) as CoverageTag[];
 }
 
@@ -117,13 +125,13 @@ export function requiredTagsForTier(
  */
 export function missingTags(
   required: readonly CoverageTag[],
-  taskCoverage: ReadonlyArray<readonly CoverageTag[]>,
+  taskCoverage: ReadonlyArray<readonly CoverageTag[]>
 ): CoverageTag[] {
   const covered = new Set<CoverageTag>();
   for (const tags of taskCoverage) {
     for (const t of tags) covered.add(t);
   }
-  return required.filter((t) => !covered.has(t));
+  return required.filter(t => !covered.has(t));
 }
 
 /**
@@ -195,7 +203,7 @@ export function defaultTaskFor(tag: CoverageTag): BackupTaskTemplate {
  */
 export function detectAgentSkew(
   tasks: ReadonlyArray<{ assigned_agent: string }>,
-  maxShareRatio = 0.5,
+  maxShareRatio = 0.5
 ): { agent: string; share: number } | null {
   if (tasks.length === 0) return null;
   const counts = new Map<string, number>();
