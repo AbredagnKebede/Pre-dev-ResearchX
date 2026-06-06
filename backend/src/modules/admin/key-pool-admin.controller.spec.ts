@@ -10,13 +10,16 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { KeyPoolAdminController } from './key-pool-admin.controller';
 import type { LLMKeyPoolService } from '../ai/llm/keypool/key-pool.service';
+import type { LLMProviderName } from '../ai/llm/types/llm.types';
 import type {
   KeyDetail,
   KeyPoolSnapshot,
   KeyRestoreResult,
 } from '../ai/llm/keypool/key-pool.types';
 
-function makeSnapshot(provider: 'google' | 'groq' | 'openrouter'): KeyPoolSnapshot {
+type AdminProvider = 'google' | 'groq' | 'openrouter';
+
+function makeSnapshot(provider: AdminProvider): KeyPoolSnapshot {
   return {
     provider,
     total: 3,
@@ -40,26 +43,30 @@ function makeDetail(keyId: string, state: KeyDetail['state']): KeyDetail {
   };
 }
 
-function makeFakeService(overrides: Partial<{
-  enabled: boolean;
-  snapshot: (p: string) => KeyPoolSnapshot;
-  details: (p: string) => KeyDetail[];
-  configured: (p: string) => Array<{ keyId: string; slot: number }>;
-  restore: (p: string, k: string) => Promise<KeyRestoreResult>;
-}> = {}): LLMKeyPoolService {
+function makeFakeService(
+  overrides: Partial<{
+    enabled: boolean;
+    snapshot: (p: string) => KeyPoolSnapshot;
+    details: (p: string) => KeyDetail[];
+    configured: (p: string) => Array<{ keyId: string; slot: number }>;
+    restore: (p: string, k: string) => Promise<KeyRestoreResult>;
+  }> = {}
+): LLMKeyPoolService {
   return {
     isEnabled: () => overrides.enabled ?? true,
-    getSnapshot: jest.fn(async (p: string) => (overrides.snapshot ?? makeSnapshot)(p as any)),
+    getSnapshot: jest.fn(async (p: string) =>
+      (overrides.snapshot ?? makeSnapshot)(p as AdminProvider)
+    ),
     getKeyDetails: jest.fn(async (p: string) =>
-      (overrides.details ?? ((_: string) => [makeDetail('abc12345', 'available')]))(p),
+      (overrides.details ?? (() => [makeDetail('abc12345', 'available')]))(p)
     ),
     listConfiguredKeys: jest.fn((p: string) =>
-      (overrides.configured ?? ((_: string) => [{ keyId: 'abc12345', slot: 0 }]))(p),
+      (overrides.configured ?? (() => [{ keyId: 'abc12345', slot: 0 }]))(p)
     ),
     restoreKey: jest.fn(async (p: string, k: string) => {
       if (overrides.restore) return overrides.restore(p, k);
       return {
-        provider: p as any,
+        provider: p as LLMProviderName,
         keyId: k,
         previousState: 'revoked',
         restoredAt: Date.now(),
@@ -77,7 +84,7 @@ describe('KeyPoolAdminController.listAll', () => {
 
     expect(result.poolEnabled).toBe(true);
     expect(result.providers).toHaveLength(3);
-    expect(result.providers.map((p) => p.provider).sort()).toEqual([
+    expect(result.providers.map(p => p.provider).sort()).toEqual([
       'google',
       'groq',
       'openrouter',
@@ -112,7 +119,9 @@ describe('KeyPoolAdminController.listOne', () => {
     const svc = makeFakeService();
     const controller = new KeyPoolAdminController(svc);
 
-    await expect(controller.listOne('cohere')).rejects.toBeInstanceOf(BadRequestException);
+    await expect(controller.listOne('cohere')).rejects.toBeInstanceOf(
+      BadRequestException
+    );
   });
 });
 
@@ -131,21 +140,25 @@ describe('KeyPoolAdminController.restore', () => {
   it('translates service "not found" errors into 404', async () => {
     const svc = makeFakeService({
       restore: async () => {
-        throw new Error('KeyPool: key_id ghost00 not found for provider google');
+        throw new Error(
+          'KeyPool: key_id ghost00 not found for provider google'
+        );
       },
     });
     const controller = new KeyPoolAdminController(svc);
 
-    await expect(controller.restore('google', 'ghost00')).rejects.toBeInstanceOf(NotFoundException);
+    await expect(
+      controller.restore('google', 'ghost00')
+    ).rejects.toBeInstanceOf(NotFoundException);
   });
 
   it('rejects unknown providers before reaching the service', async () => {
     const svc = makeFakeService();
     const controller = new KeyPoolAdminController(svc);
 
-    await expect(controller.restore('cohere', 'abc12345')).rejects.toBeInstanceOf(
-      BadRequestException,
-    );
+    await expect(
+      controller.restore('cohere', 'abc12345')
+    ).rejects.toBeInstanceOf(BadRequestException);
     expect(svc.restoreKey).not.toHaveBeenCalled();
   });
 
@@ -157,6 +170,22 @@ describe('KeyPoolAdminController.restore', () => {
     });
     const controller = new KeyPoolAdminController(svc);
 
-    await expect(controller.restore('google', 'abc12345')).rejects.toThrow('redis-down');
+    await expect(controller.restore('google', 'abc12345')).rejects.toThrow(
+      'redis-down'
+    );
+  });
+
+  it('maps a non-Error "not found" rejection to 404 via String coercion', async () => {
+    const svc = makeFakeService({
+      restore: async () => {
+        // eslint-disable-next-line @typescript-eslint/no-throw-literal
+        throw 'key_id ghost not found';
+      },
+    });
+    const controller = new KeyPoolAdminController(svc);
+
+    await expect(controller.restore('google', 'ghost')).rejects.toBeInstanceOf(
+      NotFoundException
+    );
   });
 });
