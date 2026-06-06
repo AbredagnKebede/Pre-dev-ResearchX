@@ -1,6 +1,9 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { GoogleGenerativeAI } from '@google/generative-ai';
+import {
+  GoogleGenerativeAI,
+  type GenerateContentRequest,
+} from '@google/generative-ai';
 import { LLMProvider } from '../interfaces/llm-provider.interface';
 import {
   ChatParams,
@@ -16,11 +19,54 @@ import {
   LLMServiceUnavailableError,
   LLMTimeoutError,
   LLMValidationError,
+  toProviderError,
 } from '../errors/llm.errors';
 import { GEMINI_CHAT, GEMINI_EMBED } from '../constants/model-ids';
 import { LLMKeyPoolService } from '../keypool/key-pool.service';
 import type { KeyPoolConfig } from '../keypool/key-pool.config';
 import type { KeyLease } from '../keypool/key-pool.types';
+
+// Minimal structural views of the `@google/generative-ai` response shapes the
+// provider reads. The SDK's own types are awkward to consume across versions
+// (token-usage fields differ between releases), so we narrow defensively to the
+// fields we actually touch instead of using `any`.
+interface GeminiUsageMetadata {
+  promptTokenCount?: number;
+  promptTokens?: number;
+  candidatesTokenCount?: number;
+  completionTokens?: number;
+  totalTokenCount?: number;
+  totalTokens?: number;
+}
+
+interface GeminiPart {
+  text?: string;
+}
+
+interface GeminiCandidate {
+  content?: { parts?: GeminiPart[] };
+  finishReason?: string;
+}
+
+interface GeminiResponse {
+  candidates?: GeminiCandidate[];
+  text?: string | (() => string);
+  usageMetadata?: GeminiUsageMetadata;
+  model?: string;
+}
+
+interface GeminiResult {
+  response?: GeminiResponse;
+  usageMetadata?: GeminiUsageMetadata;
+  model?: string;
+}
+
+interface GeminiGenerationConfig {
+  temperature?: number;
+  maxOutputTokens?: number;
+  responseMimeType?: string;
+  responseSchema?: Record<string, unknown>;
+}
 
 /**
  * Gemini provider. Routes through `LLMKeyPoolService.withKey` for per-key
@@ -54,14 +100,14 @@ export class GeminiProvider implements LLMProvider {
   constructor(
     private configService: ConfigService,
     private readonly keyPool?: LLMKeyPoolService,
-    keyPoolConfig?: KeyPoolConfig,
+    keyPoolConfig?: KeyPoolConfig
   ) {
     this.defaultChatModel =
       this.configService.get<string>('GEMINI_MODEL') || GEMINI_CHAT.FLASH;
 
     const providerKeys = keyPoolConfig?.providers.get('google')?.keys ?? [];
     this.poolEnabled = Boolean(
-      this.keyPool?.isEnabled() && providerKeys.length > 0,
+      this.keyPool?.isEnabled() && providerKeys.length > 0
     );
 
     if (this.poolEnabled) {
@@ -70,13 +116,13 @@ export class GeminiProvider implements LLMProvider {
         this.keyClients.set(key.id, new GoogleGenerativeAI(key.value));
       }
       this.logger.log(
-        `Gemini provider running with KEY POOL (${providerKeys.length} keys)`,
+        `Gemini provider running with KEY POOL (${providerKeys.length} keys)`
       );
     } else {
       const apiKey = this.configService.get<string>('GEMINI_API_KEY');
       if (!apiKey) {
         this.logger.warn(
-          'GEMINI_API_KEY not configured. Gemini provider will be disabled.',
+          'GEMINI_API_KEY not configured. Gemini provider will be disabled.'
         );
         return;
       }
@@ -103,15 +149,19 @@ export class GeminiProvider implements LLMProvider {
     if (this.poolEnabled && this.keyPool && this.keyClients) {
       return this.keyPool.withKey<ChatResponse>(
         'google',
-        async (lease) => {
-          const response = await this.doChat(this.resolveClient(lease), params, model);
+        async lease => {
+          const response = await this.doChat(
+            this.resolveClient(lease),
+            params,
+            model
+          );
           return { ...response, key_id: lease.keyId };
         },
         {
           model,
           perKeyRpmCap: this.rpmCapFor(model),
           perKeyDailyCap: this.dailyCapFor(model),
-        },
+        }
       );
     }
 
@@ -127,15 +177,19 @@ export class GeminiProvider implements LLMProvider {
     if (this.poolEnabled && this.keyPool && this.keyClients) {
       return this.keyPool.withKey<EmbedResponse>(
         'google',
-        async (lease) => {
-          const response = await this.doEmbed(this.resolveClient(lease), params, model);
+        async lease => {
+          const response = await this.doEmbed(
+            this.resolveClient(lease),
+            params,
+            model
+          );
           return { ...response, key_id: lease.keyId };
         },
         {
           model,
           perKeyRpmCap: this.rpmCapFor(model),
           perKeyDailyCap: this.dailyCapFor(model),
-        },
+        }
       );
     }
 
@@ -145,7 +199,11 @@ export class GeminiProvider implements LLMProvider {
     return this.doEmbed(this.legacyClient, params, model);
   }
 
-  async checkHealth(): Promise<{ healthy: boolean; responseTimeMs?: number; error?: string }> {
+  async checkHealth(): Promise<{
+    healthy: boolean;
+    responseTimeMs?: number;
+    error?: string;
+  }> {
     const client = this.pickHealthCheckClient();
     if (!client) {
       return { healthy: false, error: 'Client not initialized' };
@@ -157,13 +215,14 @@ export class GeminiProvider implements LLMProvider {
       await model.generateContent('test');
       const responseTimeMs = Date.now() - startTime;
       return { healthy: true, responseTimeMs };
-    } catch (error: any) {
-      if (error.status === 401 || error.status === 403) {
+    } catch (error: unknown) {
+      const e = toProviderError(error);
+      if (e.status === 401 || e.status === 403) {
         return { healthy: false, error: 'Invalid API key' };
       }
       return {
         healthy: false,
-        error: error.message || 'Health check failed',
+        error: e.message || 'Health check failed',
       };
     }
   }
@@ -182,7 +241,7 @@ export class GeminiProvider implements LLMProvider {
     if (!client) {
       throw new LLMProviderError(
         `Gemini client for leased key_id ${lease.keyId} is missing — provider/pool config drift`,
-        'google',
+        'google'
       );
     }
     return client;
@@ -197,25 +256,27 @@ export class GeminiProvider implements LLMProvider {
   private async doChat(
     client: GoogleGenerativeAI,
     params: ChatParams,
-    model: string,
+    model: string
   ): Promise<ChatResponse> {
     const timeout = params.timeout || this.timeout;
 
     try {
       const genModel = client.getGenerativeModel({ model });
 
-      const systemMessage = params.messages.find((msg) => msg.role === 'system');
-      const conversationMessages = params.messages.filter((msg) => msg.role !== 'system');
+      const systemMessage = params.messages.find(msg => msg.role === 'system');
+      const conversationMessages = params.messages.filter(
+        msg => msg.role !== 'system'
+      );
 
       let prompt = '';
       if (systemMessage) {
         prompt += `System: ${systemMessage.content}\n\n`;
       }
-      conversationMessages.forEach((msg) => {
+      conversationMessages.forEach(msg => {
         prompt += `${msg.role === 'assistant' ? 'Assistant' : 'User'}: ${msg.content}\n\n`;
       });
 
-      const generationConfig: any = {};
+      const generationConfig: GeminiGenerationConfig = {};
       if (params.temperature !== undefined) {
         generationConfig.temperature = params.temperature;
       }
@@ -227,7 +288,8 @@ export class GeminiProvider implements LLMProvider {
       }
       if (params.response_format?.type === 'json_schema') {
         generationConfig.responseMimeType = 'application/json';
-        generationConfig.responseSchema = params.response_format.json_schema.schema;
+        generationConfig.responseSchema =
+          params.response_format.json_schema.schema;
       }
 
       // Race the SDK call against a manual timeout. The setTimeout MUST be
@@ -239,25 +301,29 @@ export class GeminiProvider implements LLMProvider {
       const timeoutPromise = new Promise<never>((_, reject) => {
         timeoutHandle = setTimeout(
           () => reject(new Error('Request timeout')),
-          timeout,
+          timeout
         );
       });
 
-      let result: any;
+      let result: GeminiResult;
       try {
-        result = await Promise.race([
+        result = (await Promise.race([
           genModel.generateContent({
             contents: [{ role: 'user', parts: [{ text: prompt }] }],
-            generationConfig,
+            generationConfig:
+              generationConfig as GenerateContentRequest['generationConfig'],
           }),
           timeoutPromise,
-        ]);
+        ])) as GeminiResult;
       } finally {
         if (timeoutHandle) clearTimeout(timeoutHandle);
       }
 
       if (!result || !result.response) {
-        throw new LLMProviderError('Invalid response from Gemini API', 'google');
+        throw new LLMProviderError(
+          'Invalid response from Gemini API',
+          'google'
+        );
       }
 
       const response = result.response;
@@ -267,15 +333,17 @@ export class GeminiProvider implements LLMProvider {
         const candidates = response.candidates || [];
         if (candidates.length > 0 && candidates[0]?.content?.parts) {
           const parts = candidates[0].content.parts || [];
-          content = parts.map((p: any) => p.text || '').join('');
+          content = parts.map((p: GeminiPart) => p.text || '').join('');
         }
         if (!content && typeof response.text === 'function') {
           content = response.text() || '';
         } else if (!content && typeof response.text === 'string') {
           content = response.text;
         }
-      } catch (err: any) {
-        this.logger.warn(`Error extracting content: ${err.message}`);
+      } catch (err: unknown) {
+        this.logger.warn(
+          `Error extracting content: ${err instanceof Error ? err.message : String(err)}`
+        );
         try {
           if (response.text && typeof response.text === 'function') {
             content = response.text();
@@ -285,20 +353,17 @@ export class GeminiProvider implements LLMProvider {
         }
       }
 
-      let usageMetadata: any = null;
+      let usageMetadata: GeminiUsageMetadata | null = null;
       try {
-        if (result.usageMetadata && typeof result.usageMetadata !== 'function') {
+        if (result.usageMetadata) {
           usageMetadata = result.usageMetadata;
-        } else if (response.usageMetadata && typeof response.usageMetadata !== 'function') {
+        } else if (response.usageMetadata) {
           usageMetadata = response.usageMetadata;
-        } else if (response && 'usageMetadata' in response) {
-          const um = (response as any).usageMetadata;
-          if (um && typeof um !== 'function') {
-            usageMetadata = um;
-          }
         }
-      } catch (err: any) {
-        this.logger.debug(`Could not extract usage metadata: ${err.message}, using defaults`);
+      } catch (err: unknown) {
+        this.logger.debug(
+          `Could not extract usage metadata: ${err instanceof Error ? err.message : String(err)}, using defaults`
+        );
       }
 
       let modelName = model;
@@ -312,25 +377,32 @@ export class GeminiProvider implements LLMProvider {
       return {
         content,
         usage: {
-          prompt_tokens: usageMetadata?.promptTokenCount || usageMetadata?.promptTokens || 0,
+          prompt_tokens:
+            usageMetadata?.promptTokenCount || usageMetadata?.promptTokens || 0,
           completion_tokens:
-            usageMetadata?.candidatesTokenCount || usageMetadata?.completionTokens || 0,
-          total_tokens: usageMetadata?.totalTokenCount || usageMetadata?.totalTokens || 0,
+            usageMetadata?.candidatesTokenCount ||
+            usageMetadata?.completionTokens ||
+            0,
+          total_tokens:
+            usageMetadata?.totalTokenCount || usageMetadata?.totalTokens || 0,
         },
         model: modelName,
         provider: 'google',
         finish_reason: response.candidates?.[0]?.finishReason,
       };
-    } catch (error: any) {
-      if (error.message?.includes('usageMetadata')) {
+    } catch (error: unknown) {
+      const e = toProviderError(error);
+      if (e.message?.includes('usageMetadata')) {
         this.logger.error(
           `UsageMetadata error details: ${JSON.stringify({
-            message: error.message,
-            stack: error.stack,
-            errorType: error.constructor?.name,
-            hasResponse: !!error.response,
-            errorKeys: error ? Object.keys(error) : [],
-          })}`,
+            message: e.message,
+            stack: error instanceof Error ? error.stack : undefined,
+            errorType:
+              error instanceof Error ? error.constructor?.name : undefined,
+            hasResponse: Boolean(e.response),
+            errorKeys:
+              error && typeof error === 'object' ? Object.keys(error) : [],
+          })}`
         );
       }
       throw this.handleError(error, timeout);
@@ -356,21 +428,28 @@ export class GeminiProvider implements LLMProvider {
   private async doEmbed(
     client: GoogleGenerativeAI,
     params: EmbedParams,
-    model: string,
+    model: string
   ): Promise<EmbedResponse> {
     try {
       const embedModel = client.getGenerativeModel({ model });
-      const inputs = Array.isArray(params.input) ? params.input : [params.input];
+      const inputs = Array.isArray(params.input)
+        ? params.input
+        : [params.input];
 
       if (inputs.length === 0) {
-        return { embeddings: [], usage: { total_tokens: 0 }, model, provider: 'google' };
+        return {
+          embeddings: [],
+          usage: { total_tokens: 0 },
+          model,
+          provider: 'google',
+        };
       }
 
       if (inputs.length === 1) {
         const embedding = await this.runWithTimeout(
           embedModel.embedContent({
             content: { parts: [{ text: inputs[0]! }], role: 'user' },
-          }),
+          })
         );
         const values = embedding.embedding?.values || [];
         return {
@@ -384,14 +463,21 @@ export class GeminiProvider implements LLMProvider {
       const embeddings: number[][] = [];
       let totalTokens = 0;
 
-      for (let i = 0; i < inputs.length; i += GeminiProvider.GEMINI_BATCH_EMBED_MAX) {
-        const slice = inputs.slice(i, i + GeminiProvider.GEMINI_BATCH_EMBED_MAX);
+      for (
+        let i = 0;
+        i < inputs.length;
+        i += GeminiProvider.GEMINI_BATCH_EMBED_MAX
+      ) {
+        const slice = inputs.slice(
+          i,
+          i + GeminiProvider.GEMINI_BATCH_EMBED_MAX
+        );
         const result = await this.runWithTimeout(
           embedModel.batchEmbedContents({
-            requests: slice.map((text) => ({
+            requests: slice.map(text => ({
               content: { parts: [{ text }], role: 'user' },
             })),
-          }),
+          })
         );
         const batchEmbeddings = result.embeddings ?? [];
         for (const e of batchEmbeddings) {
@@ -407,7 +493,7 @@ export class GeminiProvider implements LLMProvider {
         model,
         provider: 'google',
       };
-    } catch (error: any) {
+    } catch (error: unknown) {
       throw this.handleError(error);
     }
   }
@@ -421,7 +507,10 @@ export class GeminiProvider implements LLMProvider {
   private async runWithTimeout<T>(promise: Promise<T>): Promise<T> {
     let timeoutHandle: NodeJS.Timeout | undefined;
     const timeoutPromise = new Promise<never>((_, reject) => {
-      timeoutHandle = setTimeout(() => reject(new Error('Request timeout')), this.timeout);
+      timeoutHandle = setTimeout(
+        () => reject(new Error('Request timeout')),
+        this.timeout
+      );
     });
     try {
       return (await Promise.race([promise, timeoutPromise])) as T;
@@ -440,9 +529,21 @@ export class GeminiProvider implements LLMProvider {
    * accidentally over-driving an unmapped model.
    */
   private rpmCapFor(model: string): number {
-    if (model.startsWith('gemini-2.5-flash') || model.startsWith('gemini-2.0-flash')) return 8;
-    if (model.startsWith('gemini-2.5-pro') || model.startsWith('gemini-1.5-pro')) return 4;
-    if (model.startsWith('gemini-embedding') || model.startsWith('text-embedding')) return 80;
+    if (
+      model.startsWith('gemini-2.5-flash') ||
+      model.startsWith('gemini-2.0-flash')
+    )
+      return 8;
+    if (
+      model.startsWith('gemini-2.5-pro') ||
+      model.startsWith('gemini-1.5-pro')
+    )
+      return 4;
+    if (
+      model.startsWith('gemini-embedding') ||
+      model.startsWith('text-embedding')
+    )
+      return 80;
     return 4;
   }
 
@@ -453,16 +554,30 @@ export class GeminiProvider implements LLMProvider {
    *   - embeddings:      1000 RPD → 800
    */
   private dailyCapFor(model: string): number | undefined {
-    if (model.startsWith('gemini-2.5-flash') || model.startsWith('gemini-2.0-flash')) return 200;
-    if (model.startsWith('gemini-2.5-pro') || model.startsWith('gemini-1.5-pro')) return 80;
-    if (model.startsWith('gemini-embedding') || model.startsWith('text-embedding')) return 800;
+    if (
+      model.startsWith('gemini-2.5-flash') ||
+      model.startsWith('gemini-2.0-flash')
+    )
+      return 200;
+    if (
+      model.startsWith('gemini-2.5-pro') ||
+      model.startsWith('gemini-1.5-pro')
+    )
+      return 80;
+    if (
+      model.startsWith('gemini-embedding') ||
+      model.startsWith('text-embedding')
+    )
+      return 800;
     return undefined;
   }
 
-  private handleError(error: any, timeout?: number): Error {
+  private handleError(error: unknown, timeout?: number): Error {
+    const e = toProviderError(error);
+    const cause = error instanceof Error ? error : undefined;
     const effectiveTimeout = timeout || this.timeout;
-    const errorMessage = error.message?.toLowerCase() || '';
-    const errorCode = error.code?.toLowerCase() || '';
+    const errorMessage = e.message?.toLowerCase() || '';
+    const errorCode = e.code?.toLowerCase() || '';
 
     const isNetworkError =
       errorCode === 'econnaborted' ||
@@ -484,55 +599,62 @@ export class GeminiProvider implements LLMProvider {
         errorCode === 'etimedout' ||
         errorMessage.includes('timeout')
       ) {
-        return new LLMTimeoutError('google', effectiveTimeout, error);
+        return new LLMTimeoutError('google', effectiveTimeout, cause);
       }
-      return new LLMServiceUnavailableError('google', error);
+      return new LLMServiceUnavailableError('google', cause);
     }
 
-    if (error.status === 429) {
-      const retryAfter = error.response?.headers?.['retry-after'];
-      return new LLMRateLimitError('google', retryAfter ? parseInt(retryAfter) : undefined, error);
+    if (e.status === 429) {
+      const retryAfter = e.response?.headers?.['retry-after'];
+      return new LLMRateLimitError(
+        'google',
+        retryAfter ? parseInt(retryAfter) : undefined,
+        cause
+      );
     }
 
-    if (error.status === 413) {
+    if (e.status === 413) {
       const isTokenLimit =
-        error.message?.includes('token') ||
-        error.message?.includes('TPM') ||
-        error.message?.includes('size');
+        e.message?.includes('token') ||
+        e.message?.includes('TPM') ||
+        e.message?.includes('size');
       return new LLMResourceLimitError(
         'google',
         isTokenLimit ? 'tokens' : 'size',
         413,
-        error,
+        cause
       );
     }
 
-    if (error.status === 504) {
-      return new LLMTimeoutError('google', effectiveTimeout, error);
+    if (e.status === 504) {
+      return new LLMTimeoutError('google', effectiveTimeout, cause);
     }
 
-    if (error.status === 503 || error.status === 502 || error.status === 500) {
-      return new LLMServiceUnavailableError('google', error);
+    if (e.status === 503 || e.status === 502 || e.status === 500) {
+      this.logger.warn(
+        `Gemini upstream ${e.status}: ${String(e.message).slice(0, 200)}`
+      );
+      return new LLMServiceUnavailableError('google', cause);
     }
 
-    if (error.status === 409) {
-      return new LLMResourceLimitError('google', 'quota', 409, error);
+    if (e.status === 409) {
+      return new LLMResourceLimitError('google', 'quota', 409, cause);
     }
 
-    if (error.status >= 400 && error.status < 500) {
+    if (e.status !== undefined && e.status >= 400 && e.status < 500) {
       return new LLMValidationError(
         'google',
-        error.message || 'Validation error',
-        error.status,
-        error,
+        e.message || 'Validation error',
+        e.status,
+        cause
       );
     }
 
     return new LLMProviderError(
-      error.message || 'Unknown error',
+      e.message || 'Unknown error',
       'google',
-      error.status,
-      error,
+      e.status,
+      cause
     );
   }
 }
