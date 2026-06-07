@@ -7,7 +7,7 @@ import {
 describe('golden eval set', () => {
   it('loads the six required roadmap scenarios deterministically', () => {
     expect(GOLDEN_EVAL_SET_VERSION).toBe('golden-set-v1');
-    expect(GOLDEN_EVAL_CASES.map((item) => item.id)).toEqual([
+    expect(GOLDEN_EVAL_CASES.map(item => item.id)).toEqual([
       'normal-startup-idea',
       'regulated-industry',
       'technical-product',
@@ -19,7 +19,9 @@ describe('golden eval set', () => {
     for (const testCase of GOLDEN_EVAL_CASES) {
       expect(testCase.expectation.requiredSections.length).toBeGreaterThan(0);
       expect(testCase.expectation.minSourceCount).toBeGreaterThan(0);
-      expect(testCase.expectation.expectedRiskCoverage.length).toBeGreaterThan(0);
+      expect(testCase.expectation.expectedRiskCoverage.length).toBeGreaterThan(
+        0
+      );
     }
   });
 
