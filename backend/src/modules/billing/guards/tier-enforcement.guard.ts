@@ -54,8 +54,11 @@ export class TierEnforcementGuard implements CanActivate {
 
     // Check tier requirement
     if (requiredTiers) {
+      // Unknown required-tier names fail CLOSED (Infinity): a typo in a
+      // @RequireTier decorator must never silently grant access to everyone.
       const hasAccess = requiredTiers.some(
-        required => userLevel >= (TIER_HIERARCHY[required] ?? 0)
+        required =>
+          userLevel >= (TIER_HIERARCHY[required] ?? Number.POSITIVE_INFINITY)
       );
 
       if (!hasAccess) {
