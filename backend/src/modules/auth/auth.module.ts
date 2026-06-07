@@ -22,7 +22,9 @@ import jwtConfig from '../../config/jwt.config';
       useFactory: (configService: ConfigService) => {
         const jwtConfigValues = configService.get('jwt');
         if (!jwtConfigValues?.secret) {
-          throw new Error('JWT_SECRET is not configured. Please set it in your .env file.');
+          throw new Error(
+            'JWT_SECRET is not configured. Please set it in your .env file.'
+          );
         }
         return {
           secret: jwtConfigValues.secret,
@@ -48,4 +50,3 @@ import jwtConfig from '../../config/jwt.config';
   exports: [AuthService, JwtAuthGuard, RolesGuard],
 })
 export class AuthModule {}
-
