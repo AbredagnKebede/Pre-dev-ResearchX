@@ -79,7 +79,11 @@ export class WebhookService {
       },
     });
 
-    await this.processEvent(event.stripeEventId, event.type, event.payload as WebhookPayload);
+    await this.processEvent(
+      event.stripeEventId,
+      event.type,
+      event.payload as WebhookPayload
+    );
   }
 
   /**
@@ -103,7 +107,9 @@ export class WebhookService {
       return;
     }
     if (existingEvent?.status === 'processing') {
-      this.logger.log(`Event ${eventId} is already being processed, skipping duplicate delivery`);
+      this.logger.log(
+        `Event ${eventId} is already being processed, skipping duplicate delivery`
+      );
       return;
     }
 
@@ -168,10 +174,11 @@ export class WebhookService {
       return null;
     } catch (error) {
       if (
-        ((error instanceof PrismaClientKnownRequestError && error.code === 'P2002') ||
-          (typeof error === 'object' &&
-            error !== null &&
-            (error as { code?: unknown }).code === 'P2002'))
+        (error instanceof PrismaClientKnownRequestError &&
+          error.code === 'P2002') ||
+        (typeof error === 'object' &&
+          error !== null &&
+          (error as { code?: unknown }).code === 'P2002')
       ) {
         return this.prisma.stripeEvent.findUnique({
           where: { stripeEventId: eventId },
