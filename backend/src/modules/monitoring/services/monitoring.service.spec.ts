@@ -1,9 +1,38 @@
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { MonitoringService } from './monitoring.service';
-import { MonitoringFrequency, MonitoringSeverity } from '../dto/monitoring.dto';
+import { PrismaService } from '../../../common/prisma/prisma.service';
+import { MonitoringQueue } from '../../../common/queues/monitoring.queue';
+import { RbacService } from '../../collaboration/services/rbac.service';
+import { BillingService } from '../../billing/services/billing.service';
+import {
+  MonitoringConfigDto,
+  MonitoringFrequency,
+  MonitoringSeverity,
+} from '../dto/monitoring.dto';
+
+// Partial configs are intentional here: these tests exercise the service's
+// defaulting/sanitization of incomplete input that has already passed DTO
+// validation at the controller boundary.
+const asConfig = (partial: Partial<MonitoringConfigDto>): MonitoringConfigDto =>
+  partial as MonitoringConfigDto;
+
+type TxMock = {
+  monitoringConfig: { upsert: jest.Mock; update: jest.Mock };
+  monitoringTarget: { updateMany: jest.Mock; upsert: jest.Mock };
+};
+
+// Surfaces the private helper exercised directly without leaking `any`.
+type MonitoringServiceInternals = {
+  syncTargets(
+    tx: TxMock,
+    monitoringConfigId: string,
+    researchProjectId: string,
+    targets: Array<{ type: string; value: string; normalizedValue: string }>
+  ): Promise<void>;
+};
 
 describe('MonitoringService', () => {
-  const tx = {
+  const tx: TxMock = {
     monitoringConfig: {
       upsert: jest.fn(),
       update: jest.fn(),
@@ -14,7 +43,9 @@ describe('MonitoringService', () => {
     },
   };
   const prisma = {
-    $transaction: jest.fn((callback: any) => callback(tx)),
+    $transaction: jest.fn((callback: (client: TxMock) => unknown) =>
+      callback(tx)
+    ),
     researchProject: {
       findUnique: jest.fn(),
     },
@@ -43,14 +74,15 @@ describe('MonitoringService', () => {
   };
 
   let service: MonitoringService;
+  const internals = () => service as unknown as MonitoringServiceInternals;
 
   beforeEach(() => {
     jest.clearAllMocks();
     service = new MonitoringService(
-      prisma as any,
-      monitoringQueue as any,
-      rbacService as any,
-      billingService as any,
+      prisma as unknown as PrismaService,
+      monitoringQueue as unknown as MonitoringQueue,
+      rbacService as unknown as RbacService,
+      billingService as unknown as BillingService
     );
     prisma.researchProject.findUnique.mockResolvedValue({
       id: 'project-1',
@@ -79,23 +111,27 @@ describe('MonitoringService', () => {
     expect(rbacService.checkMinimumRole).toHaveBeenCalledWith(
       'project-1',
       'editor-1',
-      'editor',
+      'editor'
     );
     expect(billingService.getUserTier).toHaveBeenCalledWith('owner-1');
     expect(tx.monitoringTarget.upsert).toHaveBeenCalledTimes(2);
     expect(monitoringQueue.monitoringQueue.add).toHaveBeenCalledWith(
       'scrape-monitoring',
       { researchProjectId: 'project-1', monitoringConfigId: 'config-1' },
-      expect.objectContaining({ delay: 0 }),
+      expect.objectContaining({ delay: 0 })
     );
   });
 
   it('sanitizes duplicate whitespace, strips URL search/hash, and applies default thresholds', async () => {
-    await service.enableMonitoring('project-1', 'editor-1', {
-      competitors: [' https://Example.com/path/?utm=1#frag '],
-      keywords: [' AI compliance ', 'AI compliance', ''],
-      regulatory_jurisdictions: [' EU ', 'EU', ''],
-    } as any);
+    await service.enableMonitoring(
+      'project-1',
+      'editor-1',
+      asConfig({
+        competitors: [' https://Example.com/path/?utm=1#frag '],
+        keywords: [' AI compliance ', 'AI compliance', ''],
+        regulatory_jurisdictions: [' EU ', 'EU', ''],
+      })
+    );
 
     expect(tx.monitoringConfig.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -113,7 +149,7 @@ describe('MonitoringService', () => {
             frequency: MonitoringFrequency.DAILY,
           }),
         }),
-      }),
+      })
     );
     expect(tx.monitoringTarget.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -121,14 +157,18 @@ describe('MonitoringService', () => {
           type: 'competitor',
           normalizedValue: 'https://example.com/path',
         }),
-      }),
+      })
     );
   });
 
   it('handles sparse config objects by applying collection defaults', async () => {
-    await service.enableMonitoring('project-1', 'editor-1', {
-      keywords: ['AI'],
-    } as any);
+    await service.enableMonitoring(
+      'project-1',
+      'editor-1',
+      asConfig({
+        keywords: ['AI'],
+      })
+    );
 
     expect(tx.monitoringConfig.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -140,7 +180,7 @@ describe('MonitoringService', () => {
             frequency: MonitoringFrequency.DAILY,
           }),
         }),
-      }),
+      })
     );
   });
 
@@ -157,7 +197,7 @@ describe('MonitoringService', () => {
         regulatory_jurisdictions: [],
         alert_thresholds: {},
         frequency: MonitoringFrequency.DAILY,
-      }),
+      })
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
 
@@ -171,7 +211,7 @@ describe('MonitoringService', () => {
         regulatory_jurisdictions: [],
         alert_thresholds: {},
         frequency: MonitoringFrequency.DAILY,
-      }),
+      })
     ).rejects.toThrow('Research project not found');
 
     expect(tx.monitoringConfig.upsert).not.toHaveBeenCalled();
@@ -185,7 +225,7 @@ describe('MonitoringService', () => {
         regulatory_jurisdictions: [],
         alert_thresholds: {},
         frequency: MonitoringFrequency.DAILY,
-      }),
+      })
     ).rejects.toBeInstanceOf(BadRequestException);
 
     expect(monitoringQueue.monitoringQueue.add).not.toHaveBeenCalled();
@@ -199,7 +239,7 @@ describe('MonitoringService', () => {
         regulatory_jurisdictions: [],
         alert_thresholds: {},
         frequency: MonitoringFrequency.DAILY,
-      }),
+      })
     ).rejects.toThrow('Monitoring targets must be unique');
 
     jest.clearAllMocks();
@@ -231,7 +271,7 @@ describe('MonitoringService', () => {
           type: 'regulatory_jurisdiction',
           normalizedValue: 'european union',
         }),
-      }),
+      })
     );
   });
 
@@ -263,17 +303,17 @@ describe('MonitoringService', () => {
     expect(tx.monitoringConfig.update).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { researchProjectId: 'project-1' },
-      }),
+      })
     );
     expect(tx.monitoringTarget.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
         create: expect.objectContaining({ type: 'news_keyword' }),
-      }),
+      })
     );
     expect(monitoringQueue.monitoringQueue.add).toHaveBeenCalledWith(
       'scrape-monitoring',
       { researchProjectId: 'project-1', monitoringConfigId: 'config-1' },
-      expect.objectContaining({ delay: 0 }),
+      expect.objectContaining({ delay: 0 })
     );
   });
 
@@ -337,14 +377,16 @@ describe('MonitoringService', () => {
             },
           }),
         }),
-      }),
+      })
     );
   });
 
   it('rejects preference updates when config is missing or owner entitlement is gone', async () => {
     prisma.monitoringConfig.findUnique.mockResolvedValueOnce(null);
     await expect(
-      service.updatePreferences('project-1', 'editor-1', { frequency: MonitoringFrequency.DAILY }),
+      service.updatePreferences('project-1', 'editor-1', {
+        frequency: MonitoringFrequency.DAILY,
+      })
     ).rejects.toThrow('Monitoring config not found');
 
     prisma.monitoringConfig.findUnique.mockResolvedValueOnce({
@@ -365,7 +407,9 @@ describe('MonitoringService', () => {
     });
 
     await expect(
-      service.updatePreferences('project-1', 'editor-1', { frequency: MonitoringFrequency.WEEKLY }),
+      service.updatePreferences('project-1', 'editor-1', {
+        frequency: MonitoringFrequency.WEEKLY,
+      })
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
 
@@ -414,8 +458,12 @@ describe('MonitoringService', () => {
     expect(alerts.data[0]).toMatchObject({ id: 'alert-1', fingerprint: 'abc' });
     expect(prisma.monitoringAlert.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { researchProjectId: 'project-1', severity: 'low', isRead: false },
-      }),
+        where: {
+          researchProjectId: 'project-1',
+          severity: 'low',
+          isRead: false,
+        },
+      })
     );
     expect(prisma.monitoringAlert.update).toHaveBeenCalledWith({
       where: { id: 'alert-1' },
@@ -446,7 +494,7 @@ describe('MonitoringService', () => {
         where: { researchProjectId: 'project-1' },
         skip: 0,
         take: 20,
-      }),
+      })
     );
     expect(alerts.data[0]).toMatchObject({
       description: 'Details',
@@ -459,12 +507,12 @@ describe('MonitoringService', () => {
     prisma.monitoringAlert.findUnique.mockResolvedValue(null);
 
     await expect(
-      service.markAlertAsRead('project-1', 'missing-alert', 'viewer-1'),
+      service.markAlertAsRead('project-1', 'missing-alert', 'viewer-1')
     ).rejects.toThrow('Alert not found');
   });
 
   it('can disable all existing targets when sync receives an empty target list', async () => {
-    await (service as any).syncTargets(tx, 'config-1', 'project-1', []);
+    await internals().syncTargets(tx, 'config-1', 'project-1', []);
 
     expect(tx.monitoringTarget.updateMany).toHaveBeenCalledWith({
       where: {
@@ -483,7 +531,7 @@ describe('MonitoringService', () => {
     });
 
     await expect(
-      service.markAlertAsRead('project-1', 'alert-1', 'viewer-1'),
+      service.markAlertAsRead('project-1', 'alert-1', 'viewer-1')
     ).rejects.toThrow('Alert not found');
   });
 
@@ -506,7 +554,7 @@ describe('MonitoringService', () => {
     expect(rbacService.checkMinimumRole).toHaveBeenCalledWith(
       'project-1',
       'viewer-1',
-      'viewer',
+      'viewer'
     );
     expect(result).toMatchObject({
       id: 'config-1',
@@ -517,8 +565,8 @@ describe('MonitoringService', () => {
   it('returns 404 when monitoring has never been enabled', async () => {
     prisma.monitoringConfig.findUnique.mockResolvedValue(null);
 
-    await expect(service.getPreferences('project-1', 'viewer-1')).rejects.toThrow(
-      'Monitoring config not found',
-    );
+    await expect(
+      service.getPreferences('project-1', 'viewer-1')
+    ).rejects.toThrow('Monitoring config not found');
   });
 });
