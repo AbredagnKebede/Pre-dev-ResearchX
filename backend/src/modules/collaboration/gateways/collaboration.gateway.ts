@@ -21,6 +21,7 @@ import {
   SOCKET_IO_PATH,
   toRealtimeEvent,
 } from '../websocket-event.schemas';
+import type { RealtimeMessage } from '../websocket-event.schemas';
 
 @WebSocketGateway({
   namespace: /\/research\/[^/]+\/collaboration/,
@@ -31,18 +32,23 @@ import {
   },
 })
 @UseGuards(WsJwtGuard)
-export class CollaborationGateway implements OnGatewayConnection, OnGatewayDisconnect {
+export class CollaborationGateway
+  implements OnGatewayConnection, OnGatewayDisconnect
+{
   @WebSocketServer()
   server!: Server;
 
-  private roomSubscriptions = new Map<string, (message: any) => void>();
+  private roomSubscriptions = new Map<
+    string,
+    (message: RealtimeMessage) => void
+  >();
 
   constructor(
     private readonly rbacService: RbacService,
     private readonly redisPubSub: RedisPubSubService,
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
-    private readonly authService: AuthService,
+    private readonly authService: AuthService
   ) {}
 
   private getResearchIdFromNamespace(namespace: string): string | null {
@@ -53,7 +59,7 @@ export class CollaborationGateway implements OnGatewayConnection, OnGatewayDisco
   private async ensureUserId(client: Socket): Promise<string | null> {
     if (client.data.userId) return client.data.userId as string;
 
-    const handshake = client.handshake as any;
+    const handshake = client.handshake;
     const token = handshake.query?.token || handshake.auth?.token;
     if (typeof token !== 'string') return null;
 
@@ -86,8 +92,12 @@ export class CollaborationGateway implements OnGatewayConnection, OnGatewayDisco
       await client.join(room);
 
       const channel = `collaboration:${researchId}`;
-      const callback = (message: any) => {
-        const event = toRealtimeEvent(message, 'collaboration_event', COLLABORATION_EVENT_NAMES);
+      const callback = (message: RealtimeMessage) => {
+        const event = toRealtimeEvent(
+          message,
+          'collaboration_event',
+          COLLABORATION_EVENT_NAMES
+        );
         client.nsp.to(room).emit(event.eventName, event.payload);
       };
 
@@ -119,13 +129,22 @@ export class CollaborationGateway implements OnGatewayConnection, OnGatewayDisco
   }
 
   @SubscribeMessage('join')
-  async handleJoin(@ConnectedSocket() client: Socket, @MessageBody() data: { researchId: string }) {
+  async handleJoin(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() data: { researchId: string }
+  ) {
     const userId = client.data.userId;
-    const namespaceResearchId = this.getResearchIdFromNamespace(client.nsp.name);
+    const namespaceResearchId = this.getResearchIdFromNamespace(
+      client.nsp.name
+    );
     const researchId = namespaceResearchId ?? data.researchId;
 
     try {
-      if (namespaceResearchId && data.researchId && namespaceResearchId !== data.researchId) {
+      if (
+        namespaceResearchId &&
+        data.researchId &&
+        namespaceResearchId !== data.researchId
+      ) {
         return { success: false, error: 'Mismatched research id' };
       }
       if (!researchId || !userId) {
@@ -139,8 +158,12 @@ export class CollaborationGateway implements OnGatewayConnection, OnGatewayDisco
 
       const channel = `collaboration:${researchId}`;
       if (!this.roomSubscriptions.has(channel)) {
-        const callback = (message: any) => {
-          const event = toRealtimeEvent(message, 'collaboration_event', COLLABORATION_EVENT_NAMES);
+        const callback = (message: RealtimeMessage) => {
+          const event = toRealtimeEvent(
+            message,
+            'collaboration_event',
+            COLLABORATION_EVENT_NAMES
+          );
           client.nsp.to(room).emit(event.eventName, event.payload);
         };
         await this.redisPubSub.subscribe(channel, callback);
