@@ -99,7 +99,9 @@ export class UsageCounterService {
   }): Promise<void> {
     if (args.limit === -1) return;
 
-    const rows = await args.tx.$queryRaw<Array<{ used: number; limit_value: number }>>`
+    const rows = await args.tx.$queryRaw<
+      Array<{ used: number; limit_value: number }>
+    >`
       INSERT INTO usage_counters (
         user_id,
         resource,
