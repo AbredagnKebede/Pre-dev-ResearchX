@@ -48,16 +48,18 @@ describe('WebhookService', () => {
       provider as unknown as BillingProvider,
       prisma as unknown as PrismaService,
       billingService as unknown as BillingService,
-      notificationQueue as unknown as NotificationQueue,
+      notificationQueue as unknown as NotificationQueue
     );
   });
 
   it('rejects invalid webhook signatures', async () => {
-    provider.constructWebhookEvent.mockRejectedValue(new Error('bad signature'));
-
-    await expect(service.handleWebhook(Buffer.from('{}'), 'sig')).rejects.toBeInstanceOf(
-      BadRequestException,
+    provider.constructWebhookEvent.mockRejectedValue(
+      new Error('bad signature')
     );
+
+    await expect(
+      service.handleWebhook(Buffer.from('{}'), 'sig')
+    ).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('activates checkout by passing missing metadata through for provider resolution', async () => {
@@ -78,13 +80,13 @@ describe('WebhookService', () => {
       'sub_1',
       '',
       'active',
-      { userId: 'user-1', customerId: 'cus_1' },
+      { userId: 'user-1', customerId: 'cus_1' }
     );
     expect(prisma.stripeEvent.update).toHaveBeenLastCalledWith(
       expect.objectContaining({
         where: { stripeEventId: 'evt_checkout' },
         data: expect.objectContaining({ status: 'processed' }),
-      }),
+      })
     );
   });
 
@@ -165,9 +167,11 @@ describe('WebhookService', () => {
       'sub_1',
       'premium',
       'trialing',
-      { userId: 'user-1', customerId: 'cus_1' },
+      { userId: 'user-1', customerId: 'cus_1' }
     );
-    expect(billingService.handleSubscriptionDeleted).toHaveBeenCalledWith('sub_1');
+    expect(billingService.handleSubscriptionDeleted).toHaveBeenCalledWith(
+      'sub_1'
+    );
     expect(notificationQueue.emailQueue.add).toHaveBeenCalledWith(
       'send-payment-failed',
       expect.objectContaining({
@@ -175,7 +179,9 @@ describe('WebhookService', () => {
         userId: 'user-1',
         email: 'user@example.com',
       }),
-      expect.objectContaining({ jobId: expect.stringContaining('payment-failed-user-1') }),
+      expect.objectContaining({
+        jobId: expect.stringContaining('payment-failed-user-1'),
+      })
     );
   });
 
@@ -185,15 +191,19 @@ describe('WebhookService', () => {
       type: 'customer.subscription.updated',
       data: { id: 'sub_1' },
     });
-    billingService.handleSubscriptionUpdate.mockRejectedValue(new Error('bad tier'));
+    billingService.handleSubscriptionUpdate.mockRejectedValue(
+      new Error('bad tier')
+    );
 
-    await expect(service.handleWebhook(Buffer.from('{}'), 'sig')).resolves.toBeUndefined();
+    await expect(
+      service.handleWebhook(Buffer.from('{}'), 'sig')
+    ).resolves.toBeUndefined();
 
     expect(prisma.stripeEvent.update).toHaveBeenLastCalledWith(
       expect.objectContaining({
         where: { stripeEventId: 'evt_permanent_failure' },
         data: { status: 'failed', processingError: 'bad tier' },
-      }),
+      })
     );
   });
 
@@ -204,10 +214,12 @@ describe('WebhookService', () => {
       data: { id: 'sub_1' },
     });
     billingService.handleSubscriptionDeleted.mockRejectedValue(
-      new Error('P1001 database unavailable'),
+      new Error('P1001 database unavailable')
     );
 
-    await expect(service.handleWebhook(Buffer.from('{}'), 'sig')).rejects.toThrow(/P1001/);
+    await expect(
+      service.handleWebhook(Buffer.from('{}'), 'sig')
+    ).rejects.toThrow(/P1001/);
   });
 
   it('ignores malformed events with missing IDs', async () => {
@@ -260,10 +272,12 @@ describe('WebhookService', () => {
       status: 'received',
     });
 
-    await expect(service.replayEvent('missing', 'admin-1')).rejects.toBeInstanceOf(
-      BadRequestException,
-    );
-    await expect(service.replayEvent('evt_replay', 'admin-1')).resolves.toBeUndefined();
+    await expect(
+      service.replayEvent('missing', 'admin-1')
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.replayEvent('evt_replay', 'admin-1')
+    ).resolves.toBeUndefined();
   });
 
   it('processes simulated webhooks through the normal pipeline', async () => {
@@ -271,13 +285,15 @@ describe('WebhookService', () => {
       id: 'sub_sim',
     });
 
-    expect(billingService.handleSubscriptionDeleted).toHaveBeenCalledWith('sub_sim');
+    expect(billingService.handleSubscriptionDeleted).toHaveBeenCalledWith(
+      'sub_sim'
+    );
     expect(prisma.stripeEvent.create).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
           stripeEventId: expect.stringMatching(/^sim_evt_/),
         }),
-      }),
+      })
     );
   });
 });
