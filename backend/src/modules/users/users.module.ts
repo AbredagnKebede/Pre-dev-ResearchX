@@ -10,4 +10,3 @@ import { QueuesModule } from '../../common/queues/queues.module';
   exports: [UsersService],
 })
 export class UsersModule {}
-
