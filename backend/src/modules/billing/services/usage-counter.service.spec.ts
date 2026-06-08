@@ -2,11 +2,14 @@ import { ForbiddenException } from '@nestjs/common';
 import { UsageCounterService } from './usage-counter.service';
 import { PrismaService } from '../../../common/prisma/prisma.service';
 import { BillingService } from './billing.service';
+import { Prisma } from '@prisma/client';
 
 describe('UsageCounterService', () => {
   let service: UsageCounterService;
   let billingService: { getUserTier: jest.Mock };
-  let prisma: { usageCounter: { findUnique: jest.Mock; updateMany: jest.Mock } };
+  let prisma: {
+    usageCounter: { findUnique: jest.Mock; updateMany: jest.Mock };
+  };
   let tx: { $queryRaw: jest.Mock };
 
   beforeEach(() => {
@@ -34,15 +37,18 @@ describe('UsageCounterService', () => {
 
     service = new UsageCounterService(
       prisma as unknown as PrismaService,
-      billingService as unknown as BillingService,
+      billingService as unknown as BillingService
     );
   });
 
   it('claims research usage atomically inside the caller transaction', async () => {
-    await service.claimResearchSubmission('00000000-0000-0000-0000-000000000001', tx as any);
+    await service.claimResearchSubmission(
+      '00000000-0000-0000-0000-000000000001',
+      tx as unknown as Prisma.TransactionClient
+    );
 
     expect(billingService.getUserTier).toHaveBeenCalledWith(
-      '00000000-0000-0000-0000-000000000001',
+      '00000000-0000-0000-0000-000000000001'
     );
     expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
   });
@@ -51,7 +57,10 @@ describe('UsageCounterService', () => {
     tx.$queryRaw.mockResolvedValue([]);
 
     await expect(
-      service.claimResearchSubmission('00000000-0000-0000-0000-000000000001', tx as any),
+      service.claimResearchSubmission(
+        '00000000-0000-0000-0000-000000000001',
+        tx as unknown as Prisma.TransactionClient
+      )
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
 
@@ -70,7 +79,7 @@ describe('UsageCounterService', () => {
     await service.claimChatMessage(
       '00000000-0000-0000-0000-000000000001',
       '00000000-0000-0000-0000-000000000002',
-      tx as any,
+      tx as unknown as Prisma.TransactionClient
     );
 
     expect(tx.$queryRaw).not.toHaveBeenCalled();
@@ -83,8 +92,8 @@ describe('UsageCounterService', () => {
       service.claimChatMessage(
         '00000000-0000-0000-0000-000000000001',
         '00000000-0000-0000-0000-000000000002',
-        tx as any,
-      ),
+        tx as unknown as Prisma.TransactionClient
+      )
     ).rejects.toBeInstanceOf(ForbiddenException);
   });
 
@@ -94,7 +103,7 @@ describe('UsageCounterService', () => {
     await service.getResearchUsage('00000000-0000-0000-0000-000000000001');
     await service.getChatUsage(
       '00000000-0000-0000-0000-000000000001',
-      '00000000-0000-0000-0000-000000000002',
+      '00000000-0000-0000-0000-000000000002'
     );
 
     expect(prisma.usageCounter.findUnique).toHaveBeenCalledTimes(2);
@@ -103,7 +112,7 @@ describe('UsageCounterService', () => {
   it('refunds a reserved chat message without decrementing below zero', async () => {
     await service.refundChatMessage(
       '00000000-0000-0000-0000-000000000001',
-      '00000000-0000-0000-0000-000000000002',
+      '00000000-0000-0000-0000-000000000002'
     );
 
     expect(prisma.usageCounter.updateMany).toHaveBeenCalledWith({
