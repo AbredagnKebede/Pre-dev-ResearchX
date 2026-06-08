@@ -19,6 +19,7 @@ import {
   SOCKET_IO_PATH,
   toRealtimeEvent,
 } from '../websocket-event.schemas';
+import type { RealtimeMessage } from '../websocket-event.schemas';
 
 @WebSocketGateway({
   namespace: '/notifications',
@@ -29,17 +30,22 @@ import {
   },
 })
 @UseGuards(WsJwtGuard)
-export class NotificationsGateway implements OnGatewayConnection, OnGatewayDisconnect {
+export class NotificationsGateway
+  implements OnGatewayConnection, OnGatewayDisconnect
+{
   @WebSocketServer()
   server!: Server;
 
-  private roomSubscriptions = new Map<string, (message: any) => void>();
+  private roomSubscriptions = new Map<
+    string,
+    (message: RealtimeMessage) => void
+  >();
 
   constructor(
     private readonly redisPubSub: RedisPubSubService,
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
-    private readonly authService: AuthService,
+    private readonly authService: AuthService
   ) {}
 
   async handleConnection(client: Socket) {
@@ -50,14 +56,16 @@ export class NotificationsGateway implements OnGatewayConnection, OnGatewayDisco
     // even when the token is valid.
     if (!userId) {
       try {
-        const handshake = client.handshake as any;
+        const handshake = client.handshake;
         const token = handshake.query?.token || handshake.auth?.token;
 
         if (typeof token === 'string') {
           const jwtConfig = this.configService.get('jwt');
           const secret = jwtConfig?.secret;
           if (secret) {
-            const payload = this.jwtService.verify<JwtPayload>(token, { secret });
+            const payload = this.jwtService.verify<JwtPayload>(token, {
+              secret,
+            });
             const user = await this.authService.validateUser(payload);
             if (user) {
               client.data.user = user;
@@ -80,8 +88,12 @@ export class NotificationsGateway implements OnGatewayConnection, OnGatewayDisco
     await client.join(room);
 
     const channel = `notifications:${userId}`;
-    const callback = (message: any) => {
-      const event = toRealtimeEvent(message, 'notification:new', NOTIFICATION_EVENT_NAMES);
+    const callback = (message: RealtimeMessage) => {
+      const event = toRealtimeEvent(
+        message,
+        'notification:new',
+        NOTIFICATION_EVENT_NAMES
+      );
       client.nsp.to(room).emit(event.eventName, event.payload);
     };
 
@@ -130,8 +142,12 @@ export class NotificationsGateway implements OnGatewayConnection, OnGatewayDisco
 
     const channel = `notifications:${userId}`;
     if (!this.roomSubscriptions.has(channel)) {
-      const callback = (message: any) => {
-        const event = toRealtimeEvent(message, 'notification:new', NOTIFICATION_EVENT_NAMES);
+      const callback = (message: RealtimeMessage) => {
+        const event = toRealtimeEvent(
+          message,
+          'notification:new',
+          NOTIFICATION_EVENT_NAMES
+        );
         client.nsp.to(room).emit(event.eventName, event.payload);
       };
       await this.redisPubSub.subscribe(channel, callback);
