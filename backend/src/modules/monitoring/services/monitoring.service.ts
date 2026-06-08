@@ -30,28 +30,34 @@ export class MonitoringService {
     private readonly prisma: PrismaService,
     private readonly monitoringQueue: MonitoringQueue,
     private readonly rbacService: RbacService,
-    private readonly billingService: BillingService,
+    private readonly billingService: BillingService
   ) {}
 
   async enableMonitoring(
     researchProjectId: string,
     userId: string,
-    config: MonitoringConfigDto,
+    config: MonitoringConfigDto
   ) {
-    await this.rbacService.checkMinimumRole(researchProjectId, userId, 'editor');
+    await this.rbacService.checkMinimumRole(
+      researchProjectId,
+      userId,
+      'editor'
+    );
 
     const project = await this.getProjectOrThrow(researchProjectId);
 
     const { limits } = await this.billingService.getUserTier(project.ownerId);
     if (!limits.monitoring) {
-      throw new ForbiddenException('Monitoring is only available for Premium+ tiers');
+      throw new ForbiddenException(
+        'Monitoring is only available for Premium+ tiers'
+      );
     }
 
     this.assertHasAtLeastOneTarget(config);
     const sanitizedConfig = this.sanitizeConfig(config);
     const targets = this.buildTargetInputs(sanitizedConfig);
 
-    const monitoringConfig = await this.prisma.$transaction(async (tx) => {
+    const monitoringConfig = await this.prisma.$transaction(async tx => {
       const saved = await tx.monitoringConfig.upsert({
         where: { researchProjectId },
         create: {
@@ -76,7 +82,11 @@ export class MonitoringService {
     });
 
     await this.removeQueuedMonitoringJobs(researchProjectId);
-    await this.enqueueMonitoringScrape(researchProjectId, monitoringConfig.id, 0);
+    await this.enqueueMonitoringScrape(
+      researchProjectId,
+      monitoringConfig.id,
+      0
+    );
 
     return monitoringConfig;
   }
@@ -84,22 +94,30 @@ export class MonitoringService {
   async updatePreferences(
     researchProjectId: string,
     userId: string,
-    config: UpdateMonitoringPreferencesDto,
+    config: UpdateMonitoringPreferencesDto
   ) {
-    await this.rbacService.checkMinimumRole(researchProjectId, userId, 'editor');
+    await this.rbacService.checkMinimumRole(
+      researchProjectId,
+      userId,
+      'editor'
+    );
 
     const existing = await this.prisma.monitoringConfig.findUnique({
       where: { researchProjectId },
     });
 
     if (!existing) {
-      throw new NotFoundException('Monitoring config not found. Enable monitoring first.');
+      throw new NotFoundException(
+        'Monitoring config not found. Enable monitoring first.'
+      );
     }
 
     const project = await this.getProjectOrThrow(researchProjectId);
     const { limits } = await this.billingService.getUserTier(project.ownerId);
     if (!limits.monitoring) {
-      throw new ForbiddenException('Monitoring is only available for Premium+ tiers');
+      throw new ForbiddenException(
+        'Monitoring is only available for Premium+ tiers'
+      );
     }
 
     const currentConfig = existing.config as unknown as MonitoringConfigDto & {
@@ -117,7 +135,7 @@ export class MonitoringService {
     this.assertHasAtLeastOneTarget(updatedConfig);
     const targets = this.buildTargetInputs(updatedConfig);
 
-    const saved = await this.prisma.$transaction(async (tx) => {
+    const saved = await this.prisma.$transaction(async tx => {
       const updated = await tx.monitoringConfig.update({
         where: { researchProjectId },
         data: {
@@ -141,21 +159,34 @@ export class MonitoringService {
   }
 
   async getPreferences(researchProjectId: string, userId: string) {
-    await this.rbacService.checkMinimumRole(researchProjectId, userId, 'viewer');
+    await this.rbacService.checkMinimumRole(
+      researchProjectId,
+      userId,
+      'viewer'
+    );
 
     const monitoringConfig = await this.prisma.monitoringConfig.findUnique({
       where: { researchProjectId },
     });
 
     if (!monitoringConfig) {
-      throw new NotFoundException('Monitoring config not found. Enable monitoring first.');
+      throw new NotFoundException(
+        'Monitoring config not found. Enable monitoring first.'
+      );
     }
 
     return monitoringConfig;
   }
 
-  async disableMonitoring(researchProjectId: string, userId: string): Promise<void> {
-    await this.rbacService.checkMinimumRole(researchProjectId, userId, 'editor');
+  async disableMonitoring(
+    researchProjectId: string,
+    userId: string
+  ): Promise<void> {
+    await this.rbacService.checkMinimumRole(
+      researchProjectId,
+      userId,
+      'editor'
+    );
 
     await this.prisma.monitoringConfig.updateMany({
       where: { researchProjectId },
@@ -170,12 +201,16 @@ export class MonitoringService {
     userId: string,
     page: number = 1,
     limit: number = 20,
-    filters?: { severity?: MonitoringSeverity; isRead?: boolean },
+    filters?: { severity?: MonitoringSeverity; isRead?: boolean }
   ): Promise<PaginatedAlertsDto> {
-    await this.rbacService.checkMinimumRole(researchProjectId, userId, 'viewer');
+    await this.rbacService.checkMinimumRole(
+      researchProjectId,
+      userId,
+      'viewer'
+    );
 
     const skip = (page - 1) * limit;
-    const where: any = { researchProjectId };
+    const where: Prisma.MonitoringAlertWhereInput = { researchProjectId };
 
     if (filters?.severity) {
       where.severity = filters.severity;
@@ -195,7 +230,7 @@ export class MonitoringService {
     ]);
 
     return {
-      data: alerts.map((alert) => ({
+      data: alerts.map(alert => ({
         id: alert.id,
         alertType: alert.alertType,
         title: alert.title,
@@ -218,9 +253,13 @@ export class MonitoringService {
   async markAlertAsRead(
     researchProjectId: string,
     alertId: string,
-    userId: string,
+    userId: string
   ): Promise<void> {
-    await this.rbacService.checkMinimumRole(researchProjectId, userId, 'viewer');
+    await this.rbacService.checkMinimumRole(
+      researchProjectId,
+      userId,
+      'viewer'
+    );
 
     const alert = await this.prisma.monitoringAlert.findUnique({
       where: { id: alertId },
@@ -251,13 +290,19 @@ export class MonitoringService {
 
   private sanitizeConfig(config: MonitoringConfigDto): MonitoringConfigDto {
     return {
-      competitors: [...new Set((config.competitors || []).map((url) => url.trim()))],
-      keywords: [...new Set((config.keywords || []).map((keyword) => keyword.trim()).filter(Boolean))],
+      competitors: [
+        ...new Set((config.competitors || []).map(url => url.trim())),
+      ],
+      keywords: [
+        ...new Set(
+          (config.keywords || []).map(keyword => keyword.trim()).filter(Boolean)
+        ),
+      ],
       regulatory_jurisdictions: [
         ...new Set(
           (config.regulatory_jurisdictions || [])
-            .map((jurisdiction) => jurisdiction.trim())
-            .filter(Boolean),
+            .map(jurisdiction => jurisdiction.trim())
+            .filter(Boolean)
         ),
       ],
       alert_thresholds: {
@@ -278,24 +323,26 @@ export class MonitoringService {
 
     if (targetCount === 0) {
       throw new BadRequestException(
-        'Monitoring requires at least one competitor URL, keyword, or regulatory jurisdiction.',
+        'Monitoring requires at least one competitor URL, keyword, or regulatory jurisdiction.'
       );
     }
   }
 
-  private buildTargetInputs(config: MonitoringConfigDto): MonitoringTargetInput[] {
+  private buildTargetInputs(
+    config: MonitoringConfigDto
+  ): MonitoringTargetInput[] {
     return [
-      ...config.competitors.map((value) => ({
+      ...config.competitors.map(value => ({
         type: 'competitor' as const,
         value,
         normalizedValue: this.normalizeUrl(value),
       })),
-      ...config.keywords.map((value) => ({
+      ...config.keywords.map(value => ({
         type: 'news_keyword' as const,
         value,
         normalizedValue: value.toLowerCase(),
       })),
-      ...config.regulatory_jurisdictions.map((value) => ({
+      ...config.regulatory_jurisdictions.map(value => ({
         type: 'regulatory_jurisdiction' as const,
         value,
         normalizedValue: value.toLowerCase(),
@@ -312,17 +359,19 @@ export class MonitoringService {
   }
 
   private async syncTargets(
-    tx: any,
+    tx: Prisma.TransactionClient,
     monitoringConfigId: string,
     researchProjectId: string,
-    targets: MonitoringTargetInput[],
+    targets: MonitoringTargetInput[]
   ): Promise<void> {
     const normalizedKeys = new Set(
-      targets.map((target) => `${target.type}:${target.normalizedValue}`),
+      targets.map(target => `${target.type}:${target.normalizedValue}`)
     );
 
     if (normalizedKeys.size !== targets.length) {
-      throw new BadRequestException('Monitoring targets must be unique after normalization.');
+      throw new BadRequestException(
+        'Monitoring targets must be unique after normalization.'
+      );
     }
 
     await tx.monitoringTarget.updateMany({
@@ -330,7 +379,7 @@ export class MonitoringService {
         monitoringConfigId,
         NOT: targets.length
           ? {
-              OR: targets.map((target) => ({
+              OR: targets.map(target => ({
                 type: target.type,
                 normalizedValue: target.normalizedValue,
               })),
@@ -363,10 +412,11 @@ export class MonitoringService {
         },
       });
     }
-
   }
 
-  private async removeQueuedMonitoringJobs(researchProjectId: string): Promise<void> {
+  private async removeQueuedMonitoringJobs(
+    researchProjectId: string
+  ): Promise<void> {
     const jobs = await this.monitoringQueue.monitoringQueue.getJobs([
       'waiting',
       'delayed',
@@ -375,15 +425,15 @@ export class MonitoringService {
 
     await Promise.all(
       jobs
-        .filter((job) => job.data?.researchProjectId === researchProjectId)
-        .map((job) => job.remove()),
+        .filter(job => job.data?.researchProjectId === researchProjectId)
+        .map(job => job.remove())
     );
   }
 
   private async enqueueMonitoringScrape(
     researchProjectId: string,
     monitoringConfigId: string,
-    delay: number,
+    delay: number
   ): Promise<void> {
     await this.monitoringQueue.monitoringQueue.add(
       'scrape-monitoring',
@@ -394,7 +444,7 @@ export class MonitoringService {
       {
         jobId: `monitoring-${researchProjectId}-${Date.now()}`,
         delay,
-      },
+      }
     );
   }
 }
