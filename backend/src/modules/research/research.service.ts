@@ -8,6 +8,7 @@ import {
   HttpStatus,
 } from '@nestjs/common';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { Prisma } from '@prisma/client';
 import { ResearchQueue } from '../../common/queues/research.queue';
 import { ExportsQueue } from '../../common/queues/exports.queue';
 import { RetentionQueue } from '../../common/queues/retention.queue';
@@ -34,12 +35,15 @@ import { ResearchProjectAccessService } from '../research-access/research-projec
 import { UsageCounterService } from '../billing/services/usage-counter.service';
 
 const PDF_JOB_ATTEMPTS = parseInt(process.env.PDF_JOB_ATTEMPTS || '3', 10);
-const PDF_JOB_BACKOFF_DELAY_MS = parseInt(process.env.PDF_JOB_BACKOFF_DELAY_MS || '10000', 10);
+const PDF_JOB_BACKOFF_DELAY_MS = parseInt(
+  process.env.PDF_JOB_BACKOFF_DELAY_MS || '10000',
+  10
+);
 
 const TASK_JOB_ATTEMPTS = parseInt(process.env.TASK_JOB_ATTEMPTS || '3', 10);
 const TASK_JOB_BACKOFF_DELAY_MS = parseInt(
   process.env.TASK_JOB_BACKOFF_DELAY_MS || '30000',
-  10,
+  10
 );
 
 // Shared with workers/shared so API retry guards and worker CAS claims cannot drift.
@@ -60,7 +64,7 @@ export class ResearchService {
     private retryRateLimiter: RetryRateLimiter,
     private safetyService: SafetyService,
     private accessService: ResearchProjectAccessService,
-    private usageCounterService: UsageCounterService,
+    private usageCounterService: UsageCounterService
   ) {
     void this.researchQueue;
   }
@@ -81,7 +85,7 @@ export class ResearchService {
     const safeDto = safetyDecision.sanitized;
 
     const submissionJobId = uuidv4();
-    const researchProject = await this.prisma.$transaction(async (tx) => {
+    const researchProject = await this.prisma.$transaction(async tx => {
       await this.usageCounterService.claimResearchSubmission(userId, tx);
 
       const project = await tx.researchProject.create({
@@ -100,11 +104,17 @@ export class ResearchService {
         },
       });
 
-      await this.logProjectActivity(tx as any, project.id, userId, 'project_submitted', {
-        status: project.status,
-      });
+      await this.logProjectActivity(
+        tx,
+        project.id,
+        userId,
+        'project_submitted',
+        {
+          status: project.status,
+        }
+      );
 
-      await createQueueOutboxEvent(tx as any, {
+      await createQueueOutboxEvent(tx, {
         idempotencyKey: `submission-${project.id}`,
         aggregateType: 'research_project',
         aggregateId: project.id,
@@ -119,7 +129,7 @@ export class ResearchService {
           },
           {
             jobId: `submission-${project.id}`,
-          },
+          }
         ),
       });
 
@@ -146,7 +156,7 @@ export class ResearchService {
           },
           select: { id: true },
         })
-        .then((workflow) =>
+        .then(workflow =>
           this.prisma.workflowStep.upsert({
             where: {
               workflowId_stepType_stepKey: {
@@ -172,12 +182,12 @@ export class ResearchService {
                 outbox_idempotency_key: `submission-${researchProject.id}`,
               },
             },
-          }),
+          })
         )
-        .catch((err) =>
+        .catch(err =>
           this.logger.warn(
-            `[Step 12] Failed to create workflow shadow state: ${err instanceof Error ? err.message : String(err)}`,
-          ),
+            `[Step 12] Failed to create workflow shadow state: ${err instanceof Error ? err.message : String(err)}`
+          )
         );
     }
 
@@ -219,7 +229,7 @@ export class ResearchService {
       },
     });
 
-    return projects.map((project) => ({
+    return projects.map(project => ({
       id: project.id,
       title: project.title,
       status: project.status,
@@ -285,24 +295,34 @@ export class ResearchService {
     }
 
     const totalTasks = project.researchTasks.length;
-    const completedTasks = project.researchTasks.filter((t) => t.status === 'completed').length;
-    const progress = totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 100) : 0;
+    const completedTasks = project.researchTasks.filter(
+      t => t.status === 'completed'
+    ).length;
+    const progress =
+      totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 100) : 0;
 
     return {
       research_id: project.id,
       status: project.status,
       progress,
-      current_stage: this.getCurrentStage(project.status, project.researchTasks),
+      current_stage: this.getCurrentStage(
+        project.status,
+        project.researchTasks
+      ),
     };
   }
 
   /**
    * Refine specific sections of a research project
-   * 
+   *
    * Uses a transaction to prevent race conditions when creating new report versions.
    * Ensures atomic version number calculation and creation.
    */
-  async refineResearch(userId: string, researchId: string, dto: RefineResearchDto) {
+  async refineResearch(
+    userId: string,
+    researchId: string,
+    dto: RefineResearchDto
+  ) {
     // 1. Validate research project exists and user has access
     await this.accessService.assertCanRequestRefinement(researchId, userId);
     const project = await this.prisma.researchProject.findUnique({
@@ -328,7 +348,10 @@ export class ResearchService {
     const safeInstructions = refinementSafety.sanitized.description;
 
     // 2. Identify affected tasks (before transaction to fail fast if invalid)
-    const affectedTasks = await this.refinementService.identifyAffectedTasks(dto.sections, researchId);
+    const affectedTasks = await this.refinementService.identifyAffectedTasks(
+      dto.sections,
+      researchId
+    );
 
     if (affectedTasks.length === 0) {
       throw new NotFoundException('No tasks found for the specified sections');
@@ -340,7 +363,7 @@ export class ResearchService {
     // This prevents race conditions when multiple refine requests come in simultaneously
     let result;
     try {
-      result = await this.prisma.$transaction(async (tx) => {
+      result = await this.prisma.$transaction(async tx => {
         // Get base report version (latest or specified) within transaction
         const baseVersion = dto.base_version_number
           ? await tx.reportVersion.findFirst({
@@ -360,13 +383,13 @@ export class ResearchService {
 
         if (!baseVersion) {
           throw new NotFoundException(
-            `Report version ${dto.base_version_number || 'latest'} not found for this research project`,
+            `Report version ${dto.base_version_number || 'latest'} not found for this research project`
           );
         }
 
         if (baseVersion.status !== 'ready') {
           throw new BadRequestException(
-            `Cannot refine from version ${baseVersion.versionNumber} - it is not ready (status: ${baseVersion.status})`,
+            `Cannot refine from version ${baseVersion.versionNumber} - it is not ready (status: ${baseVersion.status})`
           );
         }
 
@@ -381,8 +404,10 @@ export class ResearchService {
         });
 
         // Calculate new version number: use max version or project version, whichever is higher
-        const currentMaxVersion = maxVersion._max.versionNumber ?? project.version ?? 0;
-        const newVersionNumber = Math.max(currentMaxVersion, baseVersion.versionNumber) + 1;
+        const currentMaxVersion =
+          maxVersion._max.versionNumber ?? project.version ?? 0;
+        const newVersionNumber =
+          Math.max(currentMaxVersion, baseVersion.versionNumber) + 1;
 
         // Create new report version record with parent relationship
         // If unique constraint fails, transaction will rollback automatically
@@ -407,13 +432,19 @@ export class ResearchService {
           },
         });
 
-        await this.logProjectActivity(tx as any, researchId, userId, 'refinement_requested', {
-          report_version_id: newReportVersion.id,
-          version_number: newVersionNumber,
-          sections: dto.sections,
-        });
+        await this.logProjectActivity(
+          tx,
+          researchId,
+          userId,
+          'refinement_requested',
+          {
+            report_version_id: newReportVersion.id,
+            version_number: newVersionNumber,
+            sections: dto.sections,
+          }
+        );
 
-        await createQueueOutboxEvent(tx as any, {
+        await createQueueOutboxEvent(tx, {
           idempotencyKey: `refinement-${researchId}-v${newVersionNumber}`,
           aggregateType: 'report_version',
           aggregateId: newReportVersion.id,
@@ -429,7 +460,7 @@ export class ResearchService {
               base_report_version_id: baseVersion.id,
               sections: dto.sections,
               instructions: safeInstructions,
-              affected_tasks: affectedTasks.map((t) => ({
+              affected_tasks: affectedTasks.map(t => ({
                 task_id: t.taskId,
                 task_name: t.taskName,
                 assigned_agent: t.assignedAgent,
@@ -438,7 +469,7 @@ export class ResearchService {
             },
             {
               jobId: `refinement-${researchId}-v${newVersionNumber}`,
-            },
+            }
           ),
         });
 
@@ -456,13 +487,13 @@ export class ResearchService {
         error.code === 'P2002'
       ) {
         const target = error.meta?.target;
-        const isVersionNumberConstraint = 
-          Array.isArray(target) && target.includes('version_number') ||
+        const isVersionNumberConstraint =
+          (Array.isArray(target) && target.includes('version_number')) ||
           (typeof target === 'string' && target.includes('version_number'));
-        
+
         if (isVersionNumberConstraint) {
           throw new ConflictException(
-            'A refinement is already in progress for this research project. Please wait for it to complete before requesting another refinement.',
+            'A refinement is already in progress for this research project. Please wait for it to complete before requesting another refinement.'
           );
         }
       }
@@ -474,14 +505,16 @@ export class ResearchService {
     // This happens outside transaction to avoid long-running operations
     // Cleanup is idempotent and failures are logged but don't block refinement
     try {
-      await this.vectorCleanupService.cleanupVectorsForVersion(result.baseVersion.id);
+      await this.vectorCleanupService.cleanupVectorsForVersion(
+        result.baseVersion.id
+      );
     } catch (error) {
       // Log error but don't fail refinement - cleanup can be retried later
       // This is non-blocking because we'll generate fresh embeddings for the new version
       this.logger.error(
         `Failed to cleanup vectors for base version ${result.baseVersion.id} before refinement: ${
           error instanceof Error ? error.message : String(error)
-        }`,
+        }`
       );
     }
 
@@ -491,7 +524,7 @@ export class ResearchService {
       research_project_id: researchId,
       status: 'queued' as const,
       new_version_number: result.newVersionNumber,
-      affected_sections: affectedTasks.map((t) => t.taskName),
+      affected_sections: affectedTasks.map(t => t.taskName),
       estimated_completion_seconds: affectedTasks.length * 60, // Rough estimate: 1 minute per section
     };
   }
@@ -504,7 +537,8 @@ export class ResearchService {
     await this.accessService.assertCanRequestRefinement(researchId, userId);
 
     // Get available sections from refinement service
-    const availableSections = await this.refinementService.getAvailableSections(researchId);
+    const availableSections =
+      await this.refinementService.getAvailableSections(researchId);
 
     return {
       research_project_id: researchId,
@@ -520,11 +554,11 @@ export class ResearchService {
 
   /**
    * Check if user has access to a research project via RBAC
-   * 
+   *
    * User has access if:
    * - They are the project owner, OR
    * - They are an active team member with any role (owner, editor, viewer, commenter)
-   * 
+   *
    * @param researchProjectId - The research project ID
    * @param userId - The user ID to check access for
    * @returns The research project if found and user has access
@@ -546,13 +580,13 @@ export class ResearchService {
 
   /**
    * Check if user is the project owner
-   * 
+   *
    * User is considered owner if:
    * - They are the direct owner (research_projects.owner_id = userId), OR
    * - They are an active team member with role 'owner'
-   * 
+   *
    * This is stricter than checkProjectAccess - only owners can perform rollback operations.
-   * 
+   *
    * @param researchProjectId - The research project ID
    * @param userId - The user ID to check
    * @returns The research project if found and user is owner
@@ -574,10 +608,10 @@ export class ResearchService {
 
   /**
    * Rollback to a previous report version
-   * 
+   *
    * Creates a new version based on a target version, effectively restoring the project
    * to that version's state. Only project owners can perform rollback.
-   * 
+   *
    * Process:
    * 1. Validate user is project owner
    * 2. Find and validate target version
@@ -585,7 +619,7 @@ export class ResearchService {
    * 4. Create new version in transaction (atomic)
    * 5. Cleanup vectors for previous version
    * 6. Trigger embeddings generation for new version
-   * 
+   *
    * @param researchProjectId - The research project ID
    * @param targetVersionNumber - Optional target version number
    * @param targetVersionId - Optional target version ID (UUID)
@@ -599,11 +633,13 @@ export class ResearchService {
     researchProjectId: string,
     targetVersionNumber: number | undefined,
     targetVersionId: string | undefined,
-    userId: string,
+    userId: string
   ) {
     // Validate at least one identifier is provided
     if (!targetVersionNumber && !targetVersionId) {
-      throw new BadRequestException('Either target_version_number or target_version_id must be provided');
+      throw new BadRequestException(
+        'Either target_version_number or target_version_id must be provided'
+      );
     }
 
     // 1. Validate user is project owner
@@ -635,20 +671,20 @@ export class ResearchService {
 
     if (!targetVersion) {
       throw new NotFoundException(
-        `Target version ${targetVersionId || targetVersionNumber} not found for this research project`,
+        `Target version ${targetVersionId || targetVersionNumber} not found for this research project`
       );
     }
 
     // 3. Validate target version
     if (targetVersion.status !== 'ready') {
       throw new BadRequestException(
-        `Cannot rollback to version ${targetVersion.versionNumber} - it is not ready (status: ${targetVersion.status})`,
+        `Cannot rollback to version ${targetVersion.versionNumber} - it is not ready (status: ${targetVersion.status})`
       );
     }
 
     if (!targetVersion.mrpPdfAttachment) {
       throw new BadRequestException(
-        `Cannot rollback to version ${targetVersion.versionNumber} - PDF attachment not found`,
+        `Cannot rollback to version ${targetVersion.versionNumber} - PDF attachment not found`
       );
     }
 
@@ -657,7 +693,7 @@ export class ResearchService {
       await this.s3Service.getFile(targetVersion.mrpPdfAttachment.s3Key);
     } catch (error) {
       throw new BadRequestException(
-        `Cannot rollback to version ${targetVersion.versionNumber} - PDF file not accessible in storage`,
+        `Cannot rollback to version ${targetVersion.versionNumber} - PDF file not accessible in storage`
       );
     }
 
@@ -673,14 +709,14 @@ export class ResearchService {
 
     if (latestVersion && latestVersion.id === targetVersion.id) {
       throw new BadRequestException(
-        `Cannot rollback to version ${targetVersion.versionNumber} - it is already the current version`,
+        `Cannot rollback to version ${targetVersion.versionNumber} - it is already the current version`
       );
     }
 
     // 4. Create new version in transaction
     let result;
     try {
-      result = await this.prisma.$transaction(async (tx) => {
+      result = await this.prisma.$transaction(async tx => {
         // Get maximum version number atomically
         const maxVersion = await tx.reportVersion.aggregate({
           where: {
@@ -692,8 +728,10 @@ export class ResearchService {
         });
 
         // Calculate new version number
-        const currentMaxVersion = maxVersion._max.versionNumber ?? project.version ?? 0;
-        const newVersionNumber = Math.max(currentMaxVersion, targetVersion.versionNumber) + 1;
+        const currentMaxVersion =
+          maxVersion._max.versionNumber ?? project.version ?? 0;
+        const newVersionNumber =
+          Math.max(currentMaxVersion, targetVersion.versionNumber) + 1;
 
         // Create new report version based on target version
         const newReportVersion = await tx.reportVersion.create({
@@ -732,13 +770,13 @@ export class ResearchService {
         error.code === 'P2002'
       ) {
         const target = error.meta?.target;
-        const isVersionNumberConstraint = 
-          Array.isArray(target) && target.includes('version_number') ||
+        const isVersionNumberConstraint =
+          (Array.isArray(target) && target.includes('version_number')) ||
           (typeof target === 'string' && target.includes('version_number'));
-        
+
         if (isVersionNumberConstraint) {
           throw new ConflictException(
-            'A rollback operation is already in progress for this research project. Please wait for it to complete.',
+            'A rollback operation is already in progress for this research project. Please wait for it to complete.'
           );
         }
       }
@@ -750,13 +788,15 @@ export class ResearchService {
     // Cleanup is idempotent and failures are logged but don't block rollback
     if (result.previousVersionId) {
       try {
-        await this.vectorCleanupService.cleanupVectorsForVersion(result.previousVersionId);
+        await this.vectorCleanupService.cleanupVectorsForVersion(
+          result.previousVersionId
+        );
       } catch (error) {
         // Log error but don't fail rollback - cleanup can be retried later
         this.logger.error(
           `Failed to cleanup vectors for previous version ${result.previousVersionId}: ${
             error instanceof Error ? error.message : String(error)
-          }`,
+          }`
         );
       }
     }
@@ -783,10 +823,10 @@ export class ResearchService {
 
   /**
    * Get version history for a research project
-   * 
+   *
    * Returns paginated list of all report versions ordered by version number (newest first).
    * User must have at least 'viewer' role (checked via RBAC).
-   * 
+   *
    * @param researchProjectId - The research project ID
    * @param userId - The user ID requesting the history
    * @param page - Page number (1-indexed, default: 1)
@@ -797,7 +837,7 @@ export class ResearchService {
     researchProjectId: string,
     userId: string,
     page: number = 1,
-    limit: number = 20,
+    limit: number = 20
   ) {
     // Validate pagination parameters
     if (page < 1 || !Number.isInteger(page)) {
@@ -805,7 +845,9 @@ export class ResearchService {
     }
 
     if (limit < 1 || limit > 100 || !Number.isInteger(limit)) {
-      throw new BadRequestException('Limit must be an integer between 1 and 100');
+      throw new BadRequestException(
+        'Limit must be an integer between 1 and 100'
+      );
     }
 
     // Check user has access to project (throws NotFoundException or ForbiddenException if not)
@@ -848,7 +890,7 @@ export class ResearchService {
     const totalPages = Math.ceil(totalCount / limit);
 
     // Map to response DTO format
-    const data = versions.map((version) => ({
+    const data = versions.map(version => ({
       version_id: version.id,
       version_number: version.versionNumber,
       status: version.status,
@@ -857,7 +899,9 @@ export class ResearchService {
       parent_report_version_id: version.parentReportVersionId,
       notes: version.notes,
       page_count: version.pageCount,
-      file_size_bytes: version.fileSizeBytes ? Number(version.fileSizeBytes) : null,
+      file_size_bytes: version.fileSizeBytes
+        ? Number(version.fileSizeBytes)
+        : null,
     }));
 
     return {
@@ -880,7 +924,7 @@ export class ResearchService {
   async retryPdfGeneration(
     researchProjectId: string,
     userId: string,
-    dto: RetryPdfGenerationDto,
+    dto: RetryPdfGenerationDto
   ) {
     const project = await this.checkProjectAccess(researchProjectId, userId);
 
@@ -918,25 +962,25 @@ export class ResearchService {
       throw new NotFoundException(
         dto.version_number
           ? `Report version ${dto.version_number} not found for this research project`
-          : 'No failed report version found for this research project',
+          : 'No failed report version found for this research project'
       );
     }
 
     if (targetVersion.status !== 'failed') {
       throw new BadRequestException(
-        `Report version ${targetVersion.versionNumber} is not eligible for retry. Status: ${targetVersion.status}`,
+        `Report version ${targetVersion.versionNumber} is not eligible for retry. Status: ${targetVersion.status}`
       );
     }
 
     if (targetVersion.mrpPdfAttachmentId) {
       throw new BadRequestException(
-        `Report version ${targetVersion.versionNumber} already has a PDF attachment and is not eligible for retry.`,
+        `Report version ${targetVersion.versionNumber} already has a PDF attachment and is not eligible for retry.`
       );
     }
 
     if (!targetVersion.markdownContent) {
       throw new BadRequestException(
-        `Report version ${targetVersion.versionNumber} cannot be retried because markdown content is unavailable. Please re-run refinement to regenerate this version.`,
+        `Report version ${targetVersion.versionNumber} cannot be retried because markdown content is unavailable. Please re-run refinement to regenerate this version.`
       );
     }
 
@@ -949,13 +993,13 @@ export class ResearchService {
 
     if (failedTaskCount > 0) {
       throw new BadRequestException(
-        'Cannot retry PDF generation because one or more research tasks failed. Resolve upstream task failures and regenerate the report first.',
+        'Cannot retry PDF generation because one or more research tasks failed. Resolve upstream task failures and regenerate the report first.'
       );
     }
 
     const retryJobId = `pdf-retry-${researchProjectId}-v${targetVersion.versionNumber}-${Date.now()}`;
     const retryCorrelationId = uuidv4();
-    await this.prisma.$transaction(async (tx) => {
+    await this.prisma.$transaction(async tx => {
       await tx.reportVersion.update({
         where: { id: targetVersion.id },
         data: { status: 'generating' },
@@ -971,16 +1015,25 @@ export class ResearchService {
         });
       }
 
-      await this.logProjectActivity(tx as any, researchProjectId, userId, 'pdf_retry_requested', {
-        report_version_id: targetVersion.id,
-        version_number: targetVersion.versionNumber,
-      });
+      await this.logProjectActivity(
+        tx,
+        researchProjectId,
+        userId,
+        'pdf_retry_requested',
+        {
+          report_version_id: targetVersion.id,
+          version_number: targetVersion.versionNumber,
+        }
+      );
 
-      await createQueueOutboxEvent(tx as any, {
+      await createQueueOutboxEvent(tx, {
         idempotencyKey: retryJobId,
         aggregateType: 'report_version',
         aggregateId: targetVersion.id,
-        metadata: { correlation_id: retryCorrelationId, retry_origin: 'pdf_retry_endpoint' },
+        metadata: {
+          correlation_id: retryCorrelationId,
+          retry_origin: 'pdf_retry_endpoint',
+        },
         payload: buildQueueOutboxPayload(
           QUEUE_NAMES.PDF_GENERATION,
           'generate-pdf',
@@ -999,13 +1052,13 @@ export class ResearchService {
             },
             removeOnComplete: { count: 1000 },
             removeOnFail: { count: 1000 },
-          },
+          }
         ),
       });
     });
 
     this.logger.log(
-      `Queued PDF retry for project ${researchProjectId}, report version ${targetVersion.id}, job ${retryJobId}`,
+      `Queued PDF retry for project ${researchProjectId}, report version ${targetVersion.id}, job ${retryJobId}`
     );
 
     return {
@@ -1020,10 +1073,10 @@ export class ResearchService {
 
   /**
    * Request export generation for a research project
-   * 
+   *
    * Validates user access (viewer+ role), resolves version (latest or specific),
    * and queues export generation job.
-   * 
+   *
    * @param researchProjectId - The research project ID
    * @param userId - The user ID requesting the export
    * @param dto - Export request DTO with format and optional version number
@@ -1035,7 +1088,7 @@ export class ResearchService {
   async requestExport(
     researchProjectId: string,
     userId: string,
-    dto: ExportResearchDto,
+    dto: ExportResearchDto
   ) {
     // Check user has access to project (viewer+ role required)
     await this.checkProjectAccess(researchProjectId, userId);
@@ -1054,7 +1107,7 @@ export class ResearchService {
 
       if (!reportVersion) {
         throw new NotFoundException(
-          `Report version ${dto.version_number} not found for this research project`,
+          `Report version ${dto.version_number} not found for this research project`
         );
       }
     } else {
@@ -1070,7 +1123,7 @@ export class ResearchService {
 
       if (!reportVersion) {
         throw new NotFoundException(
-          'No report versions found for this research project',
+          'No report versions found for this research project'
         );
       }
     }
@@ -1078,7 +1131,7 @@ export class ResearchService {
     // Validate version is ready for export
     if (reportVersion.status !== 'ready') {
       throw new BadRequestException(
-        `Report version ${reportVersion.versionNumber} is not ready for export. Status: ${reportVersion.status}`,
+        `Report version ${reportVersion.versionNumber} is not ready for export. Status: ${reportVersion.status}`
       );
     }
 
@@ -1097,7 +1150,7 @@ export class ResearchService {
       },
       {
         jobId: `export-${researchProjectId}-v${reportVersion.versionNumber}-${dto.format}-${exportId}`,
-      },
+      }
     );
 
     // Estimate completion time (30-60 seconds for small reports, 2-5 minutes for large)
@@ -1113,10 +1166,10 @@ export class ResearchService {
 
   /**
    * Get presigned download URL for an export
-   * 
+   *
    * Validates user access and generates a presigned URL for downloading
    * the export file from S3.
-   * 
+   *
    * @param researchProjectId - The research project ID
    * @param exportId - The export ID (attachment ID)
    * @param userId - The user ID requesting the download
@@ -1127,7 +1180,7 @@ export class ResearchService {
   async getExportDownloadUrl(
     researchProjectId: string,
     exportId: string,
-    userId: string,
+    userId: string
   ) {
     // Check user has access to project
     await this.checkProjectAccess(researchProjectId, userId);
@@ -1158,7 +1211,7 @@ export class ResearchService {
     const expiresIn = 900; // 15 minutes
     const downloadUrl = await this.s3Service.getPresignedUrl(
       attachment.s3Key,
-      expiresIn,
+      expiresIn
     );
 
     return {
@@ -1177,15 +1230,21 @@ export class ResearchService {
     const project = await this.checkProjectOwner(researchProjectId, userId);
 
     const deletionId = uuidv4();
-    await this.prisma.$transaction(async (tx) => {
+    await this.prisma.$transaction(async tx => {
       await tx.researchProject.update({
         where: { id: researchProjectId },
         data: { status: 'deletion_pending' },
       });
-      await this.logProjectActivity(tx as any, researchProjectId, userId, 'project_deletion_requested', {
-        deletion_id: deletionId,
-        previous_status: project.status,
-      });
+      await this.logProjectActivity(
+        tx,
+        researchProjectId,
+        userId,
+        'project_deletion_requested',
+        {
+          deletion_id: deletionId,
+          previous_status: project.status,
+        }
+      );
     });
 
     try {
@@ -1199,7 +1258,7 @@ export class ResearchService {
         },
         {
           jobId: `retention-project-delete-${researchProjectId}`,
-        },
+        }
       );
     } catch (error) {
       await this.prisma.researchProject.update({
@@ -1217,18 +1276,18 @@ export class ResearchService {
   }
 
   private async logProjectActivity(
-    prisma: any,
+    prisma: Prisma.TransactionClient,
     researchProjectId: string,
     userId: string | null,
     action: string,
-    details: Record<string, unknown>,
+    details: Record<string, unknown>
   ): Promise<void> {
     const activityLog = await prisma.activityLog.create({
       data: {
         researchProjectId,
         userId,
         action,
-        details,
+        details: details as Prisma.InputJsonValue,
       },
       include: {
         user: {
@@ -1310,12 +1369,12 @@ export class ResearchService {
   async retrySingleTask(
     researchProjectId: string,
     taskRowId: string,
-    userId: string,
+    userId: string
   ) {
     if (!BACKEND_FLAGS.PER_SECTION_RETRY) {
       throw new HttpException(
         'Per-section retry is not enabled.',
-        HttpStatus.NOT_IMPLEMENTED,
+        HttpStatus.NOT_IMPLEMENTED
       );
     }
 
@@ -1342,13 +1401,13 @@ export class ResearchService {
 
     if (task.status !== 'failed') {
       throw new BadRequestException(
-        `Task ${task.taskId} is not eligible for retry (status: ${task.status}). Only failed tasks can be retried.`,
+        `Task ${task.taskId} is not eligible for retry (status: ${task.status}). Only failed tasks can be retried.`
       );
     }
 
     if (task.attemptsMade >= MAX_TASK_ATTEMPTS) {
       throw new BadRequestException(
-        `Task ${task.taskId} has exhausted its retry budget (${task.attemptsMade}/${MAX_TASK_ATTEMPTS} attempts).`,
+        `Task ${task.taskId} has exhausted its retry budget (${task.attemptsMade}/${MAX_TASK_ATTEMPTS} attempts).`
       );
     }
 
@@ -1359,13 +1418,13 @@ export class ResearchService {
 
     if (projectBudget?.budgetExceededAt) {
       throw new BadRequestException(
-        'Project has exceeded its LLM execution budget. Retry is unavailable.',
+        'Project has exceeded its LLM execution budget. Retry is unavailable.'
       );
     }
 
     const limit = await this.retryRateLimiter.tryAcquire(
       researchProjectId,
-      taskRowId,
+      taskRowId
     );
     if (!limit.allowed) {
       const retryAfter = limit.retryAfterSeconds ?? 60;
@@ -1376,7 +1435,7 @@ export class ResearchService {
           message: `Retry rate limit hit (${limit.reason}). Try again in ${retryAfter}s.`,
           retry_after_seconds: retryAfter,
         },
-        HttpStatus.TOO_MANY_REQUESTS,
+        HttpStatus.TOO_MANY_REQUESTS
       );
     }
 
@@ -1385,7 +1444,7 @@ export class ResearchService {
     // safely and we surface a 409.
     const jobId = `task-${task.id}-retry-${task.attemptsMade}-${Date.now()}`;
     const correlationId = uuidv4();
-    await this.prisma.$transaction(async (tx) => {
+    await this.prisma.$transaction(async tx => {
       const reset = await tx.researchTask.updateMany({
         where: {
           id: task.id,
@@ -1402,15 +1461,18 @@ export class ResearchService {
 
       if (reset.count === 0) {
         throw new ConflictException(
-          'Task state changed concurrently — refresh and try again.',
+          'Task state changed concurrently — refresh and try again.'
         );
       }
 
-      await createQueueOutboxEvent(tx as any, {
+      await createQueueOutboxEvent(tx, {
         idempotencyKey: jobId,
         aggregateType: 'research_task',
         aggregateId: task.id,
-        metadata: { correlation_id: correlationId, retry_origin: 'per_section_endpoint' },
+        metadata: {
+          correlation_id: correlationId,
+          retry_origin: 'per_section_endpoint',
+        },
         payload: buildQueueOutboxPayload(
           QUEUE_NAMES.RESEARCH_TASKS,
           'process-task',
@@ -1431,13 +1493,13 @@ export class ResearchService {
             backoff: { type: 'exponential', delay: TASK_JOB_BACKOFF_DELAY_MS },
             removeOnComplete: { count: 50 },
             removeOnFail: { count: 200 },
-          },
+          }
         ),
       });
     });
 
     this.logger.log(
-      `Per-section retry queued: project=${researchProjectId} task=${task.id} attempt=${task.attemptsMade + 1} job=${jobId}`,
+      `Per-section retry queued: project=${researchProjectId} task=${task.id} attempt=${task.attemptsMade + 1} job=${jobId}`
     );
 
     return {
@@ -1451,10 +1513,13 @@ export class ResearchService {
     };
   }
 
-  private getCurrentStage(status: string, tasks: Array<{ status: string }>): string {
+  private getCurrentStage(
+    status: string,
+    tasks: Array<{ status: string }>
+  ): string {
     if (status === 'submitted') return 'Queued';
     if (status === 'processing') {
-      const hasCompletedTasks = tasks.some((t) => t.status === 'completed');
+      const hasCompletedTasks = tasks.some(t => t.status === 'completed');
       return hasCompletedTasks ? 'Processing Tasks' : 'Initializing';
     }
     if (status === 'refining') return 'Refining Report';
@@ -1463,4 +1528,3 @@ export class ResearchService {
     return 'Unknown';
   }
 }
-
