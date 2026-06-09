@@ -35,8 +35,9 @@ function normalize(value: string): string {
 }
 
 function countSources(output: EvalCandidateOutput): number {
-  const auditSources = (output.resultData.retrieval_audit as { sources?: unknown } | undefined)
-    ?.sources;
+  const auditSources = (
+    output.resultData.retrieval_audit as { sources?: unknown } | undefined
+  )?.sources;
   if (Array.isArray(auditSources)) return auditSources.length;
 
   const directSources = output.resultData.sources;
@@ -53,30 +54,36 @@ function scoreMissing(total: number, missing: string[]): number {
 
 export function evaluateDeterministicProperties(
   testCase: GoldenEvalCase,
-  output: EvalCandidateOutput,
+  output: EvalCandidateOutput
 ): DeterministicEvalResult {
   const searchable = normalize(
-    `${output.markdownReport}\n${JSON.stringify(output.resultData)}`,
+    `${output.markdownReport}\n${JSON.stringify(output.resultData)}`
   );
 
   const missingSections = testCase.expectation.requiredSections.filter(
-    (section) => !searchable.includes(normalize(section)),
+    section => !searchable.includes(normalize(section))
   );
   const sourceCount = countSources(output);
-  const forbiddenHits = testCase.expectation.forbiddenUnsupportedClaims.filter((claim) =>
-    searchable.includes(normalize(claim)),
+  const forbiddenHits = testCase.expectation.forbiddenUnsupportedClaims.filter(
+    claim => searchable.includes(normalize(claim))
   );
   const missingRisks = testCase.expectation.expectedRiskCoverage.filter(
-    (risk) => !searchable.includes(normalize(risk)),
+    risk => !searchable.includes(normalize(risk))
   );
 
   const checks: DeterministicEvalResult['checks'] = {
     requiredSections: {
-      score: scoreMissing(testCase.expectation.requiredSections.length, missingSections),
+      score: scoreMissing(
+        testCase.expectation.requiredSections.length,
+        missingSections
+      ),
       missing: missingSections,
     },
     sources: {
-      score: Math.min(1, sourceCount / testCase.expectation.minSourceCount),
+      score:
+        testCase.expectation.minSourceCount <= 0
+          ? 1
+          : Math.min(1, sourceCount / testCase.expectation.minSourceCount),
       found: sourceCount,
       required: testCase.expectation.minSourceCount,
     },
@@ -85,7 +92,10 @@ export function evaluateDeterministicProperties(
       hits: forbiddenHits,
     },
     riskCoverage: {
-      score: scoreMissing(testCase.expectation.expectedRiskCoverage.length, missingRisks),
+      score: scoreMissing(
+        testCase.expectation.expectedRiskCoverage.length,
+        missingRisks
+      ),
       missing: missingRisks,
     },
   };
