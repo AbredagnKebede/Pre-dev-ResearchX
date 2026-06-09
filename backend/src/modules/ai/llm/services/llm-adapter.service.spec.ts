@@ -16,11 +16,39 @@ import {
   LLMPermanentError,
   LLMProviderValidationError,
   LLMRateLimiterTimeoutError,
+  LLMProviderKeysExhaustedError,
 } from '../errors/llm.errors';
 import { LLMProviderPolicy } from './llm-provider-policy';
+import type { GeminiProvider } from '../providers/gemini.provider';
+import type { GroqProvider } from '../providers/groq.provider';
+import type { OpenRouterProvider } from '../providers/openrouter.provider';
+import type { TokenUsageService } from './token-usage.service';
+import type { RateLimiterService } from './rate-limiter.service';
+import type { ModelSelectorService } from './model-selector.service';
+import type { ChatParams, ChatResponse } from '../types/llm.types';
+
+// View of the adapter's private fields the tests reach into via injection seams.
+type AdapterInternals = {
+  circuitBreaker: ICircuitBreaker;
+  budgetService: unknown;
+  responseCacheService: unknown;
+  providerPolicy: unknown;
+  logger: {
+    warn: (message: string) => void;
+    log: (message: string) => void;
+    error: (message: string) => void;
+    debug: (message: string) => void;
+  };
+  providers: Map<string, unknown>;
+};
+
+type MockResponse = Partial<Omit<ChatResponse, 'usage'>> & {
+  usage?: Partial<ChatResponse['usage']>;
+  embeddings?: number[][];
+};
 
 function makeProvider(
-  response: any,
+  response?: MockResponse,
   capabilities: Record<string, boolean> = {}
 ) {
   return {
@@ -38,7 +66,10 @@ function makeProvider(
   };
 }
 
-function makeAdapter(deps?: { providerResponse?: any; tokenUsage?: any }) {
+function makeAdapter(deps?: {
+  providerResponse?: MockResponse;
+  tokenUsage?: unknown;
+}) {
   const response = deps?.providerResponse ?? {
     content: 'ok',
     model: 'gemini-1.5-flash',
@@ -46,9 +77,9 @@ function makeAdapter(deps?: { providerResponse?: any; tokenUsage?: any }) {
     usage: { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 },
   };
 
-  const tokenUsage = deps?.tokenUsage ?? {
+  const tokenUsage = (deps?.tokenUsage ?? {
     recordUsage: jest.fn().mockResolvedValue(undefined),
-  };
+  }) as { recordUsage: jest.Mock };
   const rateLimiter = {
     acquireConcurrency: jest
       .fn()
@@ -66,12 +97,12 @@ function makeAdapter(deps?: { providerResponse?: any; tokenUsage?: any }) {
   const groqProvider = makeProvider(response, { jsonSchema: false });
   const openrouterProvider = makeProvider(response, { jsonSchema: false });
   const adapter = new LLMAdapterService(
-    googleProvider as any,
-    groqProvider as any,
-    openrouterProvider as any,
-    tokenUsage as any,
-    rateLimiter as any,
-    modelSelector as any
+    googleProvider as unknown as GeminiProvider,
+    groqProvider as unknown as GroqProvider,
+    openrouterProvider as unknown as OpenRouterProvider,
+    tokenUsage as unknown as TokenUsageService,
+    rateLimiter as unknown as RateLimiterService,
+    modelSelector as unknown as ModelSelectorService
   );
   adapter.setProviderPolicy(
     new LLMProviderPolicy({
@@ -95,7 +126,8 @@ describe('LLMAdapterService — circuit breaker injection (Step 8)', () => {
     const { adapter } = makeAdapter();
     // Indirect probe: the in-process breaker has getStats(); the Redis variant
     // does not. We avoid asserting on a private field directly.
-    const breaker: any = (adapter as any).circuitBreaker;
+    const breaker = (adapter as unknown as AdapterInternals)
+      .circuitBreaker as ProviderCircuitBreaker;
     expect(breaker).toBeInstanceOf(ProviderCircuitBreaker);
     expect(typeof breaker.getStats).toBe('function');
   });
@@ -111,7 +143,7 @@ describe('LLMAdapterService — circuit breaker injection (Step 8)', () => {
     };
 
     adapter.setCircuitBreaker(stub);
-    expect((adapter as any).circuitBreaker).toBe(stub);
+    expect((adapter as unknown as AdapterInternals).circuitBreaker).toBe(stub);
   });
 
   test('chat awaits the injected breaker (async contract)', async () => {
@@ -131,7 +163,7 @@ describe('LLMAdapterService — circuit breaker injection (Step 8)', () => {
 
     await adapter.chat({
       messages: [{ role: 'user', content: 'hi' }],
-    } as any);
+    });
 
     expect(isAvailableResolveCount).toBeGreaterThan(0);
     expect(stub.recordSuccess).toHaveBeenCalledWith('google');
@@ -157,7 +189,7 @@ describe('LLMAdapterService — circuit breaker injection (Step 8)', () => {
 
     await adapter.chat({
       messages: [{ role: 'user', content: 'hi' }],
-    } as any);
+    });
 
     // Google must have been checked + denied; failover path must have moved
     // on to groq (or further), proving the async breaker gate actually short-
@@ -208,12 +240,12 @@ describe('LLMAdapterService — circuit breaker injection (Step 8)', () => {
     };
 
     const adapter = new LLMAdapterService(
-      failingProvider as any,
-      succeedingProvider as any,
-      succeedingProvider as any,
-      tokenUsage as any,
-      rateLimiter as any,
-      modelSelector as any
+      failingProvider as unknown as GeminiProvider,
+      succeedingProvider as unknown as GroqProvider,
+      succeedingProvider as unknown as OpenRouterProvider,
+      tokenUsage as unknown as TokenUsageService,
+      rateLimiter as unknown as RateLimiterService,
+      modelSelector as unknown as ModelSelectorService
     );
     adapter.setProviderPolicy(
       new LLMProviderPolicy({
@@ -232,7 +264,7 @@ describe('LLMAdapterService — circuit breaker injection (Step 8)', () => {
 
     await adapter.chat({
       messages: [{ role: 'user', content: 'hi' }],
-    } as any);
+    });
 
     expect(recordFailure).toHaveBeenCalledWith('google');
     expect(recordSuccess).toHaveBeenCalledWith('groq');
@@ -266,16 +298,18 @@ describe('LLMAdapterService — circuit breaker injection (Step 8)', () => {
       recordRateLimitError: jest.fn().mockResolvedValue(undefined),
     };
     const adapter = new LLMAdapterService(
-      googleProvider as any,
-      groqProvider as any,
-      groqProvider as any,
-      { recordUsage: jest.fn().mockResolvedValue(undefined) } as any,
-      rateLimiter as any,
+      googleProvider as unknown as GeminiProvider,
+      groqProvider as unknown as GroqProvider,
+      groqProvider as unknown as OpenRouterProvider,
+      {
+        recordUsage: jest.fn().mockResolvedValue(undefined),
+      } as unknown as TokenUsageService,
+      rateLimiter as unknown as RateLimiterService,
       {
         selectModel: jest.fn().mockReturnValue('m'),
         getLargerModel: jest.fn().mockReturnValue(null),
         getFallbackModel: jest.fn().mockReturnValue(null),
-      } as any
+      } as unknown as ModelSelectorService
     );
     adapter.setProviderPolicy(
       new LLMProviderPolicy({
@@ -286,7 +320,7 @@ describe('LLMAdapterService — circuit breaker injection (Step 8)', () => {
     const response = await adapter.chat({
       messages: [{ role: 'user', content: 'hi' }],
       research_project_id: 'project-1',
-    } as any);
+    });
 
     expect(response.provider).toBe('groq');
     expect(googleProvider.chat).not.toHaveBeenCalled();
@@ -409,7 +443,7 @@ describe('LLMAdapterService — model retry selection', () => {
 
     const response = await adapter.chat({
       messages: [{ role: 'user', content: 'hi' }],
-    } as any);
+    });
 
     expect(response.model).toBe('gemini-large');
     expect(googleProvider.chat).toHaveBeenNthCalledWith(
@@ -434,7 +468,7 @@ describe('LLMAdapterService — model retry selection', () => {
 
     const response = await adapter.chat({
       messages: [{ role: 'user', content: 'hi' }],
-    } as any);
+    });
 
     expect(response.model).toBe('gemini-fallback');
     expect(googleProvider.chat).toHaveBeenNthCalledWith(
@@ -530,7 +564,7 @@ describe('LLMAdapterService — Step 20 provider privacy policy', () => {
       messages: [{ role: 'user', content: 'contact founder@example.com' }],
       research_project_id: 'project-privacy-1',
       tenant_id: 'tenant-privacy-1',
-    } as any);
+    });
 
     expect(response.provider).toBe('openrouter');
     expect(response.llm_audit).toMatchObject({
@@ -575,7 +609,7 @@ describe('LLMAdapterService — Step 20 provider privacy policy', () => {
       messages: [{ role: 'user', content: 'hi' }],
       tenant_id: 'tenant-1',
       tenant_tier: 'basic',
-    } as any);
+    });
 
     expect(googleProvider.chat).toHaveBeenCalledTimes(1);
     expect(groqProvider.chat).not.toHaveBeenCalled();
@@ -614,7 +648,7 @@ describe('LLMAdapterService — Step 20 provider privacy policy', () => {
 
     const response = await adapter.chat({
       messages: [{ role: 'user', content: 'hi' }],
-    } as any);
+    });
 
     expect(response.provider).toBe('groq');
     expect(googleProvider.chat).not.toHaveBeenCalled();
@@ -650,7 +684,7 @@ describe('LLMAdapterService — Step 20 provider privacy policy', () => {
         ttlSeconds: 3600,
         schemaVersion: 'schema-v1',
       },
-    } as any);
+    });
 
     expect(setSpy).toHaveBeenCalledWith(
       expect.any(String),
@@ -672,7 +706,7 @@ describe('LLMAdapterService — Step 20 provider privacy policy', () => {
     await expect(
       adapter.chat({
         messages: [{ role: 'user', content: 'hi' }],
-      } as any)
+      })
     ).rejects.toBeInstanceOf(LLMPermanentError);
 
     expect(googleProvider.chat).not.toHaveBeenCalled();
@@ -743,12 +777,12 @@ describe('LLMAdapterService — embeddings provider observability', () => {
       getFallbackModel: jest.fn().mockReturnValue(null),
     };
     const adapter = new LLMAdapterService(
-      failingProvider as any,
-      makeProvider(undefined) as any,
-      openrouterProvider as any,
-      tokenUsage as any,
-      rateLimiter as any,
-      modelSelector as any
+      failingProvider as unknown as GeminiProvider,
+      makeProvider(undefined) as unknown as GroqProvider,
+      openrouterProvider as unknown as OpenRouterProvider,
+      tokenUsage as unknown as TokenUsageService,
+      rateLimiter as unknown as RateLimiterService,
+      modelSelector as unknown as ModelSelectorService
     );
     adapter.setProviderPolicy(
       new LLMProviderPolicy({
@@ -900,7 +934,7 @@ describe('LLMAdapterService — response cache (Step T6)', () => {
     const { adapter, googleProvider, tokenUsage, rateLimiter } = makeAdapter();
     adapter.setResponseCacheService(new LLMResponseCacheService());
 
-    const request = {
+    const request: ChatParams = {
       messages: [{ role: 'user', content: 'hi' }],
       response_format: { type: 'json_object' },
       cache: {
@@ -909,7 +943,7 @@ describe('LLMAdapterService — response cache (Step T6)', () => {
         schemaVersion: 'schema-v1',
         retrievalInputHash: 'retrieval-v1',
       },
-    } as any;
+    };
 
     await adapter.chat(request);
     await adapter.chat(request);
@@ -931,7 +965,7 @@ describe('LLMAdapterService — response cache (Step T6)', () => {
         enabled: true,
         schemaVersion: 'schema-v1',
       },
-    } as any);
+    });
 
     expect(setSpy).not.toHaveBeenCalled();
   });
@@ -950,7 +984,7 @@ describe('LLMAdapterService — response cache (Step T6)', () => {
         unsafe: true,
         schemaVersion: 'schema-v1',
       },
-    } as any);
+    });
 
     expect(googleProvider.chat).toHaveBeenCalledTimes(1);
     expect(getSpy).not.toHaveBeenCalled();
@@ -962,7 +996,7 @@ describe('LLMAdapterService — legacy rate-limit gate (PR 4)', () => {
   test('default behaviour: applies legacy `rateLimiter.acquire` on chat()', async () => {
     const { adapter, rateLimiter } = makeAdapter();
 
-    await adapter.chat({ messages: [{ role: 'user', content: 'hi' }] } as any);
+    await adapter.chat({ messages: [{ role: 'user', content: 'hi' }] });
 
     expect(rateLimiter.acquire).toHaveBeenCalledTimes(1);
     expect(rateLimiter.acquire).toHaveBeenCalledWith('google');
@@ -972,7 +1006,7 @@ describe('LLMAdapterService — legacy rate-limit gate (PR 4)', () => {
     const { adapter, rateLimiter } = makeAdapter();
     adapter.setSkipLegacyRateLimit(true);
 
-    await adapter.chat({ messages: [{ role: 'user', content: 'hi' }] } as any);
+    await adapter.chat({ messages: [{ role: 'user', content: 'hi' }] });
 
     expect(rateLimiter.acquire).not.toHaveBeenCalled();
     // Concurrency control is a separate, complementary gate and MUST stay active.
@@ -990,7 +1024,7 @@ describe('LLMAdapterService — legacy rate-limit gate (PR 4)', () => {
     });
     adapter.setSkipLegacyRateLimit(true);
 
-    await adapter.embed({ input: 'hi' } as any);
+    await adapter.embed({ input: 'hi' });
 
     expect(rateLimiter.acquire).not.toHaveBeenCalled();
     expect(rateLimiter.acquireConcurrency).toHaveBeenCalledTimes(1);
@@ -999,11 +1033,11 @@ describe('LLMAdapterService — legacy rate-limit gate (PR 4)', () => {
   test('toggling back to false restores the legacy gate', async () => {
     const { adapter, rateLimiter } = makeAdapter();
     adapter.setSkipLegacyRateLimit(true);
-    await adapter.chat({ messages: [{ role: 'user', content: 'hi' }] } as any);
+    await adapter.chat({ messages: [{ role: 'user', content: 'hi' }] });
     expect(rateLimiter.acquire).not.toHaveBeenCalled();
 
     adapter.setSkipLegacyRateLimit(false);
-    await adapter.chat({ messages: [{ role: 'user', content: 'hi' }] } as any);
+    await adapter.chat({ messages: [{ role: 'user', content: 'hi' }] });
     expect(rateLimiter.acquire).toHaveBeenCalledTimes(1);
   });
 });
@@ -1029,7 +1063,7 @@ describe('LLMAdapterService — per-key cost emission (PR 5)', () => {
       increment: (name, labels, value) => calls.push({ name, labels, value }),
     });
 
-    await adapter.chat({ messages: [{ role: 'user', content: 'hi' }] } as any);
+    await adapter.chat({ messages: [{ role: 'user', content: 'hi' }] });
 
     const tokenMetrics = calls.filter(
       c => c.name === 'llm_keypool_tokens_total'
@@ -1054,10 +1088,10 @@ describe('LLMAdapterService — per-key cost emission (PR 5)', () => {
         usage: { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 },
         key_id: 'abc12345',
       },
-      tokenUsage: { recordUsage } as any,
+      tokenUsage: { recordUsage },
     });
 
-    await adapter.chat({ messages: [{ role: 'user', content: 'hi' }] } as any);
+    await adapter.chat({ messages: [{ role: 'user', content: 'hi' }] });
 
     expect(recordUsage).toHaveBeenCalledTimes(1);
     expect(recordUsage.mock.calls[0]![0]).toMatchObject({
@@ -1071,9 +1105,9 @@ describe('LLMAdapterService — per-key cost emission (PR 5)', () => {
 
   test('persists undefined `keyId` on the legacy single-client path', async () => {
     const recordUsage = jest.fn().mockResolvedValue(undefined);
-    const { adapter } = makeAdapter({ tokenUsage: { recordUsage } as any });
+    const { adapter } = makeAdapter({ tokenUsage: { recordUsage } });
 
-    await adapter.chat({ messages: [{ role: 'user', content: 'hi' }] } as any);
+    await adapter.chat({ messages: [{ role: 'user', content: 'hi' }] });
 
     expect(recordUsage).toHaveBeenCalledTimes(1);
     expect(recordUsage.mock.calls[0]![0].keyId).toBeUndefined();
@@ -1086,7 +1120,7 @@ describe('LLMAdapterService — per-key cost emission (PR 5)', () => {
       increment: name => calls.push({ name }),
     });
 
-    await adapter.chat({ messages: [{ role: 'user', content: 'hi' }] } as any);
+    await adapter.chat({ messages: [{ role: 'user', content: 'hi' }] });
 
     expect(
       calls.find(c => c.name === 'llm_keypool_tokens_total')
@@ -1112,7 +1146,7 @@ describe('LLMAdapterService — per-key cost emission (PR 5)', () => {
       increment: (name, labels, value) => calls.push({ name, labels, value }),
     });
 
-    await adapter.embed({ input: 'hi' } as any);
+    await adapter.embed({ input: 'hi' });
 
     const tokenMetrics = calls.filter(
       c => c.name === 'llm_keypool_tokens_total'
@@ -1140,13 +1174,15 @@ describe('LLMAdapterService — llm.chat span enrichment (PR 6)', () => {
       },
     });
     const logs: string[] = [];
-    const origLog = (adapter as any).logger.log.bind((adapter as any).logger);
-    (adapter as any).logger.log = (msg: string) => {
+    const origLog = (adapter as unknown as AdapterInternals).logger.log.bind(
+      (adapter as unknown as AdapterInternals).logger
+    );
+    (adapter as unknown as AdapterInternals).logger.log = (msg: string) => {
       logs.push(msg);
       origLog(msg);
     };
 
-    await adapter.chat({ messages: [{ role: 'user', content: 'hi' }] } as any);
+    await adapter.chat({ messages: [{ role: 'user', content: 'hi' }] });
 
     const spanLog = logs.find(
       l => l.includes('"span":"llm.chat"') && l.includes('"status":"ok"')
@@ -1158,13 +1194,15 @@ describe('LLMAdapterService — llm.chat span enrichment (PR 6)', () => {
   test('success span omits `keyId` field on the legacy single-client path', async () => {
     const { adapter } = makeAdapter();
     const logs: string[] = [];
-    const origLog = (adapter as any).logger.log.bind((adapter as any).logger);
-    (adapter as any).logger.log = (msg: string) => {
+    const origLog = (adapter as unknown as AdapterInternals).logger.log.bind(
+      (adapter as unknown as AdapterInternals).logger
+    );
+    (adapter as unknown as AdapterInternals).logger.log = (msg: string) => {
       logs.push(msg);
       origLog(msg);
     };
 
-    await adapter.chat({ messages: [{ role: 'user', content: 'hi' }] } as any);
+    await adapter.chat({ messages: [{ role: 'user', content: 'hi' }] });
 
     const spanLog = logs.find(
       l => l.includes('"span":"llm.chat"') && l.includes('"status":"ok"')
@@ -1174,7 +1212,6 @@ describe('LLMAdapterService — llm.chat span enrichment (PR 6)', () => {
   });
 
   test('error span carries `keyPoolExhausted:true` when all keys are exhausted', async () => {
-    const { LLMProviderKeysExhaustedError } = require('../errors/llm.errors');
     const exhausted = new LLMProviderKeysExhaustedError(
       'google',
       {
@@ -1190,7 +1227,7 @@ describe('LLMAdapterService — llm.chat span enrichment (PR 6)', () => {
 
     const { adapter } = makeAdapter();
     // Replace the google provider with one that throws the exhaustion error.
-    (adapter as any).providers.set('google', {
+    (adapter as unknown as AdapterInternals).providers.set('google', {
       getProviderName: () => 'google',
       getCapabilities: () => ({
         chat: true,
@@ -1205,8 +1242,10 @@ describe('LLMAdapterService — llm.chat span enrichment (PR 6)', () => {
     });
 
     const logs: string[] = [];
-    const origLog = (adapter as any).logger.log.bind((adapter as any).logger);
-    (adapter as any).logger.log = (msg: string) => {
+    const origLog = (adapter as unknown as AdapterInternals).logger.log.bind(
+      (adapter as unknown as AdapterInternals).logger
+    );
+    (adapter as unknown as AdapterInternals).logger.log = (msg: string) => {
       logs.push(msg);
       origLog(msg);
     };
@@ -1214,7 +1253,7 @@ describe('LLMAdapterService — llm.chat span enrichment (PR 6)', () => {
     try {
       await adapter.chat({
         messages: [{ role: 'user', content: 'hi' }],
-      } as any);
+      });
     } catch {
       /* expected — provider chain may fail over to others which also error */
     }
