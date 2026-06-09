@@ -1,7 +1,11 @@
 import { ExpertAgentService } from './expert-agent.service';
 import { AgentRegistry } from '../agents/agent.registry';
 import { PrismaService } from '../../../common/prisma/prisma.service';
-import { ExpertAgent, TaskContext, AgentResult } from '../agents/agent.interface';
+import {
+  ExpertAgent,
+  TaskContext,
+  AgentResult,
+} from '../agents/agent.interface';
 import { AgentExecutionError } from '../agents/base/base-expert-agent';
 import {
   LLMAllProvidersFailedError,
@@ -12,6 +16,8 @@ import {
   LLMProviderValidationError,
 } from '../llm/errors/llm.errors';
 import type { RetrievalResult } from '../retrieval/retrieval.types';
+import type { RetrievalOrchestrationService } from '../retrieval/retrieval-orchestration.service';
+import { RetrievalTransientError } from '../retrieval/retrieval.errors';
 
 describe('ExpertAgentService', () => {
   let service: ExpertAgentService;
@@ -108,7 +114,7 @@ describe('ExpertAgentService', () => {
     retrievalService = { retrieveForExpertTask: jest.fn() };
     service = new ExpertAgentService(
       agentRegistry as unknown as AgentRegistry,
-      prisma as unknown as PrismaService,
+      prisma as unknown as PrismaService
     );
   });
 
@@ -133,7 +139,10 @@ describe('ExpertAgentService', () => {
 
       await service.executeTask(baseTask);
 
-      expect(agentRegistry.get).toHaveBeenNthCalledWith(1, 'market_analysis_agent');
+      expect(agentRegistry.get).toHaveBeenNthCalledWith(
+        1,
+        'market_analysis_agent'
+      );
       expect(agentRegistry.get).toHaveBeenNthCalledWith(2, 'backup_agent');
     });
 
@@ -148,7 +157,7 @@ describe('ExpertAgentService', () => {
         expect.objectContaining({
           code: 'BACKUP_AGENT_NOT_FOUND',
           retryable: false,
-        }),
+        })
       );
     });
   });
@@ -172,7 +181,7 @@ describe('ExpertAgentService', () => {
         expect.objectContaining({
           code: 'AGENT_ENTITLEMENT_REQUIRED',
           retryable: false,
-        }),
+        })
       );
       expect(agentRegistry.get).not.toHaveBeenCalled();
       expect(mockOsintAgent.execute).not.toHaveBeenCalled();
@@ -194,7 +203,7 @@ describe('ExpertAgentService', () => {
         expect.objectContaining({
           code: 'AGENT_ENTITLEMENT_REQUIRED',
           retryable: false,
-        }),
+        })
       );
       expect(agentRegistry.get).not.toHaveBeenCalled();
     });
@@ -223,7 +232,7 @@ describe('ExpertAgentService', () => {
         }),
         expect.objectContaining({
           qualityRepair: expect.objectContaining({ enabled: true }),
-        }),
+        })
       );
     });
   });
@@ -238,15 +247,22 @@ describe('ExpertAgentService', () => {
       await service.executeTask(baseTask);
 
       // The service should ONLY read, never write
-      const prismaCalls = Object.keys(prisma).reduce<string[]>((acc, model) => {
-        const modelObj = (prisma as any)[model];
-        for (const method of Object.keys(modelObj)) {
-          if (modelObj[method].mock?.calls?.length > 0) {
-            acc.push(`${model}.${method}`);
+      const prismaModels = prisma as unknown as Record<
+        string,
+        Record<string, { mock?: { calls?: unknown[] } }>
+      >;
+      const prismaCalls = Object.keys(prismaModels).reduce<string[]>(
+        (acc, model) => {
+          const modelObj = prismaModels[model] ?? {};
+          for (const method of Object.keys(modelObj)) {
+            if ((modelObj[method]?.mock?.calls?.length ?? 0) > 0) {
+              acc.push(`${model}.${method}`);
+            }
           }
-        }
-        return acc;
-      }, []);
+          return acc;
+        },
+        []
+      );
 
       expect(prismaCalls).toEqual(['researchProject.findUnique']);
     });
@@ -262,7 +278,7 @@ describe('ExpertAgentService', () => {
       expect(prisma.researchProject.findUnique).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { id: PROJECT_ID },
-        }),
+        })
       );
     });
   });
@@ -315,7 +331,7 @@ describe('ExpertAgentService', () => {
             maxAttempts: 1,
             minSources: 0,
           }),
-        }),
+        })
       );
     });
 
@@ -323,7 +339,7 @@ describe('ExpertAgentService', () => {
       service = new ExpertAgentService(
         agentRegistry as unknown as AgentRegistry,
         prisma as unknown as PrismaService,
-        retrievalService as any,
+        retrievalService as unknown as RetrievalOrchestrationService
       );
       agentRegistry.get.mockReturnValue(mockAgent);
       retrievalService.retrieveForExpertTask.mockResolvedValue(retrievalResult);
@@ -345,7 +361,9 @@ describe('ExpertAgentService', () => {
               evidence_ids: ['src-1'],
             },
           ],
-          assumptions: ['Charging demand remains concentrated near urban corridors.'],
+          assumptions: [
+            'Charging demand remains concentrated near urban corridors.',
+          ],
           limitations: ['Only public market evidence was retrieved.'],
           data_freshness: 'Sources retrieved on 2026-05-08.',
           confidence: 'medium',
@@ -358,8 +376,10 @@ describe('ExpertAgentService', () => {
       expect(retrievalService.retrieveForExpertTask).toHaveBeenCalledWith(
         expect.objectContaining({
           task_id: TASK_ID,
-          research_project: expect.objectContaining({ title: 'EV Charging Network' }),
-        }),
+          research_project: expect.objectContaining({
+            title: 'EV Charging Network',
+          }),
+        })
       );
       expect(mockAgent.execute).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -371,7 +391,7 @@ describe('ExpertAgentService', () => {
             enabled: true,
             minSources: 1,
           }),
-        }),
+        })
       );
       expect(result.success).toBe(true);
       expect(result.result_data.retrieval_audit).toMatchObject({
@@ -384,7 +404,7 @@ describe('ExpertAgentService', () => {
       service = new ExpertAgentService(
         agentRegistry as unknown as AgentRegistry,
         prisma as unknown as PrismaService,
-        retrievalService as any,
+        retrievalService as unknown as RetrievalOrchestrationService
       );
       agentRegistry.get.mockReturnValue(mockAgent);
       retrievalService.retrieveForExpertTask.mockResolvedValue(retrievalResult);
@@ -430,7 +450,7 @@ describe('ExpertAgentService', () => {
         {
           isConfigured: jest.fn(() => false),
           retrieveForExpertTask: jest.fn(),
-        } as any,
+        } as unknown as RetrievalOrchestrationService
       );
       agentRegistry.get.mockReturnValue(mockAgent);
       (mockAgent.execute as jest.Mock).mockResolvedValue(mockAgentResult);
@@ -445,7 +465,7 @@ describe('ExpertAgentService', () => {
         }),
         expect.objectContaining({
           qualityRepair: expect.objectContaining({ enabled: true }),
-        }),
+        })
       );
     });
 
@@ -456,10 +476,10 @@ describe('ExpertAgentService', () => {
         prisma as unknown as PrismaService,
         {
           isConfigured: jest.fn(() => false),
-          retrieveForExpertTask: jest.fn().mockRejectedValue(
-            new Error('provider not configured'),
-          ),
-        } as any,
+          retrieveForExpertTask: jest
+            .fn()
+            .mockRejectedValue(new Error('provider not configured')),
+        } as unknown as RetrievalOrchestrationService
       );
       agentRegistry.get.mockReturnValue(mockAgent);
       prisma.researchProject.findUnique.mockResolvedValue(mockProject);
@@ -468,6 +488,32 @@ describe('ExpertAgentService', () => {
 
       expect(result.success).toBe(false);
       expect(result.error).toBeDefined();
+    });
+
+    it('surfaces RetrievalTransientError as retryable for BullMQ task retries', async () => {
+      const transient = new RetrievalTransientError(
+        'Brave Search timeout',
+        'RETRIEVAL_SEARCH_TRANSIENT'
+      );
+      service = new ExpertAgentService(
+        agentRegistry as unknown as AgentRegistry,
+        prisma as unknown as PrismaService,
+        {
+          isConfigured: jest.fn(() => true),
+          retrieveForExpertTask: jest.fn().mockRejectedValue(transient),
+        } as unknown as RetrievalOrchestrationService
+      );
+      agentRegistry.get.mockReturnValue(mockAgent);
+      prisma.researchProject.findUnique.mockResolvedValue(mockProject);
+
+      const result = await service.executeTask(baseTask);
+
+      expect(result.success).toBe(false);
+      expect(result.error).toMatchObject({
+        code: 'RETRIEVAL_TRANSIENT',
+        retryable: true,
+      });
+      expect(mockAgent.execute).not.toHaveBeenCalled();
     });
   });
 
@@ -480,7 +526,7 @@ describe('ExpertAgentService', () => {
 
     it('returns success: false with fallback on agent exception', async () => {
       (mockAgent.execute as jest.Mock).mockRejectedValue(
-        new Error('Unexpected failure'),
+        new Error('Unexpected failure')
       );
 
       const result = await service.executeTask(baseTask);
@@ -495,7 +541,7 @@ describe('ExpertAgentService', () => {
 
     it('classifies LLMRateLimitError as LLM_RATE_LIMIT', async () => {
       (mockAgent.execute as jest.Mock).mockRejectedValue(
-        new LLMRateLimitError('google'),
+        new LLMRateLimitError('google')
       );
       const result = await service.executeTask(baseTask);
       expect(result.error!.code).toBe('LLM_RATE_LIMIT');
@@ -503,7 +549,7 @@ describe('ExpertAgentService', () => {
 
     it('classifies LLMTimeoutError as LLM_TIMEOUT', async () => {
       (mockAgent.execute as jest.Mock).mockRejectedValue(
-        new LLMTimeoutError('google', 30000),
+        new LLMTimeoutError('google', 30000)
       );
       const result = await service.executeTask(baseTask);
       expect(result.error!.code).toBe('LLM_TIMEOUT');
@@ -511,7 +557,9 @@ describe('ExpertAgentService', () => {
 
     it('classifies LLMAllProvidersFailedError as LLM_ALL_PROVIDERS_FAILED', async () => {
       (mockAgent.execute as jest.Mock).mockRejectedValue(
-        new LLMAllProvidersFailedError([{ provider: 'google', error: new Error('timeout') }]),
+        new LLMAllProvidersFailedError([
+          { provider: 'google', error: new Error('timeout') },
+        ])
       );
       const result = await service.executeTask(baseTask);
       expect(result.error!.code).toBe('LLM_ALL_PROVIDERS_FAILED');
@@ -519,7 +567,7 @@ describe('ExpertAgentService', () => {
 
     it('classifies LLMOutputValidationError as LLM_OUTPUT_VALIDATION_FAILED', async () => {
       (mockAgent.execute as jest.Mock).mockRejectedValue(
-        new LLMOutputValidationError('JSON parse failed after 3 attempts', 3),
+        new LLMOutputValidationError('JSON parse failed after 3 attempts', 3)
       );
       const result = await service.executeTask(baseTask);
       expect(result.error!.code).toBe('LLM_OUTPUT_VALIDATION_FAILED');
@@ -527,7 +575,7 @@ describe('ExpertAgentService', () => {
 
     it('classifies LLMPermanentError as LLM_PERMANENT_ERROR', async () => {
       (mockAgent.execute as jest.Mock).mockRejectedValue(
-        new LLMPermanentError('Invalid API key', 'google'),
+        new LLMPermanentError('Invalid API key', 'google')
       );
       const result = await service.executeTask(baseTask);
       expect(result.error!.code).toBe('LLM_PERMANENT_ERROR');
@@ -535,7 +583,7 @@ describe('ExpertAgentService', () => {
 
     it('defaults unknown plain Error to AGENT_EXECUTION_FAILED', async () => {
       (mockAgent.execute as jest.Mock).mockRejectedValue(
-        new Error('something completely unexpected'),
+        new Error('something completely unexpected')
       );
       const result = await service.executeTask(baseTask);
       expect(result.error!.code).toBe('AGENT_EXECUTION_FAILED');
@@ -546,7 +594,7 @@ describe('ExpertAgentService', () => {
         'Agent wrapper',
         'market_analysis_agent',
         TASK_ID,
-        new LLMTimeoutError('google', 30000),
+        new LLMTimeoutError('google', 30000)
       );
       (mockAgent.execute as jest.Mock).mockRejectedValue(wrapped);
 
@@ -563,7 +611,7 @@ describe('ExpertAgentService', () => {
 
     it('marks LLMRateLimitError as retryable: true', async () => {
       (mockAgent.execute as jest.Mock).mockRejectedValue(
-        new LLMRateLimitError('google'),
+        new LLMRateLimitError('google')
       );
       const result = await service.executeTask(baseTask);
       expect(result.error!.retryable).toBe(true);
@@ -571,7 +619,7 @@ describe('ExpertAgentService', () => {
 
     it('marks LLMTimeoutError as retryable: true', async () => {
       (mockAgent.execute as jest.Mock).mockRejectedValue(
-        new LLMTimeoutError('google', 30000),
+        new LLMTimeoutError('google', 30000)
       );
       const result = await service.executeTask(baseTask);
       expect(result.error!.retryable).toBe(true);
@@ -579,7 +627,9 @@ describe('ExpertAgentService', () => {
 
     it('marks LLMAllProvidersFailedError as retryable: true (transient — provider may recover)', async () => {
       (mockAgent.execute as jest.Mock).mockRejectedValue(
-        new LLMAllProvidersFailedError([{ provider: 'google', error: new Error('503') }]),
+        new LLMAllProvidersFailedError([
+          { provider: 'google', error: new Error('503') },
+        ])
       );
       const result = await service.executeTask(baseTask);
       expect(result.error!.retryable).toBe(true);
@@ -587,7 +637,10 @@ describe('ExpertAgentService', () => {
 
     it('marks LLMOutputValidationError as retryable: true (model can self-correct on retry)', async () => {
       (mockAgent.execute as jest.Mock).mockRejectedValue(
-        new LLMOutputValidationError('JSON parse/validation failed after 3 attempts', 3),
+        new LLMOutputValidationError(
+          'JSON parse/validation failed after 3 attempts',
+          3
+        )
       );
       const result = await service.executeTask(baseTask);
       expect(result.error!.retryable).toBe(true);
@@ -595,7 +648,7 @@ describe('ExpertAgentService', () => {
 
     it('marks LLMPermanentError as retryable: false', async () => {
       (mockAgent.execute as jest.Mock).mockRejectedValue(
-        new LLMPermanentError('Invalid API key', 'google'),
+        new LLMPermanentError('Invalid API key', 'google')
       );
       const result = await service.executeTask(baseTask);
       expect(result.error!.retryable).toBe(false);
@@ -603,7 +656,7 @@ describe('ExpertAgentService', () => {
 
     it('marks LLMProviderValidationError (HTTP 400) as retryable: false', async () => {
       (mockAgent.execute as jest.Mock).mockRejectedValue(
-        new LLMProviderValidationError('google', 'bad request', 400),
+        new LLMProviderValidationError('google', 'bad request', 400)
       );
       const result = await service.executeTask(baseTask);
       expect(result.error!.retryable).toBe(false);
@@ -611,7 +664,7 @@ describe('ExpertAgentService', () => {
 
     it('marks unknown plain Error as retryable: false (safe default)', async () => {
       (mockAgent.execute as jest.Mock).mockRejectedValue(
-        new Error('null reference error'),
+        new Error('null reference error')
       );
       const result = await service.executeTask(baseTask);
       expect(result.error!.retryable).toBe(false);
@@ -622,7 +675,7 @@ describe('ExpertAgentService', () => {
         'Agent wrapper',
         'market_analysis_agent',
         TASK_ID,
-        new LLMProviderValidationError('google', 'bad request', 400),
+        new LLMProviderValidationError('google', 'bad request', 400)
       );
       (mockAgent.execute as jest.Mock).mockRejectedValue(wrapped);
 
@@ -663,7 +716,8 @@ describe('ExpertAgentService', () => {
       const result = await service.executeTask(baseTask);
 
       expect(result.success).toBe(true);
-      const passedContext = (mockAgent.execute as jest.Mock).mock.calls[0][0] as TaskContext;
+      const passedContext = (mockAgent.execute as jest.Mock).mock
+        .calls[0][0] as TaskContext;
       expect(passedContext.research_project!.industry).toBeUndefined();
       expect(passedContext.research_project!.targetLocations).toBeUndefined();
       expect(passedContext.research_project!.constraints).toBeUndefined();
