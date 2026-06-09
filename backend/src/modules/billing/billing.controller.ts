@@ -24,8 +24,7 @@ import {
 } from '@nestjs/swagger';
 import { Request } from 'express';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
-import { RolesGuard } from '../auth/guards/roles.guard';
-import { Roles } from '../auth/decorators/roles.decorator';
+import { AdminGuard } from '../admin/guards/admin.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { User } from '@prisma/client';
 import { BillingService } from './services/billing.service';
@@ -56,7 +55,11 @@ export class BillingController {
   @ApiBearerAuth()
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({ summary: 'Create a new subscription' })
-  @ApiResponse({ status: 201, description: 'Subscription created', type: SubscribeResponseDto })
+  @ApiResponse({
+    status: 201,
+    description: 'Subscription created',
+    type: SubscribeResponseDto,
+  })
   @ApiResponse({ status: 400, description: 'Invalid tier' })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
   @ApiResponse({ status: 409, description: 'Already subscribed' })
@@ -69,7 +72,11 @@ export class BillingController {
   @ApiBearerAuth()
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Update subscription tier' })
-  @ApiResponse({ status: 200, description: 'Subscription updated', type: UpdateSubscriptionResponseDto })
+  @ApiResponse({
+    status: 200,
+    description: 'Subscription updated',
+    type: UpdateSubscriptionResponseDto,
+  })
   @ApiResponse({ status: 400, description: 'Invalid tier or same tier' })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
   @ApiResponse({ status: 404, description: 'No active subscription' })
@@ -85,7 +92,11 @@ export class BillingController {
   @ApiBearerAuth()
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Cancel subscription at period end' })
-  @ApiResponse({ status: 200, description: 'Cancellation scheduled', type: CancelSubscriptionResponseDto })
+  @ApiResponse({
+    status: 200,
+    description: 'Cancellation scheduled',
+    type: CancelSubscriptionResponseDto,
+  })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
   @ApiResponse({ status: 404, description: 'No active subscription' })
   async cancelSubscription(@CurrentUser() user: User) {
@@ -96,7 +107,11 @@ export class BillingController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Get current subscription details' })
-  @ApiResponse({ status: 200, description: 'Subscription details', type: SubscriptionResponseDto })
+  @ApiResponse({
+    status: 200,
+    description: 'Subscription details',
+    type: SubscriptionResponseDto,
+  })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
   async getSubscription(@CurrentUser() user: User) {
     return this.billingService.getSubscription(user.id);
@@ -107,7 +122,11 @@ export class BillingController {
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Get invoice history' })
   @ApiQuery({ name: 'limit', required: false, type: Number })
-  @ApiResponse({ status: 200, description: 'Invoice list', type: InvoicesListResponseDto })
+  @ApiResponse({
+    status: 200,
+    description: 'Invoice list',
+    type: InvoicesListResponseDto,
+  })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
   async getInvoices(
     @CurrentUser() user: User,
@@ -141,12 +160,17 @@ export class BillingController {
     return { received: true };
   }
 
+  // Replaying a webhook re-drives subscription state transitions, so it is a
+  // platform-operator action gated by AdminGuard (ADMIN_USER_IDS allowlist) —
+  // NOT @Roles('enterprise'), which would expose it to any paying enterprise
+  // customer (RolesGuard is subscription-tier-based, not staff-based).
   @Post('webhooks/stripe/replay')
-  @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles('enterprise')
+  @UseGuards(JwtAuthGuard, AdminGuard)
   @HttpCode(HttpStatus.OK)
   @ApiBearerAuth()
-  @ApiOperation({ summary: 'Replay a failed Stripe webhook event' })
+  @ApiOperation({
+    summary: 'Replay a failed Stripe webhook event (admin only)',
+  })
   async replayStripeWebhook(
     @CurrentUser() user: User,
     @Body('stripe_event_id') stripeEventId: string
