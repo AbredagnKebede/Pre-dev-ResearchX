@@ -9,4 +9,3 @@ import { PrismaModule } from '../../common/prisma/prisma.module';
   providers: [HealthService],
 })
 export class HealthModule {}
-
