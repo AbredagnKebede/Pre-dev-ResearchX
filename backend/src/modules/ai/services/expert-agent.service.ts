@@ -3,7 +3,10 @@ import { PrismaService } from '../../../common/prisma/prisma.service';
 import { AgentRegistry } from '../agents/agent.registry';
 import { TaskContext, AgentResult } from '../agents/agent.interface';
 import type { AgentExecutionOptions } from '../agents/base/base-expert-agent.interface';
-import { LLMBaseError, isRetryableError as isLLMErrorRetryable } from '../llm/errors/llm.errors';
+import {
+  LLMBaseError,
+  isRetryableError as isLLMErrorRetryable,
+} from '../llm/errors/llm.errors';
 import { RetrievalOrchestrationService } from '../retrieval/retrieval-orchestration.service';
 import {
   attachRetrievalAudit,
@@ -33,7 +36,7 @@ export class ExpertAgentService {
   constructor(
     private readonly agentRegistry: AgentRegistry,
     private readonly prisma: PrismaService,
-    private readonly retrievalOrchestrationService?: RetrievalOrchestrationService,
+    private readonly retrievalOrchestrationService?: RetrievalOrchestrationService
   ) {}
 
   async executeTask(task: {
@@ -43,7 +46,7 @@ export class ExpertAgentService {
     research_project_id: string;
   }): Promise<{
     success: boolean;
-    result_data: Record<string, any>;
+    result_data: Record<string, unknown>;
     markdown_report: string;
     error?: {
       code: string;
@@ -82,12 +85,12 @@ export class ExpertAgentService {
 
       if (!researchProject) {
         throw new Error(
-          `Research project not found: ${task.research_project_id}`,
+          `Research project not found: ${task.research_project_id}`
         );
       }
 
       const ownerTier = resolveTierFromSubscriptions(
-        researchProject.owner?.subscriptions,
+        researchProject.owner?.subscriptions
       );
       assertAgentAccess(task.assigned_agent, ownerTier);
 
@@ -95,7 +98,7 @@ export class ExpertAgentService {
 
       if (!agent) {
         this.logger.warn(
-          `Agent ${task.assigned_agent} not found in registry. Using backup agent.`,
+          `Agent ${task.assigned_agent} not found in registry. Using backup agent.`
         );
         agent = this.agentRegistry.get('backup_agent');
         if (!agent) {
@@ -114,7 +117,7 @@ export class ExpertAgentService {
       resolvedAgentId = agent.id;
 
       this.logger.log(
-        `Executing task ${task.task_id} with agent ${agent.name} (${agent.id})`,
+        `Executing task ${task.task_id} with agent ${agent.name} (${agent.id})`
       );
 
       const baseContext = {
@@ -151,7 +154,10 @@ export class ExpertAgentService {
 
       const result = await (
         agent as typeof agent & {
-          execute(context: TaskContext, options?: AgentExecutionOptions): Promise<AgentResult>;
+          execute(
+            context: TaskContext,
+            options?: AgentExecutionOptions
+          ): Promise<AgentResult>;
         }
       ).execute(context, {
         qualityRepair: {
@@ -168,9 +174,7 @@ export class ExpertAgentService {
         ? this.validateAndAttachEvidence(result.result_data, retrievalResult)
         : result.result_data;
 
-      this.logger.log(
-        `Task ${task.task_id} completed in ${executionTime}ms`,
-      );
+      this.logger.log(`Task ${task.task_id} completed in ${executionTime}ms`);
 
       return {
         success: true,
@@ -182,13 +186,15 @@ export class ExpertAgentService {
       const structuredError = this.findStructuredError(error);
       const errorMessage = structuredError
         ? structuredError.message
-        : error instanceof Error ? error.message : String(error);
+        : error instanceof Error
+          ? error.message
+          : String(error);
       const logErrorMessage =
         error instanceof Error ? error.message : String(error);
 
       this.logger.error(
         `Error executing agent ${resolvedAgentId} after ${executionTime}ms: ${logErrorMessage}`,
-        error instanceof Error ? error.stack : undefined,
+        error instanceof Error ? error.stack : undefined
       );
 
       return {
@@ -219,13 +225,20 @@ export class ExpertAgentService {
     const name = error.constructor?.name ?? '';
     if (name === 'LLMRateLimitError') return 'LLM_RATE_LIMIT';
     if (name === 'LLMTimeoutError') return 'LLM_TIMEOUT';
-    if (name === 'LLMAllProvidersFailedError') return 'LLM_ALL_PROVIDERS_FAILED';
-    if (name === 'LLMSchemaValidationError') return 'LLM_SCHEMA_VALIDATION_FAILED';
-    if (name === 'LLMOutputValidationError') return 'LLM_OUTPUT_VALIDATION_FAILED';
-    if (name === 'RetrievalEvidenceUnavailableError') return 'RETRIEVAL_EVIDENCE_UNAVAILABLE';
-    if (name === 'EvidenceGroundingValidationError') return 'EVIDENCE_GROUNDING_FAILED';
+    if (name === 'LLMAllProvidersFailedError')
+      return 'LLM_ALL_PROVIDERS_FAILED';
+    if (name === 'LLMSchemaValidationError')
+      return 'LLM_SCHEMA_VALIDATION_FAILED';
+    if (name === 'LLMOutputValidationError')
+      return 'LLM_OUTPUT_VALIDATION_FAILED';
+    if (name === 'RetrievalEvidenceUnavailableError')
+      return 'RETRIEVAL_EVIDENCE_UNAVAILABLE';
+    if (name === 'RetrievalTransientError') return 'RETRIEVAL_TRANSIENT';
+    if (name === 'EvidenceGroundingValidationError')
+      return 'EVIDENCE_GROUNDING_FAILED';
     if (name === 'AgentEntitlementError') return 'AGENT_ENTITLEMENT_REQUIRED';
-    if (name === 'LLMProviderValidationError' || name === 'LLMValidationError') return 'LLM_PROVIDER_VALIDATION_FAILED';
+    if (name === 'LLMProviderValidationError' || name === 'LLMValidationError')
+      return 'LLM_PROVIDER_VALIDATION_FAILED';
     // Step 10 — surface budget exceedance as its own code so reconcilers /
     // dashboards can filter it from generic permanent errors.
     if (name === 'LLMBudgetExceededError') return 'LLM_BUDGET_EXCEEDED';
@@ -274,14 +287,19 @@ export class ExpertAgentService {
   }
 
   private validateAndAttachEvidence(
-    resultData: Record<string, any>,
-    retrievalResult: Awaited<ReturnType<RetrievalOrchestrationService['retrieveForExpertTask']>>,
-  ): Record<string, any> {
-    const grounding = validateEvidenceGrounding(resultData, retrievalResult.sources);
+    resultData: Record<string, unknown>,
+    retrievalResult: Awaited<
+      ReturnType<RetrievalOrchestrationService['retrieveForExpertTask']>
+    >
+  ): Record<string, unknown> {
+    const grounding = validateEvidenceGrounding(
+      resultData,
+      retrievalResult.sources
+    );
     if (!grounding.valid) {
       throw new EvidenceGroundingValidationError(
         `Evidence grounding failed: ${grounding.errors.join('; ')}`,
-        grounding.errors,
+        grounding.errors
       );
     }
 
@@ -289,28 +307,39 @@ export class ExpertAgentService {
   }
 
   private async retrieveIfAvailable(
-    baseContext: TaskContext & { research_project: NonNullable<TaskContext['research_project']> },
+    baseContext: TaskContext & {
+      research_project: NonNullable<TaskContext['research_project']>;
+    }
   ) {
     if (!this.retrievalOrchestrationService) return undefined;
 
     const retrievalRequired = process.env.RETRIEVAL_REQUIRED === 'true';
-    const isConfigured = typeof (this.retrievalOrchestrationService as any).isConfigured === 'function'
-      ? (this.retrievalOrchestrationService as any).isConfigured()
-      : true;
+    const maybeConfigurable = this.retrievalOrchestrationService as {
+      isConfigured?: () => boolean;
+    };
+    const isConfigured =
+      typeof maybeConfigurable.isConfigured === 'function'
+        ? maybeConfigurable.isConfigured()
+        : true;
 
     if (!isConfigured && !retrievalRequired) {
       this.logger.warn(
-        'Retrieval provider is not configured; running expert task without verified evidence.',
+        'Retrieval provider is not configured; running expert task without verified evidence.'
       );
       return undefined;
     }
 
     try {
-      return await this.retrievalOrchestrationService.retrieveForExpertTask(baseContext);
+      return await this.retrievalOrchestrationService.retrieveForExpertTask(
+        baseContext
+      );
     } catch (error) {
-      if (!retrievalRequired && error instanceof RetrievalEvidenceUnavailableError) {
+      if (
+        !retrievalRequired &&
+        error instanceof RetrievalEvidenceUnavailableError
+      ) {
         this.logger.warn(
-          `Retrieval unavailable; running expert task without verified evidence: ${error.message}`,
+          `Retrieval unavailable; running expert task without verified evidence: ${error.message}`
         );
         return undefined;
       }
@@ -318,4 +347,3 @@ export class ExpertAgentService {
     }
   }
 }
-
