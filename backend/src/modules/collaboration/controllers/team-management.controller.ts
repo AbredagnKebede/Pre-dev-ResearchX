@@ -10,7 +10,14 @@ import {
   UseGuards,
   ParseUUIDPipe,
 } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiParam, ApiQuery } from '@nestjs/swagger';
+import {
+  ApiTags,
+  ApiOperation,
+  ApiResponse,
+  ApiBearerAuth,
+  ApiParam,
+  ApiQuery,
+} from '@nestjs/swagger';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../../auth/decorators/current-user.decorator';
 import { TeamInviteService } from '../services/team-invite.service';
@@ -31,27 +38,36 @@ import { PaginationQueryDto } from '../dto/pagination-query.dto';
 export class TeamManagementController {
   constructor(
     private readonly teamInviteService: TeamInviteService,
-    private readonly teamMemberService: TeamMemberService,
+    private readonly teamMemberService: TeamMemberService
   ) {}
 
   @Post(':id/invite')
-  @ApiOperation({ summary: 'Invite a user to collaborate on a research project' })
+  @ApiOperation({
+    summary: 'Invite a user to collaborate on a research project',
+  })
   @ApiParam({ name: 'id', description: 'Research project ID' })
-  @ApiResponse({ status: 201, description: 'Invite created', type: InviteResponseDto })
+  @ApiResponse({
+    status: 201,
+    description: 'Invite created',
+    type: InviteResponseDto,
+  })
   @ApiResponse({ status: 400, description: 'Invalid request' })
   @ApiResponse({ status: 403, description: 'Forbidden' })
   @ApiResponse({ status: 404, description: 'Research project not found' })
-  @ApiResponse({ status: 409, description: 'User already member or invite exists' })
+  @ApiResponse({
+    status: 409,
+    description: 'User already member or invite exists',
+  })
   async createInvite(
     @Param('id', ParseUUIDPipe) researchProjectId: string,
     @Body() createInviteDto: CreateInviteDto,
-    @CurrentUser('sub') userId: string,
+    @CurrentUser('sub') userId: string
   ): Promise<InviteResponseDto> {
     return this.teamInviteService.createInvite(
       researchProjectId,
       createInviteDto.email,
       createInviteDto.role,
-      userId,
+      userId
     );
   }
 
@@ -63,12 +79,12 @@ export class TeamManagementController {
   @ApiResponse({ status: 409, description: 'User already team member' })
   async acceptInvite(
     @Body() acceptInviteDto: AcceptInviteDto,
-    @CurrentUser('sub') userId: string,
+    @CurrentUser('sub') userId: string
   ) {
     return this.teamInviteService.acceptInvite(
       acceptInviteDto.token,
       acceptInviteDto.invite_id,
-      userId,
+      userId
     );
   }
 
@@ -91,14 +107,14 @@ export class TeamManagementController {
   async listInvites(
     @Param('id', ParseUUIDPipe) researchProjectId: string,
     @Query() query: InviteListQueryDto,
-    @CurrentUser('sub') userId: string,
+    @CurrentUser('sub') userId: string
   ): Promise<PaginatedInvitesResponseDto> {
     return this.teamInviteService.listInvites(
       researchProjectId,
       userId,
       query.page,
       query.limit,
-      query.status,
+      query.status
     );
   }
 
@@ -113,9 +129,13 @@ export class TeamManagementController {
   async revokeInvite(
     @Param('id', ParseUUIDPipe) researchProjectId: string,
     @Param('inviteId', ParseUUIDPipe) inviteId: string,
-    @CurrentUser('sub') userId: string,
+    @CurrentUser('sub') userId: string
   ) {
-    return this.teamInviteService.revokeInvite(inviteId, researchProjectId, userId);
+    return this.teamInviteService.revokeInvite(
+      inviteId,
+      researchProjectId,
+      userId
+    );
   }
 
   @Post(':id/invites/:inviteId/resend')
@@ -129,9 +149,13 @@ export class TeamManagementController {
   async resendInvite(
     @Param('id', ParseUUIDPipe) researchProjectId: string,
     @Param('inviteId', ParseUUIDPipe) inviteId: string,
-    @CurrentUser('sub') userId: string,
+    @CurrentUser('sub') userId: string
   ) {
-    return this.teamInviteService.resendInvite(inviteId, researchProjectId, userId);
+    return this.teamInviteService.resendInvite(
+      inviteId,
+      researchProjectId,
+      userId
+    );
   }
 
   @Get(':id/members')
@@ -139,15 +163,24 @@ export class TeamManagementController {
   @ApiParam({ name: 'id', description: 'Research project ID' })
   @ApiQuery({ name: 'page', required: false, type: Number, example: 1 })
   @ApiQuery({ name: 'limit', required: false, type: Number, example: 20 })
-  @ApiResponse({ status: 200, description: 'List of team members', type: PaginatedMembersResponseDto })
+  @ApiResponse({
+    status: 200,
+    description: 'List of team members',
+    type: PaginatedMembersResponseDto,
+  })
   @ApiResponse({ status: 403, description: 'Forbidden' })
   @ApiResponse({ status: 404, description: 'Research project not found' })
   async getMembers(
     @Param('id', ParseUUIDPipe) researchProjectId: string,
     @Query() query: PaginationQueryDto,
-    @CurrentUser('sub') userId?: string,
+    @CurrentUser('sub') userId?: string
   ): Promise<PaginatedMembersResponseDto> {
-    return this.teamMemberService.getMembers(researchProjectId, userId!, query.page, query.limit);
+    return this.teamMemberService.getMembers(
+      researchProjectId,
+      userId!,
+      query.page,
+      query.limit
+    );
   }
 
   @Put(':id/members/:userId/role')
@@ -162,13 +195,13 @@ export class TeamManagementController {
     @Param('id', ParseUUIDPipe) researchProjectId: string,
     @Param('userId', ParseUUIDPipe) targetUserId: string,
     @Body() updateRoleDto: UpdateMemberRoleDto,
-    @CurrentUser('sub') userId: string,
+    @CurrentUser('sub') userId: string
   ) {
     return this.teamMemberService.updateMemberRole(
       researchProjectId,
       targetUserId,
       updateRoleDto.role,
-      userId,
+      userId
     );
   }
 
@@ -183,8 +216,12 @@ export class TeamManagementController {
   async removeMember(
     @Param('id', ParseUUIDPipe) researchProjectId: string,
     @Param('userId', ParseUUIDPipe) targetUserId: string,
-    @CurrentUser('sub') userId: string,
+    @CurrentUser('sub') userId: string
   ) {
-    return this.teamMemberService.removeMember(researchProjectId, targetUserId, userId);
+    return this.teamMemberService.removeMember(
+      researchProjectId,
+      targetUserId,
+      userId
+    );
   }
 }
