@@ -1,8 +1,15 @@
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
+import { GUARDS_METADATA } from '@nestjs/common/constants';
+import { Request } from 'express';
+import { User } from '@prisma/client';
 import { BillingController } from './billing.controller';
+import { BillingService } from './services/billing.service';
+import { WebhookService } from './services/webhook.service';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { AdminGuard } from '../admin/guards/admin.guard';
 
 describe('BillingController', () => {
-  const user = { id: 'user-1' } as any;
+  const user = { id: 'user-1' } as User;
   let billingService: {
     subscribe: jest.Mock;
     updateSubscription: jest.Mock;
@@ -30,7 +37,10 @@ describe('BillingController', () => {
       handleSimulatedWebhook: jest.fn().mockResolvedValue(undefined),
       replayEvent: jest.fn().mockResolvedValue(undefined),
     };
-    controller = new BillingController(billingService as any, webhookService as any);
+    controller = new BillingController(
+      billingService as unknown as BillingService,
+      webhookService as unknown as WebhookService
+    );
   });
 
   it('delegates authenticated subscription actions to the billing service', async () => {
@@ -38,13 +48,19 @@ describe('BillingController', () => {
     billingService.updateSubscription.mockResolvedValue({ tier: 'premium' });
     billingService.cancelSubscription.mockResolvedValue({ success: true });
 
-    await expect(controller.subscribe(user, { tier: 'basic' })).resolves.toEqual({
+    await expect(
+      controller.subscribe(user, { tier: 'basic' })
+    ).resolves.toEqual({
       tier: 'basic',
     });
-    await expect(controller.updateSubscription(user, { tier: 'premium' })).resolves.toEqual({
+    await expect(
+      controller.updateSubscription(user, { tier: 'premium' })
+    ).resolves.toEqual({
       tier: 'premium',
     });
-    await expect(controller.cancelSubscription(user)).resolves.toEqual({ success: true });
+    await expect(controller.cancelSubscription(user)).resolves.toEqual({
+      success: true,
+    });
   });
 
   it('returns invoice data with total count', async () => {
@@ -59,28 +75,39 @@ describe('BillingController', () => {
   it('returns the current subscription details', async () => {
     billingService.getSubscription.mockResolvedValue({ tier: 'free' });
 
-    await expect(controller.getSubscription(user)).resolves.toEqual({ tier: 'free' });
+    await expect(controller.getSubscription(user)).resolves.toEqual({
+      tier: 'free',
+    });
     expect(billingService.getSubscription).toHaveBeenCalledWith('user-1');
   });
 
   it('rejects Stripe webhooks when raw body is missing', async () => {
-    await expect(controller.stripeWebhook({} as any, 'sig')).rejects.toBeInstanceOf(
-      BadRequestException,
-    );
+    await expect(
+      controller.stripeWebhook({} as Request, 'sig')
+    ).rejects.toBeInstanceOf(BadRequestException);
   });
 
   it('processes Stripe webhooks with raw body and signature', async () => {
     await expect(
-      controller.stripeWebhook({ rawBody: Buffer.from('{}') } as any, 'sig'),
+      controller.stripeWebhook(
+        { rawBody: Buffer.from('{}') } as Request & { rawBody: Buffer },
+        'sig'
+      )
     ).resolves.toEqual({ received: true });
 
-    expect(webhookService.handleWebhook).toHaveBeenCalledWith(Buffer.from('{}'), 'sig');
+    expect(webhookService.handleWebhook).toHaveBeenCalledWith(
+      Buffer.from('{}'),
+      'sig'
+    );
   });
 
   it('passes an empty signature when Stripe header is absent', async () => {
     const rawBody = Buffer.from('{}');
 
-    await controller.stripeWebhook({ rawBody } as any, undefined as any);
+    await controller.stripeWebhook(
+      { rawBody } as Request & { rawBody: Buffer },
+      undefined as unknown as string
+    );
 
     expect(webhookService.handleWebhook).toHaveBeenCalledWith(rawBody, '');
   });
@@ -90,7 +117,7 @@ describe('BillingController', () => {
     process.env.NODE_ENV = 'production';
 
     await expect(
-      controller.simulateWebhook({ type: 'invoice.payment_failed', data: {} }),
+      controller.simulateWebhook({ type: 'invoice.payment_failed', data: {} })
     ).rejects.toBeInstanceOf(ForbiddenException);
 
     process.env = previousEnv;
@@ -102,7 +129,7 @@ describe('BillingController', () => {
     process.env.BILLING_PROVIDER = 'stripe';
 
     await expect(
-      controller.simulateWebhook({ type: 'invoice.payment_failed', data: {} }),
+      controller.simulateWebhook({ type: 'invoice.payment_failed', data: {} })
     ).rejects.toBeInstanceOf(ForbiddenException);
 
     process.env = previousEnv;
@@ -114,12 +141,15 @@ describe('BillingController', () => {
     process.env.BILLING_PROVIDER = 'fake';
 
     await expect(
-      controller.simulateWebhook({ type: 'invoice.payment_failed', data: { id: 'in_1' } }),
+      controller.simulateWebhook({
+        type: 'invoice.payment_failed',
+        data: { id: 'in_1' },
+      })
     ).resolves.toEqual({ received: true, simulated: true });
 
     expect(webhookService.handleSimulatedWebhook).toHaveBeenCalledWith(
       'invoice.payment_failed',
-      { id: 'in_1' },
+      { id: 'in_1' }
     );
 
     process.env = previousEnv;
@@ -127,9 +157,17 @@ describe('BillingController', () => {
 
   it('replays stored Stripe events through the webhook service', async () => {
     await expect(
-      controller.replayStripeWebhook(user, 'evt_1'),
+      controller.replayStripeWebhook(user, 'evt_1')
     ).resolves.toEqual({ replayed: true });
 
     expect(webhookService.replayEvent).toHaveBeenCalledWith('evt_1', 'user-1');
+  });
+
+  it('should_gate_webhook_replay_with_jwt_then_admin_guard_not_a_subscription_tier', () => {
+    const guards: unknown[] = Reflect.getMetadata(
+      GUARDS_METADATA,
+      BillingController.prototype.replayStripeWebhook
+    );
+    expect(guards).toEqual([JwtAuthGuard, AdminGuard]);
   });
 });
