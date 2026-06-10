@@ -15,6 +15,9 @@
  */
 
 import { Logger } from '@nestjs/common';
+import type { LLMAdapterService } from '../llm/services/llm-adapter.service';
+import type { AgentRegistry } from '../agents/agent.registry';
+import type { CoverageTag } from '../validation/schemas/agent-output.schemas';
 
 const ORIGINAL_ENV = { ...process.env };
 
@@ -32,7 +35,10 @@ interface MockedAgent {
   description: string;
   capabilities: string[];
   knowledgeSources: string[];
-  outputSchema: { result_data: Record<string, any>; markdown_sections: string[] };
+  outputSchema: {
+    result_data: Record<string, unknown>;
+    markdown_sections: string[];
+  };
   coverageTags?: string[];
 }
 
@@ -113,16 +119,18 @@ const AGENTS: MockedAgent[] = [
 
 const PROJECT_ID = 'project-step-9';
 
-function makeAgentRegistryMock(): any {
+function makeAgentRegistryMock(): AgentRegistry {
   return {
     getAllMetadata: jest.fn(() => AGENTS),
-    getMetadata: jest.fn((id: string) => AGENTS.find((a) => a.id === id)),
-    validateAgent: jest.fn((id: string) => AGENTS.some((a) => a.id === id)),
-  };
+    getMetadata: jest.fn((id: string) => AGENTS.find(a => a.id === id)),
+    validateAgent: jest.fn((id: string) => AGENTS.some(a => a.id === id)),
+  } as unknown as AgentRegistry;
 }
 
-function makeLLMResponse(content: any): any {
-  return { content: typeof content === 'string' ? content : JSON.stringify(content) };
+function makeLLMResponse(content: unknown): { content: string } {
+  return {
+    content: typeof content === 'string' ? content : JSON.stringify(content),
+  };
 }
 
 afterAll(() => {
@@ -148,9 +156,8 @@ describe('ProjectManagerAIService — Step 11 coverage policy', () => {
     beforeEach(() => withCoverageFlag(false));
 
     it('does not invoke the LLM a second time and emits empty coverage_tags', async () => {
-      const { ProjectManagerAIService } = await import(
-        './project-manager-ai.service'
-      );
+      const { ProjectManagerAIService } =
+        await import('./project-manager-ai.service');
 
       const llm = {
         chat: jest.fn().mockResolvedValueOnce(
@@ -165,11 +172,14 @@ describe('ProjectManagerAIService — Step 11 coverage policy', () => {
                 assigned_agent: 'engineering_ai',
               },
             ],
-          }),
+          })
         ),
       };
       const registry = makeAgentRegistryMock();
-      const svc = new ProjectManagerAIService(llm as any, registry);
+      const svc = new ProjectManagerAIService(
+        llm as unknown as LLMAdapterService,
+        registry
+      );
 
       const result = await svc.decomposeIntoTasks({
         title: 't',
@@ -181,13 +191,12 @@ describe('ProjectManagerAIService — Step 11 coverage policy', () => {
       expect(llm.chat).toHaveBeenCalledTimes(1);
       expect(result).toHaveLength(2);
       // Flag OFF — coverage_tags is always [] regardless of agent metadata
-      expect(result.every((t) => t.coverage_tags.length === 0)).toBe(true);
+      expect(result.every(t => t.coverage_tags.length === 0)).toBe(true);
     });
 
     it('passes project context to the decomposition LLM call for budget enforcement', async () => {
-      const { ProjectManagerAIService } = await import(
-        './project-manager-ai.service'
-      );
+      const { ProjectManagerAIService } =
+        await import('./project-manager-ai.service');
 
       const llm = {
         chat: jest.fn().mockResolvedValueOnce(
@@ -198,11 +207,14 @@ describe('ProjectManagerAIService — Step 11 coverage policy', () => {
                 assigned_agent: 'market_intelligence_ai',
               },
             ],
-          }),
+          })
         ),
       };
       const registry = makeAgentRegistryMock();
-      const svc = new ProjectManagerAIService(llm as any, registry);
+      const svc = new ProjectManagerAIService(
+        llm as unknown as LLMAdapterService,
+        registry
+      );
 
       await svc.decomposeIntoTasks({
         researchProjectId: PROJECT_ID,
@@ -211,7 +223,7 @@ describe('ProjectManagerAIService — Step 11 coverage policy', () => {
       });
 
       expect(llm.chat).toHaveBeenCalledWith(
-        expect.objectContaining({ research_project_id: PROJECT_ID }),
+        expect.objectContaining({ research_project_id: PROJECT_ID })
       );
     });
   });
@@ -223,12 +235,10 @@ describe('ProjectManagerAIService — Step 11 coverage policy', () => {
     });
 
     it('backfills coverage_tags from the assigned agent when the LLM omits them', async () => {
-      const {
-        ProjectManagerAIService,
-      } = await import('./project-manager-ai.service');
-      const { agentValidationMetrics } = await import(
-        '../validation/agent-validation-metrics'
-      );
+      const { ProjectManagerAIService } =
+        await import('./project-manager-ai.service');
+      const { agentValidationMetrics } =
+        await import('../validation/agent-validation-metrics');
       agentValidationMetrics.resetForTest();
 
       const llm = {
@@ -239,11 +249,14 @@ describe('ProjectManagerAIService — Step 11 coverage policy', () => {
               { task_name: 'Tech', assigned_agent: 'engineering_ai' },
               { task_name: 'Risk', assigned_agent: 'risk_analysis_ai' },
             ],
-          }),
+          })
         ),
       };
       const registry = makeAgentRegistryMock();
-      const svc = new ProjectManagerAIService(llm as any, registry);
+      const svc = new ProjectManagerAIService(
+        llm as unknown as LLMAdapterService,
+        registry
+      );
 
       const result = await svc.decomposeIntoTasks({
         title: 't',
@@ -253,21 +266,21 @@ describe('ProjectManagerAIService — Step 11 coverage policy', () => {
 
       // investigate requires only [market, tech, risk] — all present after backfill
       expect(llm.chat).toHaveBeenCalledTimes(1);
-      const market = result.find((t) => t.assigned_agent === 'market_intelligence_ai');
-      const tech = result.find((t) => t.assigned_agent === 'engineering_ai');
-      const risk = result.find((t) => t.assigned_agent === 'risk_analysis_ai');
+      const market = result.find(
+        t => t.assigned_agent === 'market_intelligence_ai'
+      );
+      const tech = result.find(t => t.assigned_agent === 'engineering_ai');
+      const risk = result.find(t => t.assigned_agent === 'risk_analysis_ai');
       expect(market?.coverage_tags).toEqual(expect.arrayContaining(['market']));
       expect(tech?.coverage_tags).toEqual(['tech']);
       expect(risk?.coverage_tags).toEqual(['risk']);
     });
 
     it('runs a bounded re-prompt and appends repair tasks when the union misses required tags', async () => {
-      const {
-        ProjectManagerAIService,
-      } = await import('./project-manager-ai.service');
-      const { agentValidationMetrics } = await import(
-        '../validation/agent-validation-metrics'
-      );
+      const { ProjectManagerAIService } =
+        await import('./project-manager-ai.service');
+      const { agentValidationMetrics } =
+        await import('../validation/agent-validation-metrics');
       agentValidationMetrics.resetForTest();
 
       const llm = {
@@ -277,11 +290,14 @@ describe('ProjectManagerAIService — Step 11 coverage policy', () => {
           .mockResolvedValueOnce(
             makeLLMResponse({
               tasks: [
-                { task_name: 'Market', assigned_agent: 'market_intelligence_ai' },
+                {
+                  task_name: 'Market',
+                  assigned_agent: 'market_intelligence_ai',
+                },
                 { task_name: 'Tech', assigned_agent: 'engineering_ai' },
                 { task_name: 'Risk', assigned_agent: 'risk_analysis_ai' },
               ],
-            }),
+            })
           )
           // Second call: repair payload covers the missing tags
           .mockResolvedValueOnce(
@@ -303,11 +319,14 @@ describe('ProjectManagerAIService — Step 11 coverage policy', () => {
                   coverage_tags: ['gtm'],
                 },
               ],
-            }),
+            })
           ),
       };
       const registry = makeAgentRegistryMock();
-      const svc = new ProjectManagerAIService(llm as any, registry);
+      const svc = new ProjectManagerAIService(
+        llm as unknown as LLMAdapterService,
+        registry
+      );
 
       const result = await svc.decomposeIntoTasks({
         researchProjectId: PROJECT_ID,
@@ -319,20 +338,20 @@ describe('ProjectManagerAIService — Step 11 coverage policy', () => {
       expect(llm.chat).toHaveBeenCalledTimes(2);
       expect(llm.chat).toHaveBeenNthCalledWith(
         1,
-        expect.objectContaining({ research_project_id: PROJECT_ID }),
+        expect.objectContaining({ research_project_id: PROJECT_ID })
       );
       expect(llm.chat).toHaveBeenNthCalledWith(
         2,
-        expect.objectContaining({ research_project_id: PROJECT_ID }),
+        expect.objectContaining({ research_project_id: PROJECT_ID })
       );
-      const allTags = new Set(result.flatMap((t) => t.coverage_tags));
-      ['market', 'tech', 'risk', 'financial', 'consumer', 'gtm'].forEach((tag) =>
-        expect(allTags.has(tag as any)).toBe(true),
+      const allTags = new Set(result.flatMap(t => t.coverage_tags));
+      ['market', 'tech', 'risk', 'financial', 'consumer', 'gtm'].forEach(tag =>
+        expect(allTags.has(tag as CoverageTag)).toBe(true)
       );
 
       const snap = agentValidationMetrics.snapshot();
-      const beforeRepairKey = Object.keys(snap).find((k) =>
-        k.includes('coverage_gap_total{stage="before_repair"}'),
+      const beforeRepairKey = Object.keys(snap).find(k =>
+        k.includes('coverage_gap_total{stage="before_repair"}')
       );
       expect(beforeRepairKey).toBeDefined();
       // 3 missing tags before repair → counter incremented by 3
@@ -340,12 +359,10 @@ describe('ProjectManagerAIService — Step 11 coverage policy', () => {
     });
 
     it('falls back to backup-agent templates when the repair re-prompt also fails to cover the gap', async () => {
-      const {
-        ProjectManagerAIService,
-      } = await import('./project-manager-ai.service');
-      const { agentValidationMetrics } = await import(
-        '../validation/agent-validation-metrics'
-      );
+      const { ProjectManagerAIService } =
+        await import('./project-manager-ai.service');
+      const { agentValidationMetrics } =
+        await import('../validation/agent-validation-metrics');
       agentValidationMetrics.resetForTest();
 
       const llm = {
@@ -354,9 +371,12 @@ describe('ProjectManagerAIService — Step 11 coverage policy', () => {
           .mockResolvedValueOnce(
             makeLLMResponse({
               tasks: [
-                { task_name: 'Market', assigned_agent: 'market_intelligence_ai' },
+                {
+                  task_name: 'Market',
+                  assigned_agent: 'market_intelligence_ai',
+                },
               ],
-            }),
+            })
           )
           // Repair returns junk — no usable repair tasks
           .mockResolvedValueOnce(
@@ -368,11 +388,14 @@ describe('ProjectManagerAIService — Step 11 coverage policy', () => {
                   coverage_tags: ['market'],
                 },
               ],
-            }),
+            })
           ),
       };
       const registry = makeAgentRegistryMock();
-      const svc = new ProjectManagerAIService(llm as any, registry);
+      const svc = new ProjectManagerAIService(
+        llm as unknown as LLMAdapterService,
+        registry
+      );
 
       const result = await svc.decomposeIntoTasks({
         title: 't',
@@ -381,29 +404,29 @@ describe('ProjectManagerAIService — Step 11 coverage policy', () => {
       });
 
       // investigate floor = market, tech, risk
-      const allTags = new Set(result.flatMap((t) => t.coverage_tags));
+      const allTags = new Set(result.flatMap(t => t.coverage_tags));
       expect(allTags.has('market')).toBe(true);
       expect(allTags.has('tech')).toBe(true);
       expect(allTags.has('risk')).toBe(true);
 
-      const backupCount = result.filter((t) => t.assigned_agent === 'backup_agent').length;
+      const backupCount = result.filter(
+        t => t.assigned_agent === 'backup_agent'
+      ).length;
       expect(backupCount).toBeGreaterThanOrEqual(2);
 
       const snap = agentValidationMetrics.snapshot();
-      const afterRepairKey = Object.keys(snap).find((k) =>
-        k.includes('coverage_gap_total{stage="after_repair"}'),
+      const afterRepairKey = Object.keys(snap).find(k =>
+        k.includes('coverage_gap_total{stage="after_repair"}')
       );
       expect(afterRepairKey).toBeDefined();
       expect(snap[afterRepairKey!]).toBeGreaterThan(0);
     });
 
     it('records agent-skew warning when one agent owns >50% of tasks', async () => {
-      const {
-        ProjectManagerAIService,
-      } = await import('./project-manager-ai.service');
-      const { agentValidationMetrics } = await import(
-        '../validation/agent-validation-metrics'
-      );
+      const { ProjectManagerAIService } =
+        await import('./project-manager-ai.service');
+      const { agentValidationMetrics } =
+        await import('../validation/agent-validation-metrics');
       agentValidationMetrics.resetForTest();
 
       // 3/4 tasks routed to market_intelligence_ai → 75% concentration
@@ -434,11 +457,14 @@ describe('ProjectManagerAIService — Step 11 coverage policy', () => {
                 coverage_tags: ['tech'],
               },
             ],
-          }),
+          })
         ),
       };
       const registry = makeAgentRegistryMock();
-      const svc = new ProjectManagerAIService(llm as any, registry);
+      const svc = new ProjectManagerAIService(
+        llm as unknown as LLMAdapterService,
+        registry
+      );
 
       await svc.decomposeIntoTasks({
         title: 't',
@@ -447,13 +473,93 @@ describe('ProjectManagerAIService — Step 11 coverage policy', () => {
       });
 
       const snap = agentValidationMetrics.snapshot();
-      const skewKey = Object.keys(snap).find((k) =>
-        k.includes('agent_skew_warning_total{agent="market_intelligence_ai"}'),
+      const skewKey = Object.keys(snap).find(k =>
+        k.includes('agent_skew_warning_total{agent="market_intelligence_ai"}')
       );
       // Only assert when no backup tasks were injected (which is the case
       // for investigate intent with risk covered via skew). In our fixture
       // 'risk' is missing → 1 backup task is injected, leaving 3/5 = 60% skew.
       expect(skewKey).toBeDefined();
+    });
+
+    it('validates declared task dependencies without failing decomposition', async () => {
+      const { ProjectManagerAIService } =
+        await import('./project-manager-ai.service');
+
+      const llm = {
+        chat: jest.fn().mockResolvedValueOnce(
+          makeLLMResponse({
+            tasks: [
+              {
+                task_name: 'Market',
+                assigned_agent: 'market_intelligence_ai',
+                coverage_tags: ['market'],
+              },
+              {
+                task_name: 'Tech',
+                assigned_agent: 'engineering_ai',
+                coverage_tags: ['tech'],
+              },
+            ],
+            dependencies: [{ task_id: 'Tech', depends_on: ['Market'] }],
+          })
+        ),
+      };
+      const registry = makeAgentRegistryMock();
+      const svc = new ProjectManagerAIService(
+        llm as unknown as LLMAdapterService,
+        registry
+      );
+
+      const result = await svc.decomposeIntoTasks({
+        title: 't',
+        description: 'd',
+        implementationIntent: 'investigate',
+      });
+
+      expect(result.length).toBeGreaterThanOrEqual(2);
+    });
+
+    it('treats a repair response without a tasks array as empty', async () => {
+      const { ProjectManagerAIService } =
+        await import('./project-manager-ai.service');
+
+      const llm = {
+        chat: jest
+          .fn()
+          .mockResolvedValueOnce(
+            makeLLMResponse({
+              tasks: [
+                {
+                  task_name: 'Market',
+                  assigned_agent: 'market_intelligence_ai',
+                  coverage_tags: ['market'],
+                },
+                { task_name: 'Tech', assigned_agent: 'engineering_ai' },
+                { task_name: 'Risk', assigned_agent: 'risk_analysis_ai' },
+              ],
+            })
+          )
+          // Repair call returns a malformed payload (no tasks array) →
+          // service must degrade to backup-template injection, not crash.
+          .mockResolvedValueOnce(makeLLMResponse({ notTasks: true })),
+      };
+      const registry = makeAgentRegistryMock();
+      const svc = new ProjectManagerAIService(
+        llm as unknown as LLMAdapterService,
+        registry
+      );
+
+      const result = await svc.decomposeIntoTasks({
+        title: 't',
+        description: 'd',
+        implementationIntent: 'launch',
+      });
+
+      expect(llm.chat).toHaveBeenCalledTimes(2);
+      // Backup templates fill the gap left by the unusable repair response.
+      const allTags = new Set(result.flatMap(t => t.coverage_tags));
+      expect(allTags.has('financial' as CoverageTag)).toBe(true);
     });
   });
 
@@ -464,9 +570,8 @@ describe('ProjectManagerAIService — Step 11 coverage policy', () => {
     });
 
     it('hides OSINT agent metadata and OSINT coverage tags for non-Premium+ projects', async () => {
-      const { ProjectManagerAIService } = await import(
-        './project-manager-ai.service'
-      );
+      const { ProjectManagerAIService } =
+        await import('./project-manager-ai.service');
 
       const llm = {
         chat: jest.fn().mockResolvedValueOnce(
@@ -477,11 +582,14 @@ describe('ProjectManagerAIService — Step 11 coverage policy', () => {
                 assigned_agent: 'market_intelligence_ai',
               },
             ],
-          }),
+          })
         ),
       };
       const registry = makeAgentRegistryMock();
-      const svc = new ProjectManagerAIService(llm as any, registry);
+      const svc = new ProjectManagerAIService(
+        llm as unknown as LLMAdapterService,
+        registry
+      );
 
       await svc.decomposeIntoTasks({
         title: 't',
@@ -495,9 +603,8 @@ describe('ProjectManagerAIService — Step 11 coverage policy', () => {
     });
 
     it('allows Premium+ PM routing to see and return OSINT tasks', async () => {
-      const { ProjectManagerAIService } = await import(
-        './project-manager-ai.service'
-      );
+      const { ProjectManagerAIService } =
+        await import('./project-manager-ai.service');
 
       const llm = {
         chat: jest.fn().mockResolvedValueOnce(
@@ -509,11 +616,14 @@ describe('ProjectManagerAIService — Step 11 coverage policy', () => {
                 coverage_tags: ['osint'],
               },
             ],
-          }),
+          })
         ),
       };
       const registry = makeAgentRegistryMock();
-      const svc = new ProjectManagerAIService(llm as any, registry);
+      const svc = new ProjectManagerAIService(
+        llm as unknown as LLMAdapterService,
+        registry
+      );
 
       const result = await svc.decomposeIntoTasks({
         title: 't',
@@ -530,17 +640,15 @@ describe('ProjectManagerAIService — Step 11 coverage policy', () => {
             assigned_agent: 'osint_ai',
             coverage_tags: ['osint'],
           }),
-        ]),
+        ])
       );
     });
 
     it('rewrites hallucinated OSINT assignments for non-Premium+ projects and records a metric', async () => {
-      const { ProjectManagerAIService } = await import(
-        './project-manager-ai.service'
-      );
-      const { agentValidationMetrics } = await import(
-        '../validation/agent-validation-metrics'
-      );
+      const { ProjectManagerAIService } =
+        await import('./project-manager-ai.service');
+      const { agentValidationMetrics } =
+        await import('../validation/agent-validation-metrics');
       agentValidationMetrics.resetForTest();
 
       const llm = {
@@ -553,11 +661,14 @@ describe('ProjectManagerAIService — Step 11 coverage policy', () => {
                 coverage_tags: ['osint'],
               },
             ],
-          }),
+          })
         ),
       };
       const registry = makeAgentRegistryMock();
-      const svc = new ProjectManagerAIService(llm as any, registry);
+      const svc = new ProjectManagerAIService(
+        llm as unknown as LLMAdapterService,
+        registry
+      );
 
       const result = await svc.decomposeIntoTasks({
         title: 't',
@@ -572,10 +683,10 @@ describe('ProjectManagerAIService — Step 11 coverage policy', () => {
         }),
       ]);
       const snap = agentValidationMetrics.snapshot();
-      const key = Object.keys(snap).find((k) =>
+      const key = Object.keys(snap).find(k =>
         k.includes(
-          'pm_unauthorized_agent_total{agent="osint_ai",replacement="market_intelligence_ai",tier="free"}',
-        ),
+          'pm_unauthorized_agent_total{agent="osint_ai",replacement="market_intelligence_ai",tier="free"}'
+        )
       );
       expect(key).toBeDefined();
       expect(snap[key!]).toBe(1);
@@ -584,9 +695,8 @@ describe('ProjectManagerAIService — Step 11 coverage policy', () => {
     it('does not require OSINT coverage for lower-tier fundraise projects', async () => {
       withCoverageFlag(true);
       jest.resetModules();
-      const { ProjectManagerAIService } = await import(
-        './project-manager-ai.service'
-      );
+      const { ProjectManagerAIService } =
+        await import('./project-manager-ai.service');
 
       const llm = {
         chat: jest.fn().mockResolvedValueOnce(
@@ -623,11 +733,14 @@ describe('ProjectManagerAIService — Step 11 coverage policy', () => {
                 coverage_tags: ['gtm'],
               },
             ],
-          }),
+          })
         ),
       };
       const registry = makeAgentRegistryMock();
-      const svc = new ProjectManagerAIService(llm as any, registry);
+      const svc = new ProjectManagerAIService(
+        llm as unknown as LLMAdapterService,
+        registry
+      );
 
       const result = await svc.decomposeIntoTasks({
         title: 't',
@@ -637,18 +750,16 @@ describe('ProjectManagerAIService — Step 11 coverage policy', () => {
       });
 
       expect(llm.chat).toHaveBeenCalledTimes(1);
-      expect(result.flatMap((t) => t.coverage_tags)).not.toContain('osint');
+      expect(result.flatMap(t => t.coverage_tags)).not.toContain('osint');
     });
 
     it('sanitizes unauthorized OSINT assignments returned by the coverage repair call', async () => {
       withCoverageFlag(true);
       jest.resetModules();
-      const { ProjectManagerAIService } = await import(
-        './project-manager-ai.service'
-      );
-      const { agentValidationMetrics } = await import(
-        '../validation/agent-validation-metrics'
-      );
+      const { ProjectManagerAIService } =
+        await import('./project-manager-ai.service');
+      const { agentValidationMetrics } =
+        await import('../validation/agent-validation-metrics');
       agentValidationMetrics.resetForTest();
 
       const llm = {
@@ -668,7 +779,7 @@ describe('ProjectManagerAIService — Step 11 coverage policy', () => {
                   coverage_tags: ['risk'],
                 },
               ],
-            }),
+            })
           )
           .mockResolvedValueOnce(
             makeLLMResponse({
@@ -679,11 +790,14 @@ describe('ProjectManagerAIService — Step 11 coverage policy', () => {
                   coverage_tags: ['market', 'osint'],
                 },
               ],
-            }),
+            })
           ),
       };
       const registry = makeAgentRegistryMock();
-      const svc = new ProjectManagerAIService(llm as any, registry);
+      const svc = new ProjectManagerAIService(
+        llm as unknown as LLMAdapterService,
+        registry
+      );
 
       const result = await svc.decomposeIntoTasks({
         title: 't',
@@ -699,14 +813,14 @@ describe('ProjectManagerAIService — Step 11 coverage policy', () => {
             assigned_agent: 'market_intelligence_ai',
             coverage_tags: ['market'],
           }),
-        ]),
+        ])
       );
-      expect(result.flatMap((t) => t.coverage_tags)).not.toContain('osint');
+      expect(result.flatMap(t => t.coverage_tags)).not.toContain('osint');
       const snap = agentValidationMetrics.snapshot();
-      const key = Object.keys(snap).find((k) =>
+      const key = Object.keys(snap).find(k =>
         k.includes(
-          'pm_unauthorized_agent_total{agent="osint_ai",replacement="market_intelligence_ai",tier="basic"}',
-        ),
+          'pm_unauthorized_agent_total{agent="osint_ai",replacement="market_intelligence_ai",tier="basic"}'
+        )
       );
       expect(key).toBeDefined();
     });
@@ -714,9 +828,8 @@ describe('ProjectManagerAIService — Step 11 coverage policy', () => {
     it('can require and preserve OSINT coverage for Premium+ fundraise projects', async () => {
       withCoverageFlag(true);
       jest.resetModules();
-      const { ProjectManagerAIService } = await import(
-        './project-manager-ai.service'
-      );
+      const { ProjectManagerAIService } =
+        await import('./project-manager-ai.service');
 
       const llm = {
         chat: jest.fn().mockResolvedValueOnce(
@@ -758,11 +871,14 @@ describe('ProjectManagerAIService — Step 11 coverage policy', () => {
                 coverage_tags: ['osint'],
               },
             ],
-          }),
+          })
         ),
       };
       const registry = makeAgentRegistryMock();
-      const svc = new ProjectManagerAIService(llm as any, registry);
+      const svc = new ProjectManagerAIService(
+        llm as unknown as LLMAdapterService,
+        registry
+      );
 
       const result = await svc.decomposeIntoTasks({
         title: 't',
@@ -778,7 +894,7 @@ describe('ProjectManagerAIService — Step 11 coverage policy', () => {
             assigned_agent: 'osint_ai',
             coverage_tags: ['osint'],
           }),
-        ]),
+        ])
       );
     });
   });
