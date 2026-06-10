@@ -45,10 +45,13 @@ export class MonitoringController {
     description: 'Monitoring configuration',
     type: MonitoringConfigResponseDto,
   })
-  @ApiResponse({ status: 404, description: 'Monitoring not enabled for this project' })
+  @ApiResponse({
+    status: 404,
+    description: 'Monitoring not enabled for this project',
+  })
   async getPreferences(
     @Param('id') researchProjectId: string,
-    @CurrentUser('id') userId: string,
+    @CurrentUser('id') userId: string
   ) {
     return this.monitoringService.getPreferences(researchProjectId, userId);
   }
@@ -64,9 +67,13 @@ export class MonitoringController {
   async enableMonitoring(
     @Param('id') researchProjectId: string,
     @CurrentUser('id') userId: string,
-    @Body() dto: MonitoringConfigDto,
+    @Body() dto: MonitoringConfigDto
   ) {
-    return this.monitoringService.enableMonitoring(researchProjectId, userId, dto);
+    return this.monitoringService.enableMonitoring(
+      researchProjectId,
+      userId,
+      dto
+    );
   }
 
   @Put('preferences')
@@ -80,9 +87,13 @@ export class MonitoringController {
   async updatePreferences(
     @Param('id') researchProjectId: string,
     @CurrentUser('id') userId: string,
-    @Body() dto: UpdateMonitoringPreferencesDto,
+    @Body() dto: UpdateMonitoringPreferencesDto
   ) {
-    return this.monitoringService.updatePreferences(researchProjectId, userId, dto);
+    return this.monitoringService.updatePreferences(
+      researchProjectId,
+      userId,
+      dto
+    );
   }
 
   @Delete('disable')
@@ -92,7 +103,7 @@ export class MonitoringController {
   @ApiResponse({ status: 200, type: MonitoringSuccessResponseDto })
   async disableMonitoring(
     @Param('id') researchProjectId: string,
-    @CurrentUser('id') userId: string,
+    @CurrentUser('id') userId: string
   ): Promise<MonitoringSuccessResponseDto> {
     await this.monitoringService.disableMonitoring(researchProjectId, userId);
     return { success: true };
@@ -105,14 +116,14 @@ export class MonitoringController {
   async getAlerts(
     @Param('id') researchProjectId: string,
     @CurrentUser('id') userId: string,
-    @Query() query: MonitoringAlertsQueryDto,
+    @Query() query: MonitoringAlertsQueryDto
   ): Promise<PaginatedAlertsDto> {
     return this.monitoringService.getAlerts(
       researchProjectId,
       userId,
       query.page,
       query.limit,
-      { severity: query.severity, isRead: query.isRead },
+      { severity: query.severity, isRead: query.isRead }
     );
   }
 
@@ -125,9 +136,13 @@ export class MonitoringController {
   async markAlertAsRead(
     @Param('id') researchProjectId: string,
     @Param('alertId') alertId: string,
-    @CurrentUser('id') userId: string,
+    @CurrentUser('id') userId: string
   ): Promise<MonitoringSuccessResponseDto> {
-    await this.monitoringService.markAlertAsRead(researchProjectId, alertId, userId);
+    await this.monitoringService.markAlertAsRead(
+      researchProjectId,
+      alertId,
+      userId
+    );
     return { success: true };
   }
 }
