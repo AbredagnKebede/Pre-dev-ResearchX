@@ -1,8 +1,13 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { LLMAdapterService } from '../../llm/services/llm-adapter.service';
-import { ChatMessage } from '../../llm/types/llm.types';
+import { ChatMessage, ChatParams } from '../../llm/types/llm.types';
 import { parseJsonResponse } from '../utils/json-parser.util';
 import { INTEGRATION_AI_CONFIG } from '../config/integration-ai.config';
+import {
+  callWithTransientLlmRetry,
+  getSynthesisLlmRetryConfig,
+  type SynthesisLlmComponent,
+} from '../utils/synthesis-llm-retry.util';
 import {
   ResearchProjectData,
   TaskData,
@@ -37,6 +42,24 @@ export class SynthesisOrchestrator {
   );
 
   constructor(private readonly llmAdapter: LLMAdapterService) {}
+
+  private async chatForComponent(
+    component: SynthesisLlmComponent,
+    params: ChatParams
+  ) {
+    const retryConfig = getSynthesisLlmRetryConfig();
+    return callWithTransientLlmRetry({
+      operation: () => this.llmAdapter.chat(params),
+      config: retryConfig,
+      component,
+      onRetry: ({ attempt, delayMs, error }) => {
+        const errorName = error instanceof Error ? error.name : 'UnknownError';
+        this.logger.warn(
+          `Retrying ${component} after transient LLM capacity failure (attempt ${attempt}/${retryConfig.maxRetries}, delay ${delayMs}ms): ${errorName}`
+        );
+      },
+    });
+  }
 
   private fitTasksToContextWindow(tasksData: TaskData[]) {
     const result = fitTasksToSynthesisBudget(tasksData, this.MAX_INPUT_TOKENS);
@@ -85,7 +108,7 @@ export class SynthesisOrchestrator {
     ];
 
     try {
-      const response = await this.llmAdapter.chat({
+      const response = await this.chatForComponent('holistic_analysis', {
         messages,
         temperature: INTEGRATION_AI_CONFIG.DEFAULT_TEMPERATURE,
         max_tokens: INTEGRATION_AI_CONFIG.DEFAULT_MAX_TOKENS,
@@ -147,7 +170,7 @@ export class SynthesisOrchestrator {
     ];
 
     try {
-      const response = await this.llmAdapter.chat({
+      const response = await this.chatForComponent('executive_summary', {
         messages,
         temperature: INTEGRATION_AI_CONFIG.DEFAULT_TEMPERATURE,
         max_tokens: INTEGRATION_AI_CONFIG.DEFAULT_MAX_TOKENS,
@@ -225,7 +248,7 @@ export class SynthesisOrchestrator {
     ];
 
     try {
-      const response = await this.llmAdapter.chat({
+      const response = await this.chatForComponent('next_steps', {
         messages,
         temperature: INTEGRATION_AI_CONFIG.DEFAULT_TEMPERATURE,
         max_tokens: INTEGRATION_AI_CONFIG.DEFAULT_MAX_TOKENS,
