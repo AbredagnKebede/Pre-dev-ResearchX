@@ -16,14 +16,22 @@ import {
   buildBenchmarkScoresUserPrompt,
 } from '../prompts/integration-ai-prompts';
 import { fitTasksToSynthesisBudget } from '../utils/synthesis-input-compaction';
+import {
+  callWithTransientLlmRetry,
+  getSynthesisLlmRetryConfig,
+  isTransientLlmCapacityFailure,
+} from '../utils/synthesis-llm-retry.util';
 
-export function buildBenchmarkScoreData(benchmarkScores: BenchmarkScoresResponse) {
+export function buildBenchmarkScoreData(
+  benchmarkScores: BenchmarkScoresResponse
+) {
   return {
     marketViability: benchmarkScores.scores.market_viability,
     implementationDifficulty: benchmarkScores.scores.implementation_difficulty,
     competitiveAdvantage: benchmarkScores.scores.competitive_advantage,
     financialFeasibility: benchmarkScores.scores.financial_feasibility,
-    overallSuccessProbability: benchmarkScores.scores.overall_success_probability,
+    overallSuccessProbability:
+      benchmarkScores.scores.overall_success_probability,
     reasoning: JSON.parse(JSON.stringify(benchmarkScores.reasoning)),
   };
 }
@@ -36,13 +44,15 @@ export function buildBenchmarkScoreData(benchmarkScores: BenchmarkScoresResponse
 export class BenchmarkScoreService {
   private readonly logger = new Logger(BenchmarkScoreService.name);
   private readonly BENCHMARK_MAX_INPUT_TOKENS = parseInt(
-    process.env.BENCHMARK_MAX_INPUT_TOKENS || process.env.SYNTHESIS_MAX_INPUT_TOKENS || '24000',
-    10,
+    process.env.BENCHMARK_MAX_INPUT_TOKENS ||
+      process.env.SYNTHESIS_MAX_INPUT_TOKENS ||
+      '24000',
+    10
   );
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly llmAdapter: LLMAdapterService,
+    private readonly llmAdapter: LLMAdapterService
   ) {}
 
   /**
@@ -51,18 +61,16 @@ export class BenchmarkScoreService {
    */
   async calculateBenchmarkScores(
     projectData: ResearchProjectData,
-    tasksData: TaskData[],
+    tasksData: TaskData[]
   ): Promise<BenchmarkScoresResponse> {
     this.logger.log('Calculating benchmark scores');
 
     const systemPrompt = BENCHMARK_SCORES_SYSTEM_PROMPT;
-    const { tasks: fittedTasks, metadata: inputMetadata } = fitTasksToSynthesisBudget(
-      tasksData,
-      this.BENCHMARK_MAX_INPUT_TOKENS,
-    );
+    const { tasks: fittedTasks, metadata: inputMetadata } =
+      fitTasksToSynthesisBudget(tasksData, this.BENCHMARK_MAX_INPUT_TOKENS);
     if (inputMetadata.input_truncated) {
       this.logger.warn(
-        `Benchmark input compacted from ${inputMetadata.input_token_estimate} tokens to budget ${inputMetadata.token_budget}`,
+        `Benchmark input compacted from ${inputMetadata.input_token_estimate} tokens to budget ${inputMetadata.token_budget}`
       );
     }
     const userPrompt = buildBenchmarkScoresUserPrompt(projectData, fittedTasks);
@@ -71,26 +79,46 @@ export class BenchmarkScoreService {
     let lastRawContent: string | null = null;
 
     // Retry logic for JSON parsing failures
-    for (let attempt = 1; attempt <= INTEGRATION_AI_CONFIG.MAX_JSON_PARSE_RETRIES; attempt++) {
+    for (
+      let attempt = 1;
+      attempt <= INTEGRATION_AI_CONFIG.MAX_JSON_PARSE_RETRIES;
+      attempt++
+    ) {
       try {
         const messages = this.buildBenchmarkScoreMessages(
           systemPrompt,
           userPrompt,
           attempt,
           lastRawContent,
-          lastError,
+          lastError
         );
 
-        const response = await this.llmAdapter.chat({
-          messages,
-          temperature: INTEGRATION_AI_CONFIG.DEFAULT_TEMPERATURE,
-          max_tokens: INTEGRATION_AI_CONFIG.BENCHMARK_MAX_TOKENS,
-          response_format: { type: 'json_object' },
-          research_project_id: projectData.id,
+        const response = await callWithTransientLlmRetry({
+          operation: () =>
+            this.llmAdapter.chat({
+              messages,
+              temperature: INTEGRATION_AI_CONFIG.DEFAULT_TEMPERATURE,
+              max_tokens: INTEGRATION_AI_CONFIG.BENCHMARK_MAX_TOKENS,
+              response_format: { type: 'json_object' },
+              research_project_id: projectData.id,
+            }),
+          config: getSynthesisLlmRetryConfig(),
+          component: 'benchmark_scores',
+          onRetry: ({ attempt, delayMs, error }) => {
+            const errorName =
+              error instanceof Error ? error.name : 'UnknownError';
+            const retryConfig = getSynthesisLlmRetryConfig();
+            this.logger.warn(
+              `Retrying benchmark_scores after transient LLM capacity failure (attempt ${attempt}/${retryConfig.maxRetries}, delay ${delayMs}ms): ${errorName}`
+            );
+          },
         });
 
         try {
-          const scores = this.parseBenchmarkScoresResponse(response.content, attempt);
+          const scores = this.parseBenchmarkScoresResponse(
+            response.content,
+            attempt
+          );
           this.validateBenchmarkScores(scores);
           return {
             ...scores,
@@ -100,47 +128,58 @@ export class BenchmarkScoreService {
             },
           };
         } catch (parseError) {
-          lastError = parseError instanceof Error ? parseError : new Error(String(parseError));
+          lastError =
+            parseError instanceof Error
+              ? parseError
+              : new Error(String(parseError));
           lastRawContent = response.content;
-          
+
           if (attempt < INTEGRATION_AI_CONFIG.MAX_JSON_PARSE_RETRIES) {
-            const delayMs = INTEGRATION_AI_CONFIG.JSON_REPAIR_BASE_DELAY_MS * attempt;
+            const delayMs =
+              INTEGRATION_AI_CONFIG.JSON_REPAIR_BASE_DELAY_MS * attempt;
             this.logger.warn(
-              `JSON parse attempt ${attempt} failed, retrying in ${delayMs}ms: ${lastError.message}`,
+              `JSON parse attempt ${attempt} failed, retrying in ${delayMs}ms: ${lastError.message}`
             );
             await this.delay(delayMs);
             continue;
           } else {
             this.logger.error(
-              `All ${INTEGRATION_AI_CONFIG.MAX_JSON_PARSE_RETRIES} JSON parse attempts failed. Last error: ${lastError.message}`,
+              `All ${INTEGRATION_AI_CONFIG.MAX_JSON_PARSE_RETRIES} JSON parse attempts failed. Last error: ${lastError.message}`
             );
             throw lastError;
           }
         }
       } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : String(error);
-        if (this.isRecoverableLLMFailure(error)) {
+        const errorMessage =
+          error instanceof Error ? error.message : String(error);
+        if (isTransientLlmCapacityFailure(error)) {
           this.logger.warn(
-            `Recoverable LLM failure during benchmark scoring (${errorMessage}), using fallback benchmark scores`,
+            `Recoverable LLM failure during benchmark scoring (${errorMessage}), using fallback benchmark scores`
           );
           return this.getFallbackBenchmarkScores(errorMessage, inputMetadata);
         }
 
-        if (error instanceof Error && error.message.includes('Invalid benchmark scores response')) {
+        if (
+          error instanceof Error &&
+          error.message.includes('Invalid benchmark scores response')
+        ) {
           // This is a parse error, will be handled by retry logic above
           lastError = error;
           if (attempt < INTEGRATION_AI_CONFIG.MAX_JSON_PARSE_RETRIES) {
-            const delayMs = INTEGRATION_AI_CONFIG.JSON_REPAIR_BASE_DELAY_MS * attempt;
+            const delayMs =
+              INTEGRATION_AI_CONFIG.JSON_REPAIR_BASE_DELAY_MS * attempt;
             await this.delay(delayMs);
             continue;
           }
         }
-        
+
         // For other non-parse errors, throw immediately
         this.logger.error(
-          `Benchmark score calculation failed: ${errorMessage}`,
+          `Benchmark score calculation failed: ${errorMessage}`
         );
-        throw new Error(`Failed to calculate benchmark scores: ${errorMessage}`);
+        throw new Error(
+          `Failed to calculate benchmark scores: ${errorMessage}`
+        );
       }
     }
 
@@ -148,7 +187,7 @@ export class BenchmarkScoreService {
     this.logger.warn('All retries failed, returning fallback benchmark scores');
     return this.getFallbackBenchmarkScores(
       lastError?.message ?? 'Benchmark scoring retries were exhausted.',
-      inputMetadata,
+      inputMetadata
     );
   }
 
@@ -158,7 +197,7 @@ export class BenchmarkScoreService {
   async storeBenchmarkScores(
     researchProjectId: string,
     reportVersionId: string,
-    benchmarkScores: BenchmarkScoresResponse,
+    benchmarkScores: BenchmarkScoresResponse
   ): Promise<void> {
     this.logger.log('Storing benchmark scores');
 
@@ -176,7 +215,7 @@ export class BenchmarkScoreService {
       this.logger.log('Benchmark scores stored successfully');
     } catch (error) {
       this.logger.error(
-        `Failed to store benchmark scores: ${error instanceof Error ? error.message : String(error)}`,
+        `Failed to store benchmark scores: ${error instanceof Error ? error.message : String(error)}`
       );
       throw error;
     }
@@ -195,11 +234,14 @@ export class BenchmarkScoreService {
   /**
    * Parse benchmark scores response from LLM
    */
-  private parseBenchmarkScoresResponse(content: string, attempt: number = 1): BenchmarkScoresResponse {
+  private parseBenchmarkScoresResponse(
+    content: string,
+    attempt: number = 1
+  ): BenchmarkScoresResponse {
     try {
       const parsed = parseJsonResponse<BenchmarkScoresResponse>(
         content,
-        this.logger,
+        this.logger
       );
 
       if (!parsed.scores || !parsed.reasoning) {
@@ -211,14 +253,15 @@ export class BenchmarkScoreService {
       return validated;
     } catch (error) {
       // Log detailed error information for debugging
-      const errorMessage = error instanceof Error ? error.message : String(error);
+      const errorMessage =
+        error instanceof Error ? error.message : String(error);
       const contentPreview = content.substring(0, 500);
       const contentLength = content.length;
-      
+
       this.logger.error(
-        `Failed to parse benchmark scores (attempt ${attempt}): ${errorMessage}. Content length: ${contentLength}, Preview: ${contentPreview}...`,
+        `Failed to parse benchmark scores (attempt ${attempt}): ${errorMessage}. Content length: ${contentLength}, Preview: ${contentPreview}...`
       );
-      
+
       throw new Error(`Invalid benchmark scores response: ${errorMessage}`);
     }
   }
@@ -236,8 +279,14 @@ export class BenchmarkScoreService {
     ];
 
     for (const score of scoreValues) {
-      if (typeof score !== 'number' || score < INTEGRATION_AI_CONFIG.MIN_BENCHMARK_SCORE || score > INTEGRATION_AI_CONFIG.MAX_BENCHMARK_SCORE) {
-        throw new Error(`Invalid benchmark score: ${score}. Must be between ${INTEGRATION_AI_CONFIG.MIN_BENCHMARK_SCORE} and ${INTEGRATION_AI_CONFIG.MAX_BENCHMARK_SCORE}.`);
+      if (
+        typeof score !== 'number' ||
+        score < INTEGRATION_AI_CONFIG.MIN_BENCHMARK_SCORE ||
+        score > INTEGRATION_AI_CONFIG.MAX_BENCHMARK_SCORE
+      ) {
+        throw new Error(
+          `Invalid benchmark score: ${score}. Must be between ${INTEGRATION_AI_CONFIG.MIN_BENCHMARK_SCORE} and ${INTEGRATION_AI_CONFIG.MAX_BENCHMARK_SCORE}.`
+        );
       }
     }
   }
@@ -247,7 +296,7 @@ export class BenchmarkScoreService {
    * Ensures all required fields exist and are properly typed after JSON repair
    */
   private validateAndNormalizeBenchmarkScores(
-    scores: Partial<BenchmarkScoresResponse>,
+    scores: Partial<BenchmarkScoresResponse>
   ): BenchmarkScoresResponse {
     const requiredDimensions = [
       'market_viability',
@@ -263,14 +312,19 @@ export class BenchmarkScoreService {
       implementation_difficulty: INTEGRATION_AI_CONFIG.DEFAULT_BENCHMARK_SCORE,
       competitive_advantage: INTEGRATION_AI_CONFIG.DEFAULT_BENCHMARK_SCORE,
       financial_feasibility: INTEGRATION_AI_CONFIG.DEFAULT_BENCHMARK_SCORE,
-      overall_success_probability: INTEGRATION_AI_CONFIG.DEFAULT_BENCHMARK_SCORE,
+      overall_success_probability:
+        INTEGRATION_AI_CONFIG.DEFAULT_BENCHMARK_SCORE,
     };
 
     // Normalize scores
     if (scores.scores) {
       for (const dimension of requiredDimensions) {
         const score = scores.scores[dimension];
-        if (typeof score === 'number' && score >= INTEGRATION_AI_CONFIG.MIN_BENCHMARK_SCORE && score <= INTEGRATION_AI_CONFIG.MAX_BENCHMARK_SCORE) {
+        if (
+          typeof score === 'number' &&
+          score >= INTEGRATION_AI_CONFIG.MIN_BENCHMARK_SCORE &&
+          score <= INTEGRATION_AI_CONFIG.MAX_BENCHMARK_SCORE
+        ) {
           normalizedScores[dimension] = score;
         }
       }
@@ -278,14 +332,20 @@ export class BenchmarkScoreService {
 
     // Normalize reasoning
     const normalizedReasoning: BenchmarkScoresResponse['reasoning'] = {
-      market_viability: this.normalizeReasoningEntry(scores.reasoning?.market_viability),
-      implementation_difficulty: this.normalizeReasoningEntry(
-        scores.reasoning?.implementation_difficulty,
+      market_viability: this.normalizeReasoningEntry(
+        scores.reasoning?.market_viability
       ),
-      competitive_advantage: this.normalizeReasoningEntry(scores.reasoning?.competitive_advantage),
-      financial_feasibility: this.normalizeReasoningEntry(scores.reasoning?.financial_feasibility),
+      implementation_difficulty: this.normalizeReasoningEntry(
+        scores.reasoning?.implementation_difficulty
+      ),
+      competitive_advantage: this.normalizeReasoningEntry(
+        scores.reasoning?.competitive_advantage
+      ),
+      financial_feasibility: this.normalizeReasoningEntry(
+        scores.reasoning?.financial_feasibility
+      ),
       overall_success_probability: this.normalizeReasoningEntry(
-        scores.reasoning?.overall_success_probability,
+        scores.reasoning?.overall_success_probability
       ),
     };
 
@@ -298,9 +358,7 @@ export class BenchmarkScoreService {
   /**
    * Normalize a single reasoning entry, ensuring all required fields exist
    */
-  private normalizeReasoningEntry(
-    entry: unknown,
-  ): BenchmarkScoreReasoning {
+  private normalizeReasoningEntry(entry: unknown): BenchmarkScoreReasoning {
     if (!entry || typeof entry !== 'object') {
       return {
         score: INTEGRATION_AI_CONFIG.DEFAULT_BENCHMARK_SCORE,
@@ -313,9 +371,12 @@ export class BenchmarkScoreService {
     const entryObj = entry as Record<string, unknown>;
 
     return {
-      score: typeof entryObj.score === 'number' && entryObj.score >= INTEGRATION_AI_CONFIG.MIN_BENCHMARK_SCORE && entryObj.score <= INTEGRATION_AI_CONFIG.MAX_BENCHMARK_SCORE
-        ? entryObj.score
-        : INTEGRATION_AI_CONFIG.DEFAULT_BENCHMARK_SCORE,
+      score:
+        typeof entryObj.score === 'number' &&
+        entryObj.score >= INTEGRATION_AI_CONFIG.MIN_BENCHMARK_SCORE &&
+        entryObj.score <= INTEGRATION_AI_CONFIG.MAX_BENCHMARK_SCORE
+          ? entryObj.score
+          : INTEGRATION_AI_CONFIG.DEFAULT_BENCHMARK_SCORE,
       factors: Array.isArray(entryObj.factors)
         ? entryObj.factors.filter((f: unknown) => typeof f === 'string')
         : [],
@@ -344,7 +405,7 @@ export class BenchmarkScoreService {
     userPrompt: string,
     attempt: number,
     lastRawContent: string | null,
-    lastError: Error | null,
+    lastError: Error | null
   ): ChatMessage[] {
     const baseMessages: ChatMessage[] = [
       { role: 'system', content: systemPrompt },
@@ -391,10 +452,7 @@ export class BenchmarkScoreService {
       truncatedContent,
     ].join('\n');
 
-    return [
-      ...baseMessages,
-      { role: 'user', content: correctionInstruction },
-    ];
+    return [...baseMessages, { role: 'user', content: correctionInstruction }];
   }
 
   /**
@@ -402,18 +460,20 @@ export class BenchmarkScoreService {
    */
   private getFallbackBenchmarkScores(
     degradedReason: string = 'Benchmark scores fell back after parsing failures.',
-    inputMetadata?: SynthesisInputMetadata,
+    inputMetadata?: SynthesisInputMetadata
   ): BenchmarkScoresResponse {
     this.logger.warn('Using fallback benchmark scores due to parsing failures');
-    
+
     const fallbackScore = INTEGRATION_AI_CONFIG.DEFAULT_BENCHMARK_SCORE;
     const fallbackReasoning: BenchmarkScoreReasoning = {
       score: fallbackScore,
       factors: ['Unable to parse LLM response'],
       evidence: ['JSON parsing failed after multiple retry attempts'],
-      concerns: ['Scores are fallback values and may not reflect actual analysis'],
+      concerns: [
+        'Scores are fallback values and may not reflect actual analysis',
+      ],
     };
-    
+
     return {
       scores: {
         market_viability: fallbackScore,
@@ -441,38 +501,6 @@ export class BenchmarkScoreService {
    * Delay helper for retry logic
    */
   private delay(ms: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, ms));
-  }
-
-  /**
-   * Detect provider-side failures where fallback scores are preferable to failing synthesis.
-   */
-  private isRecoverableLLMFailure(error: unknown): boolean {
-    if (!(error instanceof Error)) {
-      return false;
-    }
-
-    const name = error.name.toLowerCase();
-    const message = error.message.toLowerCase();
-
-    if (
-      name === 'llmratelimiterror' ||
-      name === 'llmtimeouterror' ||
-      name === 'llmserviceunavailableerror' ||
-      name === 'llmallprovidersfailederror'
-    ) {
-      return true;
-    }
-
-    return (
-      message.includes('all llm providers failed') ||
-      message.includes('rate limit') ||
-      message.includes('timeout') ||
-      message.includes('timed out') ||
-      message.includes('service unavailable') ||
-      message.includes('econn') ||
-      message.includes('enotfound') ||
-      message.includes('fetch failed')
-    );
+    return new Promise(resolve => setTimeout(resolve, ms));
   }
 }
