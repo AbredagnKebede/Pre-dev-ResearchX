@@ -1,6 +1,7 @@
 import type { AgentResult, TaskContext } from '../agent.interface';
+import type { LLMAdapterService } from '../../llm/services/llm-adapter.service';
 
-type AgentConstructor = new (llmAdapter: any) => {
+type AgentConstructor = new (llmAdapter: LLMAdapterService) => {
   execute(context: TaskContext): Promise<AgentResult>;
 };
 
@@ -55,15 +56,17 @@ function makeLLMResponse(output: Record<string, unknown>) {
 export async function expectAgentAcceptsValidOutput(
   Agent: AgentConstructor,
   output: Record<string, unknown>,
-  expectedMarkdown: string,
+  expectedMarkdown: string
 ): Promise<void> {
   const llmAdapter = {
-    chat: jest.fn(async () => makeLLMResponse({
-      ...output,
-      ...evidenceContractFixture,
-    })),
+    chat: jest.fn(async () =>
+      makeLLMResponse({
+        ...output,
+        ...evidenceContractFixture,
+      })
+    ),
   };
-  const agent = new Agent(llmAdapter);
+  const agent = new Agent(llmAdapter as unknown as LLMAdapterService);
 
   const result = await agent.execute(baseContext);
 
@@ -74,22 +77,26 @@ export async function expectAgentAcceptsValidOutput(
         provider: 'google',
         model: 'gemini-test',
       }),
-    }),
+    })
   );
   expect(result.markdown_report).toContain(expectedMarkdown);
   expect(result.markdown_report).toContain('Evidence And Source Notes');
-  expect(result.markdown_report).toContain('The recommendation is supported by the fixture source.');
+  expect(result.markdown_report).toContain(
+    'The recommendation is supported by the fixture source.'
+  );
 }
 
 export async function expectAgentRejectsPlaceholderOutput(
   Agent: AgentConstructor,
-  output: Record<string, unknown>,
+  output: Record<string, unknown>
 ): Promise<void> {
   const llmAdapter = {
     chat: jest.fn(async () => makeLLMResponse(output)),
   };
-  const agent = new Agent(llmAdapter);
+  const agent = new Agent(llmAdapter as unknown as LLMAdapterService);
 
-  await expect(agent.execute(baseContext)).rejects.toThrow(/placeholder|validation|failed/i);
+  await expect(agent.execute(baseContext)).rejects.toThrow(
+    /placeholder|validation|failed/i
+  );
   expect(llmAdapter.chat).toHaveBeenCalledTimes(3);
 }
