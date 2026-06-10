@@ -12,7 +12,10 @@ import { LLMAdapterService } from './services/llm-adapter.service';
 import { TokenUsageService } from './services/token-usage.service';
 import { RateLimiterService } from './services/rate-limiter.service';
 import { ModelSelectorService } from './services/model-selector.service';
-import { KeyPoolConfigLoader, type KeyPoolConfig } from './keypool/key-pool.config';
+import {
+  KeyPoolConfigLoader,
+  type KeyPoolConfig,
+} from './keypool/key-pool.config';
 import { LLMKeyPoolService } from './keypool/key-pool.service';
 import { KEY_POOL_CONFIG } from './keypool/key-pool.tokens';
 
@@ -49,7 +52,7 @@ export { KEY_POOL_CONFIG };
       useFactory: (
         cs: ConfigService,
         keyPool: LLMKeyPoolService,
-        cfg: KeyPoolConfig,
+        cfg: KeyPoolConfig
       ) => new GeminiProvider(cs, keyPool, cfg),
       inject: [ConfigService, LLMKeyPoolService, KEY_POOL_CONFIG],
     },
@@ -58,7 +61,7 @@ export { KEY_POOL_CONFIG };
       useFactory: (
         cs: ConfigService,
         keyPool: LLMKeyPoolService,
-        cfg: KeyPoolConfig,
+        cfg: KeyPoolConfig
       ) => new GroqProvider(cs, keyPool, cfg),
       inject: [ConfigService, LLMKeyPoolService, KEY_POOL_CONFIG],
     },
@@ -67,7 +70,7 @@ export { KEY_POOL_CONFIG };
       useFactory: (
         cs: ConfigService,
         keyPool: LLMKeyPoolService,
-        cfg: KeyPoolConfig,
+        cfg: KeyPoolConfig
       ) => new OpenRouterProvider(cs, keyPool, cfg),
       inject: [ConfigService, LLMKeyPoolService, KEY_POOL_CONFIG],
     },
@@ -82,7 +85,7 @@ export { KEY_POOL_CONFIG };
         tokenUsage: TokenUsageService,
         rateLimiter: RateLimiterService,
         modelSelector: ModelSelectorService,
-        keyPool: LLMKeyPoolService,
+        keyPool: LLMKeyPoolService
       ) => {
         const adapter = new LLMAdapterService(
           gemini,
@@ -90,13 +93,14 @@ export { KEY_POOL_CONFIG };
           openrouter,
           tokenUsage,
           rateLimiter,
-          modelSelector,
+          modelSelector
         );
         // Opt out of the legacy per-provider RPM gate only when the pool is
         // active AND the aggregate guard has been explicitly relaxed. Default
         // env (guard=true, the conservative soak setting) keeps both gates on.
         const aggregateGuard =
-          (process.env.LLM_KEY_POOL_AGGREGATE_GUARD ?? 'true').toLowerCase() === 'true';
+          (process.env.LLM_KEY_POOL_AGGREGATE_GUARD ?? 'true').toLowerCase() ===
+          'true';
         adapter.setSkipLegacyRateLimit(keyPool.isEnabled() && !aggregateGuard);
         return adapter;
       },
