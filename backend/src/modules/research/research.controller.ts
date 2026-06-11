@@ -59,7 +59,7 @@ export class ResearchController {
     private researchService: ResearchService,
     private s3Service: S3Service,
     private prisma: PrismaService,
-    private accessService: ResearchProjectAccessService,
+    private accessService: ResearchProjectAccessService
   ) {}
 
   @Post('submit')
