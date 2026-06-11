@@ -20,7 +20,14 @@ describe('FinanceAgent output contract', () => {
           year_2: '$420,000',
           assumptions: ['Conservative paid conversion'],
         },
-        funding_options: [{ type: 'Seed', amount_range: '$250k-$500k', pros: ['Speed'], cons: ['Dilution'] }],
+        funding_options: [
+          {
+            type: 'Seed',
+            amount_range: '$250k-$500k',
+            pros: ['Speed'],
+            cons: ['Dilution'],
+          },
+        ],
         profitability_timeline: '18 months',
         break_even_analysis: {
           break_even_point: '$32,000 MRR',
@@ -28,7 +35,7 @@ describe('FinanceAgent output contract', () => {
           key_assumptions: ['Churn remains below 4% monthly'],
         },
       },
-      'Financial Feasibility Study',
+      'Financial Feasibility Study'
     );
   });
 
