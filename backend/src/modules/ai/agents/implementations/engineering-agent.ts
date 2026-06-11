@@ -4,9 +4,52 @@ import { ValidationResult } from '../base/base-expert-agent.interface';
 import { LLMAdapterService } from '../../llm/services/llm-adapter.service';
 import { ENGINEERING_AGENT } from '../agent.definitions';
 
+interface TimelinePhase {
+  phase?: string;
+  duration?: string;
+  deliverables?: string[];
+}
+
+interface TechnicalRisk {
+  risk?: string;
+  severity?: string;
+  mitigation?: string;
+}
+
+interface EngineeringResult {
+  tech_stack?: {
+    frontend?: string[];
+    backend?: string[];
+    database?: string[];
+    infrastructure?: string[];
+    devops?: string[];
+    third_party_services?: string[];
+  };
+  development_timeline?: {
+    mvp?: string;
+    full_product?: string;
+    phases?: TimelinePhase[];
+  };
+  team_requirements?: {
+    developers?: number;
+    designers?: number;
+    devops?: number;
+    qa?: number;
+    skills_required?: string[];
+  };
+  technical_risks?: TechnicalRisk[];
+  architecture_recommendations?: {
+    pattern?: string;
+    scalability_approach?: string;
+    security_considerations?: string[];
+    performance_optimizations?: string[];
+  };
+  [key: string]: unknown;
+}
+
 /**
  * Engineering AI Agent
- * 
+ *
  * Specializes in:
  * - Tech stack recommendations
  * - Architecture design
@@ -27,11 +70,11 @@ export class EngineeringAgent extends BaseExpertAgent {
           maxRetries: 3,
         },
       },
-      llmAdapter,
+      llmAdapter
     );
   }
 
-  protected buildSystemPrompt(_context: TaskContext): string {
+  protected buildSystemPrompt(): string {
     return `You are an expert Software Engineering Consultant specializing in technical architecture, technology selection, and development planning.
 
 Your role:
@@ -43,7 +86,7 @@ Your role:
 6. Provide technical risk assessment and mitigation strategies
 
 Knowledge Sources:
-${this.knowledgeSources.map((source) => `- ${source}`).join('\n')}
+${this.knowledgeSources.map(source => `- ${source}`).join('\n')}
 
 Output Requirements:
 - Return ONLY valid, complete JSON (no markdown, no code blocks, no explanations)
@@ -115,8 +158,13 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       parts.push(`Timeline Goal: ${context.research_project.timelineGoal}`);
     }
 
-    if (context.research_project?.constraints && context.research_project.constraints.length > 0) {
-      parts.push(`Constraints: ${context.research_project.constraints.join(', ')}`);
+    if (
+      context.research_project?.constraints &&
+      context.research_project.constraints.length > 0
+    ) {
+      parts.push(
+        `Constraints: ${context.research_project.constraints.join(', ')}`
+      );
     }
 
     parts.push(
@@ -130,50 +178,61 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       `6. Consider scalability, security, and performance requirements`,
       `7. Account for budget and timeline constraints if provided`,
       ``,
-      `Return a comprehensive technical feasibility analysis in JSON format.`,
+      `Return a comprehensive technical feasibility analysis in JSON format.`
     );
 
     return parts.join('\n');
   }
 
-  protected parseResponse(content: string): Record<string, any> {
+  protected parseResponse(content: string): EngineeringResult {
     try {
       let cleaned = this.cleanJsonResponse(content);
       cleaned = this.validateAndFixJson(cleaned);
-      const parsed = JSON.parse(cleaned);
+      const parsed = JSON.parse(cleaned) as EngineeringResult;
 
       return parsed;
     } catch (error) {
       this.logger.error(
-        `Failed to parse response: ${error instanceof Error ? error.message : String(error)}`,
+        `Failed to parse response: ${error instanceof Error ? error.message : String(error)}`
       );
       throw new Error(
-        `Invalid JSON response from LLM: ${error instanceof Error ? error.message : String(error)}`,
+        `Invalid JSON response from LLM: ${error instanceof Error ? error.message : String(error)}`
       );
     }
   }
 
-  protected validateResponse(result: Record<string, any>): ValidationResult {
+  protected validateResponse(result: EngineeringResult): ValidationResult {
     const errors: string[] = [];
     const warnings: string[] = [];
 
-    // Validate required fields
     if (!result.tech_stack || typeof result.tech_stack !== 'object') {
       errors.push('Missing or invalid tech_stack object');
     } else {
-      if (!result.tech_stack.frontend || !Array.isArray(result.tech_stack.frontend)) {
+      if (
+        !result.tech_stack.frontend ||
+        !Array.isArray(result.tech_stack.frontend)
+      ) {
         warnings.push('Tech stack missing frontend technologies');
       }
-      if (!result.tech_stack.backend || !Array.isArray(result.tech_stack.backend)) {
+      if (
+        !result.tech_stack.backend ||
+        !Array.isArray(result.tech_stack.backend)
+      ) {
         warnings.push('Tech stack missing backend technologies');
       }
     }
 
-    if (!result.development_timeline || typeof result.development_timeline !== 'object') {
+    if (
+      !result.development_timeline ||
+      typeof result.development_timeline !== 'object'
+    ) {
       errors.push('Missing or invalid development_timeline object');
     }
 
-    if (!result.team_requirements || typeof result.team_requirements !== 'object') {
+    if (
+      !result.team_requirements ||
+      typeof result.team_requirements !== 'object'
+    ) {
       warnings.push('Team requirements not provided or invalid');
     }
 
@@ -181,7 +240,10 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       warnings.push('Technical risks not provided or invalid');
     }
 
-    if (!result.architecture_recommendations || typeof result.architecture_recommendations !== 'object') {
+    if (
+      !result.architecture_recommendations ||
+      typeof result.architecture_recommendations !== 'object'
+    ) {
       warnings.push('Architecture recommendations not provided or invalid');
     }
 
@@ -193,41 +255,52 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
   }
 
   protected generateMarkdownReport(
-    result: Record<string, any>,
-    context: TaskContext,
+    result: EngineeringResult,
+    context: TaskContext
   ): string {
     const sections: string[] = [];
 
-    // Title
     sections.push(`# Technical Feasibility Assessment\n`);
     sections.push(`**Task:** ${context.task_name}\n`);
-    sections.push(`**Business Idea:** ${context.research_project?.title || 'N/A'}\n`);
+    sections.push(
+      `**Business Idea:** ${context.research_project?.title || 'N/A'}\n`
+    );
 
-    // Recommended Tech Stack
     if (result.tech_stack) {
       sections.push(`## Recommended Tech Stack\n`);
-      
+
       if (result.tech_stack.frontend && result.tech_stack.frontend.length > 0) {
         sections.push(`### Frontend\n`);
-        sections.push(`- **Technologies:** ${result.tech_stack.frontend.join(', ')}\n`);
+        sections.push(
+          `- **Technologies:** ${result.tech_stack.frontend.join(', ')}\n`
+        );
         sections.push(`\n`);
       }
 
       if (result.tech_stack.backend && result.tech_stack.backend.length > 0) {
         sections.push(`### Backend\n`);
-        sections.push(`- **Technologies:** ${result.tech_stack.backend.join(', ')}\n`);
+        sections.push(
+          `- **Technologies:** ${result.tech_stack.backend.join(', ')}\n`
+        );
         sections.push(`\n`);
       }
 
       if (result.tech_stack.database && result.tech_stack.database.length > 0) {
         sections.push(`### Database\n`);
-        sections.push(`- **Technologies:** ${result.tech_stack.database.join(', ')}\n`);
+        sections.push(
+          `- **Technologies:** ${result.tech_stack.database.join(', ')}\n`
+        );
         sections.push(`\n`);
       }
 
-      if (result.tech_stack.infrastructure && result.tech_stack.infrastructure.length > 0) {
+      if (
+        result.tech_stack.infrastructure &&
+        result.tech_stack.infrastructure.length > 0
+      ) {
         sections.push(`### Infrastructure\n`);
-        sections.push(`- **Technologies:** ${result.tech_stack.infrastructure.join(', ')}\n`);
+        sections.push(
+          `- **Technologies:** ${result.tech_stack.infrastructure.join(', ')}\n`
+        );
         sections.push(`\n`);
       }
 
@@ -237,17 +310,21 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
         sections.push(`\n`);
       }
 
-      if (result.tech_stack.third_party_services && result.tech_stack.third_party_services.length > 0) {
+      if (
+        result.tech_stack.third_party_services &&
+        result.tech_stack.third_party_services.length > 0
+      ) {
         sections.push(`### Third-Party Services\n`);
-        sections.push(`- **Services:** ${result.tech_stack.third_party_services.join(', ')}\n`);
+        sections.push(
+          `- **Services:** ${result.tech_stack.third_party_services.join(', ')}\n`
+        );
         sections.push(`\n`);
       }
     }
 
-    // Development Timeline
     if (result.development_timeline) {
       sections.push(`## Development Timeline\n`);
-      
+
       if (result.development_timeline.mvp) {
         sections.push(`### MVP Development\n`);
         sections.push(`- **Duration:** ${result.development_timeline.mvp}\n`);
@@ -257,14 +334,19 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
 
       if (result.development_timeline.full_product) {
         sections.push(`### Full Product\n`);
-        sections.push(`- **Duration:** ${result.development_timeline.full_product}\n`);
+        sections.push(
+          `- **Duration:** ${result.development_timeline.full_product}\n`
+        );
         sections.push(`- **Scope:** Complete feature set\n`);
         sections.push(`\n`);
       }
 
-      if (result.development_timeline.phases && result.development_timeline.phases.length > 0) {
+      if (
+        result.development_timeline.phases &&
+        result.development_timeline.phases.length > 0
+      ) {
         sections.push(`### Development Phases\n`);
-        result.development_timeline.phases.forEach((phase: any) => {
+        result.development_timeline.phases.forEach((phase: TimelinePhase) => {
           sections.push(`#### ${phase.phase || 'Phase'}\n`);
           if (phase.duration) {
             sections.push(`- **Duration:** ${phase.duration}\n`);
@@ -280,11 +362,10 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       }
     }
 
-    // Team Requirements
     if (result.team_requirements) {
       sections.push(`## Team Requirements\n`);
       const team = result.team_requirements;
-      
+
       if (team.developers) {
         sections.push(`- **Developers:** ${team.developers} full-time\n`);
       }
@@ -297,7 +378,7 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       if (team.qa) {
         sections.push(`- **QA Engineers:** ${team.qa} full-time\n`);
       }
-      
+
       if (team.skills_required && team.skills_required.length > 0) {
         sections.push(`\n### Required Skills\n`);
         team.skills_required.forEach((skill: string) => {
@@ -307,11 +388,10 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       sections.push(`\n`);
     }
 
-    // Architecture Recommendations
     if (result.architecture_recommendations) {
       sections.push(`## Architecture Recommendations\n`);
       const arch = result.architecture_recommendations;
-      
+
       if (arch.pattern) {
         sections.push(`### Architecture Pattern\n`);
         sections.push(`- **Pattern:** ${arch.pattern}\n`);
@@ -324,7 +404,10 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
         sections.push(`\n`);
       }
 
-      if (arch.security_considerations && arch.security_considerations.length > 0) {
+      if (
+        arch.security_considerations &&
+        arch.security_considerations.length > 0
+      ) {
         sections.push(`### Security Considerations\n`);
         arch.security_considerations.forEach((consideration: string) => {
           sections.push(`- ${consideration}\n`);
@@ -332,7 +415,10 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
         sections.push(`\n`);
       }
 
-      if (arch.performance_optimizations && arch.performance_optimizations.length > 0) {
+      if (
+        arch.performance_optimizations &&
+        arch.performance_optimizations.length > 0
+      ) {
         sections.push(`### Performance Optimizations\n`);
         arch.performance_optimizations.forEach((optimization: string) => {
           sections.push(`- ${optimization}\n`);
@@ -341,10 +427,9 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       }
     }
 
-    // Technical Risks
     if (result.technical_risks && result.technical_risks.length > 0) {
       sections.push(`## Technical Risks\n`);
-      result.technical_risks.forEach((risk: any, index: number) => {
+      result.technical_risks.forEach((risk: TechnicalRisk, index: number) => {
         sections.push(`${index + 1}. **${risk.risk || 'Risk'}`);
         if (risk.severity) {
           sections.push(` (${risk.severity} severity)`);
@@ -357,27 +442,23 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       });
     }
 
-    // Conclusion
     sections.push(`## Conclusion\n`);
     sections.push(
-      `The technical assessment provides a comprehensive analysis of the technology stack, development timeline, and team requirements. `,
+      `The technical assessment provides a comprehensive analysis of the technology stack, development timeline, and team requirements. `
     );
     if (result.development_timeline?.mvp) {
       sections.push(
-        `The MVP can be developed within ${result.development_timeline.mvp}, `,
+        `The MVP can be developed within ${result.development_timeline.mvp}, `
       );
     }
     if (result.tech_stack) {
-      sections.push(
-        `using the recommended technology stack. `,
-      );
+      sections.push(`using the recommended technology stack. `);
     }
     sections.push(
-      `The proposed architecture is designed for scalability, maintainability, and performance.\n`,
+      `The proposed architecture is designed for scalability, maintainability, and performance.\n`
     );
     sections.push(`\n`);
 
     return sections.join('');
   }
 }
-
