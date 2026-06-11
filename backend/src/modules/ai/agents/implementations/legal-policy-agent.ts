@@ -4,6 +4,48 @@ import { ValidationResult } from '../base/base-expert-agent.interface';
 import { LLMAdapterService } from '../../llm/services/llm-adapter.service';
 import { LEGAL_POLICY_AGENT } from '../agent.definitions';
 
+interface RegulatoryRequirement {
+  requirement?: string;
+  authority?: string;
+  jurisdiction?: string;
+  applicability?: string;
+}
+
+interface ComplianceItem {
+  item?: string;
+  category?: string;
+  priority?: string;
+  status_guidance?: string;
+}
+
+interface LegalRisk {
+  risk?: string;
+  severity?: string;
+  mitigation?: string;
+}
+
+interface PermitLicense {
+  name?: string;
+  issuing_authority?: string;
+  required_for?: string;
+  typical_timeline?: string;
+}
+
+interface DataPrivacyRequirement {
+  framework?: string;
+  requirement?: string;
+  action_items?: string[];
+}
+
+interface LegalPolicyResult {
+  regulatory_requirements?: RegulatoryRequirement[];
+  compliance_checklist?: ComplianceItem[];
+  legal_risks?: LegalRisk[];
+  permits_licenses?: PermitLicense[];
+  data_privacy_requirements?: DataPrivacyRequirement[];
+  [key: string]: unknown;
+}
+
 /**
  * Legal/Policy AI Agent
  *
@@ -22,11 +64,11 @@ export class LegalPolicyAgent extends BaseExpertAgent {
           maxRetries: 3,
         },
       },
-      llmAdapter,
+      llmAdapter
     );
   }
 
-  protected buildSystemPrompt(_context: TaskContext): string {
+  protected buildSystemPrompt(): string {
     return `You are an expert Legal and Policy Analyst specializing in regulatory compliance, legal risk assessment, and data privacy.
 
 Your role:
@@ -37,7 +79,7 @@ Your role:
 5. Outline data privacy requirements (GDPR, CCPA, etc.)
 
 Knowledge Sources:
-${this.knowledgeSources.map((source) => `- ${source}`).join('\n')}
+${this.knowledgeSources.map(source => `- ${source}`).join('\n')}
 
 Output Requirements:
 - Return ONLY valid, complete JSON (no markdown, no code blocks, no explanations)
@@ -101,11 +143,15 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
     }
 
     if (context.research_project?.targetLocations?.length) {
-      parts.push(`Target Locations: ${context.research_project.targetLocations.join(', ')}`);
+      parts.push(
+        `Target Locations: ${context.research_project.targetLocations.join(', ')}`
+      );
     }
 
     if (context.research_project?.constraints?.length) {
-      parts.push(`Constraints: ${context.research_project.constraints.join(', ')}`);
+      parts.push(
+        `Constraints: ${context.research_project.constraints.join(', ')}`
+      );
     }
 
     parts.push(
@@ -118,38 +164,44 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       `5. Outline data privacy requirements (GDPR, CCPA, etc.) and action items`,
       `6. Consider sector-specific regulations where applicable`,
       ``,
-      `Return a comprehensive legal and policy analysis in JSON format.`,
+      `Return a comprehensive legal and policy analysis in JSON format.`
     );
 
     return parts.join('\n');
   }
 
-  protected parseResponse(content: string): Record<string, any> {
+  protected parseResponse(content: string): LegalPolicyResult {
     try {
       let cleaned = this.cleanJsonResponse(content);
       cleaned = this.validateAndFixJson(cleaned);
-      const parsed = JSON.parse(cleaned);
+      const parsed = JSON.parse(cleaned) as LegalPolicyResult;
 
       return parsed;
     } catch (error) {
       this.logger.error(
-        `Failed to parse response: ${error instanceof Error ? error.message : String(error)}`,
+        `Failed to parse response: ${error instanceof Error ? error.message : String(error)}`
       );
       throw new Error(
-        `Invalid JSON response from LLM: ${error instanceof Error ? error.message : String(error)}`,
+        `Invalid JSON response from LLM: ${error instanceof Error ? error.message : String(error)}`
       );
     }
   }
 
-  protected validateResponse(result: Record<string, any>): ValidationResult {
+  protected validateResponse(result: LegalPolicyResult): ValidationResult {
     const errors: string[] = [];
     const warnings: string[] = [];
 
-    if (!result.regulatory_requirements || !Array.isArray(result.regulatory_requirements)) {
+    if (
+      !result.regulatory_requirements ||
+      !Array.isArray(result.regulatory_requirements)
+    ) {
       errors.push('Missing or invalid regulatory_requirements array');
     }
 
-    if (!result.compliance_checklist || !Array.isArray(result.compliance_checklist)) {
+    if (
+      !result.compliance_checklist ||
+      !Array.isArray(result.compliance_checklist)
+    ) {
       errors.push('Missing or invalid compliance_checklist array');
     }
 
@@ -157,7 +209,10 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       warnings.push('Legal risks not provided or invalid');
     }
 
-    if (!result.data_privacy_requirements || !Array.isArray(result.data_privacy_requirements)) {
+    if (
+      !result.data_privacy_requirements ||
+      !Array.isArray(result.data_privacy_requirements)
+    ) {
       warnings.push('Data privacy requirements not provided or invalid');
     }
 
@@ -169,22 +224,26 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
   }
 
   protected generateMarkdownReport(
-    result: Record<string, any>,
-    context: TaskContext,
+    result: LegalPolicyResult,
+    context: TaskContext
   ): string {
     const sections: string[] = [];
 
     sections.push(`# Legal & Policy Analysis\n`);
     sections.push(`**Task:** ${context.task_name}\n`);
-    sections.push(`**Business Idea:** ${context.research_project?.title || 'N/A'}\n`);
+    sections.push(
+      `**Business Idea:** ${context.research_project?.title || 'N/A'}\n`
+    );
 
     if (result.regulatory_requirements?.length) {
       sections.push(`## Regulatory Requirements\n`);
-      result.regulatory_requirements.forEach((r: any) => {
+      result.regulatory_requirements.forEach((r: RegulatoryRequirement) => {
         sections.push(`- **${r.requirement || 'Requirement'}**\n`);
         if (r.authority) sections.push(`  - Authority: ${r.authority}\n`);
-        if (r.jurisdiction) sections.push(`  - Jurisdiction: ${r.jurisdiction}\n`);
-        if (r.applicability) sections.push(`  - Applicability: ${r.applicability}\n`);
+        if (r.jurisdiction)
+          sections.push(`  - Jurisdiction: ${r.jurisdiction}\n`);
+        if (r.applicability)
+          sections.push(`  - Applicability: ${r.applicability}\n`);
       });
       sections.push(`\n`);
     }
@@ -193,35 +252,43 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       sections.push(`## Compliance Checklist\n`);
       sections.push(`| Item | Category | Priority | Guidance |\n`);
       sections.push(`|------|----------|----------|----------|\n`);
-      result.compliance_checklist.forEach((c: any) => {
-        sections.push(`| ${c.item || '—'} | ${c.category || '—'} | ${c.priority || '—'} | ${c.status_guidance || '—'} |\n`);
+      result.compliance_checklist.forEach((c: ComplianceItem) => {
+        sections.push(
+          `| ${c.item || '—'} | ${c.category || '—'} | ${c.priority || '—'} | ${c.status_guidance || '—'} |\n`
+        );
       });
       sections.push(`\n`);
     }
 
     if (result.legal_risks?.length) {
       sections.push(`## Legal Risks\n`);
-      result.legal_risks.forEach((lr: any, i: number) => {
-        sections.push(`${i + 1}. **${lr.risk || 'Risk'}** (${lr.severity || 'N/A'} severity)\n`);
-        if (lr.mitigation) sections.push(`   - **Mitigation:** ${lr.mitigation}\n`);
+      result.legal_risks.forEach((lr: LegalRisk, i: number) => {
+        sections.push(
+          `${i + 1}. **${lr.risk || 'Risk'}** (${lr.severity || 'N/A'} severity)\n`
+        );
+        if (lr.mitigation)
+          sections.push(`   - **Mitigation:** ${lr.mitigation}\n`);
       });
       sections.push(`\n`);
     }
 
     if (result.permits_licenses?.length) {
       sections.push(`## Permits & Licenses\n`);
-      result.permits_licenses.forEach((p: any) => {
+      result.permits_licenses.forEach((p: PermitLicense) => {
         sections.push(`- **${p.name || 'Permit/License'}**\n`);
-        if (p.issuing_authority) sections.push(`  - Issuing Authority: ${p.issuing_authority}\n`);
-        if (p.required_for) sections.push(`  - Required For: ${p.required_for}\n`);
-        if (p.typical_timeline) sections.push(`  - Typical Timeline: ${p.typical_timeline}\n`);
+        if (p.issuing_authority)
+          sections.push(`  - Issuing Authority: ${p.issuing_authority}\n`);
+        if (p.required_for)
+          sections.push(`  - Required For: ${p.required_for}\n`);
+        if (p.typical_timeline)
+          sections.push(`  - Typical Timeline: ${p.typical_timeline}\n`);
       });
       sections.push(`\n`);
     }
 
     if (result.data_privacy_requirements?.length) {
       sections.push(`## Data Privacy Requirements\n`);
-      result.data_privacy_requirements.forEach((d: any) => {
+      result.data_privacy_requirements.forEach((d: DataPrivacyRequirement) => {
         sections.push(`### ${d.framework || 'Privacy Framework'}\n`);
         sections.push(`- **Requirement:** ${d.requirement || 'N/A'}\n`);
         if (d.action_items?.length) {
@@ -234,7 +301,7 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
 
     sections.push(`## Conclusion\n`);
     sections.push(
-      `The legal and policy analysis outlines regulatory requirements, compliance steps, legal risks, permits and licenses, and data privacy obligations for the business idea.\n`,
+      `The legal and policy analysis outlines regulatory requirements, compliance steps, legal risks, permits and licenses, and data privacy obligations for the business idea.\n`
     );
 
     return sections.join('');
