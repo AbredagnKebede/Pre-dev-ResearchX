@@ -8,6 +8,7 @@ import { ResearchController } from './research.controller';
 import { ResearchService } from './research.service';
 import { S3Service } from '../../common/s3/s3.service';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { ResearchProjectAccessService } from '../research-access/research-project-access.service';
 
 const makeAccessService = (overrides: Record<string, jest.Mock> = {}) => ({
   assertCanDownloadReport: jest.fn().mockResolvedValue({}),
@@ -28,7 +29,7 @@ describe('ResearchController - deleteResearch', () => {
       researchService as unknown as ResearchService,
       {} as S3Service,
       {} as PrismaService,
-      makeAccessService() as any,
+      makeAccessService() as unknown as ResearchProjectAccessService
     );
 
     const httpCodeMetadata = Reflect.getMetadata(
@@ -67,7 +68,7 @@ describe('ResearchController - retryPdfGeneration', () => {
       researchService as unknown as ResearchService,
       {} as S3Service,
       {} as PrismaService,
-      makeAccessService() as any,
+      makeAccessService() as unknown as ResearchProjectAccessService
     );
 
     const httpCodeMetadata = Reflect.getMetadata(
@@ -129,7 +130,7 @@ describe('ResearchController - downloadResearch', () => {
       {} as ResearchService,
       s3Service as unknown as S3Service,
       prisma as unknown as PrismaService,
-      makeAccessService() as any,
+      makeAccessService() as unknown as ResearchProjectAccessService
     );
 
     const result = await controller.downloadResearch('user-1', 'project-1');
@@ -165,13 +166,15 @@ describe('ResearchController - downloadResearch', () => {
       },
     };
     const accessService = makeAccessService({
-      assertCanDownloadReport: jest.fn().mockRejectedValue(new NotFoundException('Research project not found')),
+      assertCanDownloadReport: jest
+        .fn()
+        .mockRejectedValue(new NotFoundException('Research project not found')),
     });
     const controller = new ResearchController(
       {} as ResearchService,
       {} as S3Service,
       prisma as unknown as PrismaService,
-      accessService as any,
+      accessService as unknown as ResearchProjectAccessService
     );
 
     await expect(
@@ -192,11 +195,126 @@ describe('ResearchController - downloadResearch', () => {
       {} as ResearchService,
       {} as S3Service,
       prisma as unknown as PrismaService,
-      makeAccessService() as any,
+      makeAccessService() as unknown as ResearchProjectAccessService
     );
 
     await expect(
       controller.downloadResearch('user-1', 'project-1')
     ).rejects.toBeInstanceOf(BadRequestException);
+  });
+});
+
+describe('ResearchController - thin delegators', () => {
+  function build() {
+    const researchService = {
+      submitResearch: jest.fn().mockResolvedValue({ id: 'p1' }),
+      listResearchProjects: jest.fn().mockResolvedValue([{ id: 'p1' }]),
+      getResearchById: jest.fn().mockResolvedValue({ id: 'p1' }),
+      getResearchStatus: jest.fn().mockResolvedValue({ status: 'processing' }),
+      getAvailableSectionsForRefinement: jest
+        .fn()
+        .mockResolvedValue({ total_available: 0 }),
+      refineResearch: jest.fn().mockResolvedValue({ status: 'queued' }),
+      getVersionHistory: jest.fn().mockResolvedValue({ data: [] }),
+      rollbackToVersion: jest.fn().mockResolvedValue({ version_id: 'v-new' }),
+      retrySingleTask: jest.fn().mockResolvedValue({ status: 'queued' }),
+      requestExport: jest.fn().mockResolvedValue({ status: 'queued' }),
+      getExportDownloadUrl: jest
+        .fn()
+        .mockResolvedValue({ download_url: 'u', expires_in: 900 }),
+    };
+    const controller = new ResearchController(
+      researchService as unknown as ResearchService,
+      {} as S3Service,
+      {} as PrismaService,
+      makeAccessService() as unknown as ResearchProjectAccessService
+    );
+    return { controller, researchService };
+  }
+
+  it('should_delegate_submit_to_the_service', async () => {
+    const { controller, researchService } = build();
+    const dto = { title: 'T', description: 'D' } as never;
+    await controller.submitResearch('u1', dto);
+    expect(researchService.submitResearch).toHaveBeenCalledWith('u1', dto);
+  });
+
+  it('should_wrap_list_projects_in_a_projects_envelope', async () => {
+    const { controller, researchService } = build();
+    await expect(controller.listResearch('u1')).resolves.toEqual({
+      projects: [{ id: 'p1' }],
+    });
+    expect(researchService.listResearchProjects).toHaveBeenCalledWith('u1');
+  });
+
+  it('should_delegate_getResearch_and_status', async () => {
+    const { controller, researchService } = build();
+    await controller.getResearch('u1', 'p1');
+    await controller.getResearchStatus('u1', 'p1');
+    expect(researchService.getResearchById).toHaveBeenCalledWith('p1', 'u1');
+    expect(researchService.getResearchStatus).toHaveBeenCalledWith('p1', 'u1');
+  });
+
+  it('should_delegate_available_sections_and_refine', async () => {
+    const { controller, researchService } = build();
+    const dto = { sections: ['Market'], instructions: 'go' } as never;
+    await controller.getAvailableSections('u1', 'p1');
+    await controller.refineResearch('u1', 'p1', dto);
+    expect(
+      researchService.getAvailableSectionsForRefinement
+    ).toHaveBeenCalledWith('p1', 'u1');
+    expect(researchService.refineResearch).toHaveBeenCalledWith(
+      'u1',
+      'p1',
+      dto
+    );
+  });
+
+  it('should_pass_pagination_to_version_history', async () => {
+    const { controller, researchService } = build();
+    await controller.getVersionHistory('u1', 'p1', 2, 10);
+    expect(researchService.getVersionHistory).toHaveBeenCalledWith(
+      'p1',
+      'u1',
+      2,
+      10
+    );
+  });
+
+  it('should_map_rollback_dto_fields_to_service_args', async () => {
+    const { controller, researchService } = build();
+    await controller.rollbackResearch('u1', 'p1', {
+      target_version_number: 2,
+      target_version_id: undefined,
+    } as never);
+    expect(researchService.rollbackToVersion).toHaveBeenCalledWith(
+      'p1',
+      2,
+      undefined,
+      'u1'
+    );
+  });
+
+  it('should_delegate_retry_single_task', async () => {
+    const { controller, researchService } = build();
+    await controller.retrySingleTask('u1', 'p1', 'task-1');
+    expect(researchService.retrySingleTask).toHaveBeenCalledWith(
+      'p1',
+      'task-1',
+      'u1'
+    );
+  });
+
+  it('should_delegate_request_export_and_download', async () => {
+    const { controller, researchService } = build();
+    const dto = { format: 'pdf' } as never;
+    await controller.requestExport('u1', 'p1', dto);
+    await controller.downloadExport('u1', 'p1', 'exp-1');
+    expect(researchService.requestExport).toHaveBeenCalledWith('p1', 'u1', dto);
+    expect(researchService.getExportDownloadUrl).toHaveBeenCalledWith(
+      'p1',
+      'exp-1',
+      'u1'
+    );
   });
 });
