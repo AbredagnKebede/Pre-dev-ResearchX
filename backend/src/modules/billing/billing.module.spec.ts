@@ -1,10 +1,12 @@
-import { RequestMethod } from '@nestjs/common';
+import { MiddlewareConsumer, RequestMethod } from '@nestjs/common';
 import { BillingModule, createBillingProviderFromEnv } from './billing.module';
 import { FakeBillingProvider } from './providers/fake-billing.provider';
 import { StripeBillingProvider } from './providers/stripe-billing.provider';
 
 jest.mock('./providers/stripe-billing.provider', () => ({
-  StripeBillingProvider: jest.fn().mockImplementation(() => ({ provider: 'stripe' })),
+  StripeBillingProvider: jest
+    .fn()
+    .mockImplementation(() => ({ provider: 'stripe' })),
 }));
 
 describe('BillingModule', () => {
@@ -33,7 +35,9 @@ describe('BillingModule', () => {
     delete process.env.BILLING_PROVIDER;
     process.env.NODE_ENV = 'production';
 
-    expect(() => createBillingProviderFromEnv()).toThrow(/required in production/);
+    expect(() => createBillingProviderFromEnv()).toThrow(
+      /required in production/
+    );
   });
 
   it('registers raw-body middleware for Stripe webhooks', () => {
@@ -41,7 +45,7 @@ describe('BillingModule', () => {
     const consumer = { apply };
     const module = new BillingModule();
 
-    module.configure(consumer as any);
+    module.configure(consumer as unknown as MiddlewareConsumer);
 
     expect(apply).toHaveBeenCalledTimes(1);
     expect(apply.mock.results[0]?.value.forRoutes).toHaveBeenCalledWith({
