@@ -15,17 +15,34 @@ describe('ConsumerPsychologyAgent output contract', () => {
           needs: ['trusted evidence'],
           key_characteristics: ['time constrained'],
         },
-        pain_points: [{ point: 'Manual research takes too long', severity: 'high', impact: 'delayed decisions' }],
+        pain_points: [
+          {
+            point: 'Manual research takes too long',
+            severity: 'high',
+            impact: 'delayed decisions',
+          },
+        ],
         psychographics: {
           values: ['credibility'],
           attitudes: ['skeptical of generic AI'],
           lifestyle_factors: ['operator-led'],
           decision_drivers: ['trust and speed'],
         },
-        behavior_patterns: [{ pattern: 'Validates with peers', description: 'Asks operators for examples' }],
-        user_personas: [{ name: 'Ops Owner', description: 'Runs a small team', goals: ['faster validation'] }],
+        behavior_patterns: [
+          {
+            pattern: 'Validates with peers',
+            description: 'Asks operators for examples',
+          },
+        ],
+        user_personas: [
+          {
+            name: 'Ops Owner',
+            description: 'Runs a small team',
+            goals: ['faster validation'],
+          },
+        ],
       },
-      'Consumer Psychology Analysis',
+      'Consumer Psychology Analysis'
     );
   });
 
