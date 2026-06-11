@@ -9,13 +9,31 @@ describe('BackupAgent output contract', () => {
     await expectAgentAcceptsValidOutput(
       BackupAgent,
       {
-        analysis_summary: 'The research task has enough evidence to support a focused recommendation.',
-        key_findings: [{ finding: 'Evidence supports market interest', significance: 'high', evidence: 'source-backed' }],
-        recommendations: [{ recommendation: 'Run a pilot', rationale: 'Validate willingness to pay', priority: 'high' }],
-        insights: [{ insight: 'Trust is central', implication: 'Show citations prominently' }],
+        analysis_summary:
+          'The research task has enough evidence to support a focused recommendation.',
+        key_findings: [
+          {
+            finding: 'Evidence supports market interest',
+            significance: 'high',
+            evidence: 'source-backed',
+          },
+        ],
+        recommendations: [
+          {
+            recommendation: 'Run a pilot',
+            rationale: 'Validate willingness to pay',
+            priority: 'high',
+          },
+        ],
+        insights: [
+          {
+            insight: 'Trust is central',
+            implication: 'Show citations prominently',
+          },
+        ],
         additional_data: { domain_specific_data: { segment: 'SMB' } },
       },
-      'Research Analysis',
+      'Research Analysis'
     );
   });
 
