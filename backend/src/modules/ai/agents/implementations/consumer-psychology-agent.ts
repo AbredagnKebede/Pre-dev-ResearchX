@@ -4,6 +4,45 @@ import { ValidationResult } from '../base/base-expert-agent.interface';
 import { LLMAdapterService } from '../../llm/services/llm-adapter.service';
 import { CONSUMER_PSYCHOLOGY_AGENT } from '../agent.definitions';
 
+interface PainPoint {
+  point?: string;
+  severity?: string;
+  impact?: string;
+}
+
+interface BehaviorPattern {
+  pattern?: string;
+  description?: string;
+  implication?: string;
+}
+
+interface UserPersona {
+  name?: string;
+  description?: string;
+  goals?: string[];
+  frustrations?: string[];
+  key_behaviors?: string[];
+}
+
+interface ConsumerPsychologyResult {
+  target_audience?: {
+    demographics?: string | Record<string, unknown>;
+    motivations?: string[];
+    needs?: string[];
+    key_characteristics?: string[];
+  };
+  pain_points?: PainPoint[];
+  psychographics?: {
+    values?: string[];
+    attitudes?: string[];
+    lifestyle_factors?: string[];
+    decision_drivers?: string[];
+  };
+  behavior_patterns?: BehaviorPattern[];
+  user_personas?: UserPersona[];
+  [key: string]: unknown;
+}
+
 /**
  * Consumer Psychology AI Agent
  *
@@ -22,11 +61,11 @@ export class ConsumerPsychologyAgent extends BaseExpertAgent {
           maxRetries: 3,
         },
       },
-      llmAdapter,
+      llmAdapter
     );
   }
 
-  protected buildSystemPrompt(_context: TaskContext): string {
+  protected buildSystemPrompt(): string {
     return `You are an expert Consumer Psychology Analyst specializing in target audience profiling, behavior analysis, and psychographic segmentation.
 
 Your role:
@@ -37,7 +76,7 @@ Your role:
 5. Create actionable user personas for product and marketing
 
 Knowledge Sources:
-${this.knowledgeSources.map((source) => `- ${source}`).join('\n')}
+${this.knowledgeSources.map(source => `- ${source}`).join('\n')}
 
 Output Requirements:
 - Return ONLY valid, complete JSON (no markdown, no code blocks, no explanations)
@@ -98,11 +137,15 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
     }
 
     if (context.research_project?.targetLocations?.length) {
-      parts.push(`Target Locations: ${context.research_project.targetLocations.join(', ')}`);
+      parts.push(
+        `Target Locations: ${context.research_project.targetLocations.join(', ')}`
+      );
     }
 
     if (context.research_project?.constraints?.length) {
-      parts.push(`Constraints: ${context.research_project.constraints.join(', ')}`);
+      parts.push(
+        `Constraints: ${context.research_project.constraints.join(', ')}`
+      );
     }
 
     parts.push(
@@ -115,30 +158,32 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       `5. Create 2-4 distinct user personas with goals and frustrations`,
       `6. Provide actionable insights for product and messaging`,
       ``,
-      `Return a comprehensive consumer psychology analysis in JSON format.`,
+      `Return a comprehensive consumer psychology analysis in JSON format.`
     );
 
     return parts.join('\n');
   }
 
-  protected parseResponse(content: string): Record<string, any> {
+  protected parseResponse(content: string): ConsumerPsychologyResult {
     try {
       let cleaned = this.cleanJsonResponse(content);
       cleaned = this.validateAndFixJson(cleaned);
-      const parsed = JSON.parse(cleaned);
+      const parsed = JSON.parse(cleaned) as ConsumerPsychologyResult;
 
       return parsed;
     } catch (error) {
       this.logger.error(
-        `Failed to parse response: ${error instanceof Error ? error.message : String(error)}`,
+        `Failed to parse response: ${error instanceof Error ? error.message : String(error)}`
       );
       throw new Error(
-        `Invalid JSON response from LLM: ${error instanceof Error ? error.message : String(error)}`,
+        `Invalid JSON response from LLM: ${error instanceof Error ? error.message : String(error)}`
       );
     }
   }
 
-  protected validateResponse(result: Record<string, any>): ValidationResult {
+  protected validateResponse(
+    result: ConsumerPsychologyResult
+  ): ValidationResult {
     const errors: string[] = [];
     const warnings: string[] = [];
 
@@ -168,14 +213,16 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
   }
 
   protected generateMarkdownReport(
-    result: Record<string, any>,
-    context: TaskContext,
+    result: ConsumerPsychologyResult,
+    context: TaskContext
   ): string {
     const sections: string[] = [];
 
     sections.push(`# Consumer Psychology Analysis\n`);
     sections.push(`**Task:** ${context.task_name}\n`);
-    sections.push(`**Business Idea:** ${context.research_project?.title || 'N/A'}\n`);
+    sections.push(
+      `**Business Idea:** ${context.research_project?.title || 'N/A'}\n`
+    );
 
     if (result.target_audience) {
       sections.push(`## Target Audience Analysis\n`);
@@ -183,7 +230,9 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       if (typeof ta.demographics === 'string') {
         sections.push(`- **Demographics:** ${ta.demographics}\n`);
       } else if (ta.demographics) {
-        sections.push(`- **Demographics:** ${JSON.stringify(ta.demographics)}\n`);
+        sections.push(
+          `- **Demographics:** ${JSON.stringify(ta.demographics)}\n`
+        );
       }
       if (ta.motivations?.length) {
         sections.push(`- **Motivations:**\n`);
@@ -194,14 +243,16 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
         ta.needs.forEach((n: string) => sections.push(`  - ${n}\n`));
       }
       if (ta.key_characteristics?.length) {
-        sections.push(`- **Key Characteristics:** ${ta.key_characteristics.join(', ')}\n`);
+        sections.push(
+          `- **Key Characteristics:** ${ta.key_characteristics.join(', ')}\n`
+        );
       }
       sections.push(`\n`);
     }
 
     if (result.pain_points?.length) {
       sections.push(`## Pain Points\n`);
-      result.pain_points.forEach((p: any, i: number) => {
+      result.pain_points.forEach((p: PainPoint, i: number) => {
         sections.push(`${i + 1}. **${p.point || 'Pain point'}**`);
         if (p.severity) sections.push(` (${p.severity} severity)`);
         sections.push(`\n`);
@@ -220,28 +271,33 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
         sections.push(`- **Attitudes:** ${psych.attitudes.join(', ')}\n`);
       }
       if (psych.lifestyle_factors?.length) {
-        sections.push(`- **Lifestyle Factors:** ${psych.lifestyle_factors.join(', ')}\n`);
+        sections.push(
+          `- **Lifestyle Factors:** ${psych.lifestyle_factors.join(', ')}\n`
+        );
       }
       if (psych.decision_drivers?.length) {
         sections.push(`- **Decision Drivers:**\n`);
-        psych.decision_drivers.forEach((d: string) => sections.push(`  - ${d}\n`));
+        psych.decision_drivers.forEach((d: string) =>
+          sections.push(`  - ${d}\n`)
+        );
       }
       sections.push(`\n`);
     }
 
     if (result.behavior_patterns?.length) {
       sections.push(`## Behavior Patterns\n`);
-      result.behavior_patterns.forEach((bp: any) => {
+      result.behavior_patterns.forEach((bp: BehaviorPattern) => {
         sections.push(`### ${bp.pattern || 'Pattern'}\n`);
         if (bp.description) sections.push(`${bp.description}\n`);
-        if (bp.implication) sections.push(`**Implication:** ${bp.implication}\n`);
+        if (bp.implication)
+          sections.push(`**Implication:** ${bp.implication}\n`);
         sections.push(`\n`);
       });
     }
 
     if (result.user_personas?.length) {
       sections.push(`## User Personas\n`);
-      result.user_personas.forEach((persona: any) => {
+      result.user_personas.forEach((persona: UserPersona) => {
         sections.push(`### ${persona.name || 'Persona'}\n`);
         if (persona.description) sections.push(`${persona.description}\n`);
         if (persona.goals?.length) {
@@ -250,10 +306,14 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
         }
         if (persona.frustrations?.length) {
           sections.push(`- **Frustrations:**\n`);
-          persona.frustrations.forEach((f: string) => sections.push(`  - ${f}\n`));
+          persona.frustrations.forEach((f: string) =>
+            sections.push(`  - ${f}\n`)
+          );
         }
         if (persona.key_behaviors?.length) {
-          sections.push(`- **Key Behaviors:** ${persona.key_behaviors.join(', ')}\n`);
+          sections.push(
+            `- **Key Behaviors:** ${persona.key_behaviors.join(', ')}\n`
+          );
         }
         sections.push(`\n`);
       });
@@ -261,7 +321,7 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
 
     sections.push(`## Conclusion\n`);
     sections.push(
-      `The consumer psychology analysis provides target audience profiles, pain points, psychographics, and user personas to guide product and messaging decisions.\n`,
+      `The consumer psychology analysis provides target audience profiles, pain points, psychographics, and user personas to guide product and messaging decisions.\n`
     );
 
     return sections.join('');
