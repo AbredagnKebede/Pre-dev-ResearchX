@@ -18,6 +18,7 @@ import { TierEnforcementGuard } from './guards/tier-enforcement.guard';
 import { UsageLimitGuard } from './guards/usage-limit.guard';
 import { RawBodyMiddleware } from './middleware/raw-body.middleware';
 import { NotificationQueue } from '../../common/queues/notification.queue';
+import { AdminGuard } from '../admin/guards/admin.guard';
 
 const logger = new Logger('BillingModule');
 
@@ -55,6 +56,7 @@ export function createBillingProviderFromEnv() {
     UsageCounterService,
     TierEnforcementGuard,
     UsageLimitGuard,
+    AdminGuard,
     NotificationQueue,
   ],
   exports: [
