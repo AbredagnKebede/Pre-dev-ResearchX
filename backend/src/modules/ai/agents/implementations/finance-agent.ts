@@ -4,9 +4,48 @@ import { ValidationResult } from '../base/base-expert-agent.interface';
 import { LLMAdapterService } from '../../llm/services/llm-adapter.service';
 import { FINANCE_AGENT } from '../agent.definitions';
 
+type Money = string | number;
+
+interface FundingOption {
+  type?: string;
+  amount_range?: Money;
+  pros?: string[];
+  cons?: string[];
+  suitability?: string;
+}
+
+interface FinanceResult {
+  startup_costs?: {
+    initial_investment?: Money;
+    monthly_operating?: Money;
+    break_even_months?: Money;
+    breakdown?: {
+      development?: Money;
+      marketing?: Money;
+      operations?: Money;
+      infrastructure?: Money;
+      other?: Money;
+    };
+  };
+  revenue_projections?: {
+    year_1?: Money;
+    year_2?: Money;
+    year_3?: Money;
+    assumptions?: string[];
+  };
+  funding_options?: FundingOption[];
+  break_even_analysis?: {
+    break_even_point?: Money;
+    break_even_months?: Money;
+    key_assumptions?: string[];
+  };
+  profitability_timeline?: string;
+  [key: string]: unknown;
+}
+
 /**
  * Finance AI Agent
- * 
+ *
  * Specializes in:
  * - Startup cost estimation
  * - Revenue projections
@@ -27,11 +66,11 @@ export class FinanceAgent extends BaseExpertAgent {
           maxRetries: 3,
         },
       },
-      llmAdapter,
+      llmAdapter
     );
   }
 
-  protected buildSystemPrompt(_context: TaskContext): string {
+  protected buildSystemPrompt(): string {
     return `You are an expert Financial Analyst specializing in startup financial planning, cost estimation, and financial modeling.
 
 Your role:
@@ -43,7 +82,7 @@ Your role:
 6. Assess financial feasibility and risks
 
 Knowledge Sources:
-${this.knowledgeSources.map((source) => `- ${source}`).join('\n')}
+${this.knowledgeSources.map(source => `- ${source}`).join('\n')}
 
 Output Requirements:
 - Return ONLY valid, complete JSON (no markdown, no code blocks, no explanations)
@@ -109,8 +148,13 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       parts.push(`Timeline Goal: ${context.research_project.timelineGoal}`);
     }
 
-    if (context.research_project?.targetLocations && context.research_project.targetLocations.length > 0) {
-      parts.push(`Target Locations: ${context.research_project.targetLocations.join(', ')}`);
+    if (
+      context.research_project?.targetLocations &&
+      context.research_project.targetLocations.length > 0
+    ) {
+      parts.push(
+        `Target Locations: ${context.research_project.targetLocations.join(', ')}`
+      );
     }
 
     parts.push(
@@ -123,34 +167,33 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       `5. Provide detailed cost breakdown by category`,
       `6. Consider industry benchmarks and market conditions`,
       ``,
-      `Return a comprehensive financial analysis in JSON format.`,
+      `Return a comprehensive financial analysis in JSON format.`
     );
 
     return parts.join('\n');
   }
 
-  protected parseResponse(content: string): Record<string, any> {
+  protected parseResponse(content: string): FinanceResult {
     try {
       let cleaned = this.cleanJsonResponse(content);
       cleaned = this.validateAndFixJson(cleaned);
-      const parsed = JSON.parse(cleaned);
+      const parsed = JSON.parse(cleaned) as FinanceResult;
 
       return parsed;
     } catch (error) {
       this.logger.error(
-        `Failed to parse response: ${error instanceof Error ? error.message : String(error)}`,
+        `Failed to parse response: ${error instanceof Error ? error.message : String(error)}`
       );
       throw new Error(
-        `Invalid JSON response from LLM: ${error instanceof Error ? error.message : String(error)}`,
+        `Invalid JSON response from LLM: ${error instanceof Error ? error.message : String(error)}`
       );
     }
   }
 
-  protected validateResponse(result: Record<string, any>): ValidationResult {
+  protected validateResponse(result: FinanceResult): ValidationResult {
     const errors: string[] = [];
     const warnings: string[] = [];
 
-    // Validate required fields
     if (!result.startup_costs || typeof result.startup_costs !== 'object') {
       errors.push('Missing or invalid startup_costs object');
     } else {
@@ -162,7 +205,10 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       }
     }
 
-    if (!result.revenue_projections || typeof result.revenue_projections !== 'object') {
+    if (
+      !result.revenue_projections ||
+      typeof result.revenue_projections !== 'object'
+    ) {
       errors.push('Missing or invalid revenue_projections object');
     }
 
@@ -172,7 +218,10 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       warnings.push('No funding options identified');
     }
 
-    if (!result.break_even_analysis || typeof result.break_even_analysis !== 'object') {
+    if (
+      !result.break_even_analysis ||
+      typeof result.break_even_analysis !== 'object'
+    ) {
       warnings.push('Break-even analysis not provided or invalid');
     }
 
@@ -184,30 +233,36 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
   }
 
   protected generateMarkdownReport(
-    result: Record<string, any>,
-    context: TaskContext,
+    result: FinanceResult,
+    context: TaskContext
   ): string {
     const sections: string[] = [];
 
-    // Title
     sections.push(`# Financial Feasibility Study\n`);
     sections.push(`**Task:** ${context.task_name}\n`);
-    sections.push(`**Business Idea:** ${context.research_project?.title || 'N/A'}\n`);
+    sections.push(
+      `**Business Idea:** ${context.research_project?.title || 'N/A'}\n`
+    );
 
-    // Startup Costs
     sections.push(`## Startup Costs\n`);
     if (result.startup_costs) {
       if (result.startup_costs.initial_investment) {
         sections.push(`### Initial Investment\n`);
-        sections.push(`- **Total:** ${result.startup_costs.initial_investment}\n`);
-        
+        sections.push(
+          `- **Total:** ${result.startup_costs.initial_investment}\n`
+        );
+
         if (result.startup_costs.breakdown) {
           sections.push(`- **Breakdown:**\n`);
           const breakdown = result.startup_costs.breakdown;
-          if (breakdown.development) sections.push(`  - Development: ${breakdown.development}\n`);
-          if (breakdown.marketing) sections.push(`  - Marketing: ${breakdown.marketing}\n`);
-          if (breakdown.operations) sections.push(`  - Operations: ${breakdown.operations}\n`);
-          if (breakdown.infrastructure) sections.push(`  - Infrastructure: ${breakdown.infrastructure}\n`);
+          if (breakdown.development)
+            sections.push(`  - Development: ${breakdown.development}\n`);
+          if (breakdown.marketing)
+            sections.push(`  - Marketing: ${breakdown.marketing}\n`);
+          if (breakdown.operations)
+            sections.push(`  - Operations: ${breakdown.operations}\n`);
+          if (breakdown.infrastructure)
+            sections.push(`  - Infrastructure: ${breakdown.infrastructure}\n`);
           if (breakdown.other) sections.push(`  - Other: ${breakdown.other}\n`);
         }
         sections.push(`\n`);
@@ -215,18 +270,21 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
 
       if (result.startup_costs.monthly_operating) {
         sections.push(`### Monthly Operating Costs\n`);
-        sections.push(`- **Total:** ${result.startup_costs.monthly_operating}\n`);
+        sections.push(
+          `- **Total:** ${result.startup_costs.monthly_operating}\n`
+        );
         sections.push(`\n`);
       }
 
       if (result.startup_costs.break_even_months) {
         sections.push(`### Break-Even Analysis\n`);
-        sections.push(`- **Projected Break-Even:** ${result.startup_costs.break_even_months} months\n`);
+        sections.push(
+          `- **Projected Break-Even:** ${result.startup_costs.break_even_months} months\n`
+        );
         sections.push(`\n`);
       }
     }
 
-    // Revenue Projections
     if (result.revenue_projections) {
       sections.push(`## Revenue Projections\n`);
       sections.push(`| Year | Projected Revenue |\n`);
@@ -242,7 +300,10 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       }
       sections.push(`\n`);
 
-      if (result.revenue_projections.assumptions && result.revenue_projections.assumptions.length > 0) {
+      if (
+        result.revenue_projections.assumptions &&
+        result.revenue_projections.assumptions.length > 0
+      ) {
         sections.push(`### Key Assumptions\n`);
         result.revenue_projections.assumptions.forEach((assumption: string) => {
           sections.push(`- ${assumption}\n`);
@@ -251,10 +312,9 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       }
     }
 
-    // Funding Options
     if (result.funding_options && result.funding_options.length > 0) {
       sections.push(`## Funding Options\n`);
-      result.funding_options.forEach((option: any, index: number) => {
+      result.funding_options.forEach((option: FundingOption, index: number) => {
         sections.push(`${index + 1}. **${option.type || 'Funding Option'}**\n`);
         if (option.amount_range) {
           sections.push(`   - **Amount Range:** ${option.amount_range}\n`);
@@ -278,52 +338,59 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       });
     }
 
-    // Break-Even Analysis
     if (result.break_even_analysis) {
       sections.push(`## Break-Even Analysis\n`);
       if (result.break_even_analysis.break_even_point) {
-        sections.push(`- **Break-Even Point:** ${result.break_even_analysis.break_even_point}\n`);
+        sections.push(
+          `- **Break-Even Point:** ${result.break_even_analysis.break_even_point}\n`
+        );
       }
       if (result.break_even_analysis.break_even_months) {
-        sections.push(`- **Break-Even Timeline:** ${result.break_even_analysis.break_even_months} months\n`);
+        sections.push(
+          `- **Break-Even Timeline:** ${result.break_even_analysis.break_even_months} months\n`
+        );
       }
-      if (result.break_even_analysis.key_assumptions && result.break_even_analysis.key_assumptions.length > 0) {
+      if (
+        result.break_even_analysis.key_assumptions &&
+        result.break_even_analysis.key_assumptions.length > 0
+      ) {
         sections.push(`- **Key Assumptions:**\n`);
-        result.break_even_analysis.key_assumptions.forEach((assumption: string) => {
-          sections.push(`  - ${assumption}\n`);
-        });
+        result.break_even_analysis.key_assumptions.forEach(
+          (assumption: string) => {
+            sections.push(`  - ${assumption}\n`);
+          }
+        );
       }
       sections.push(`\n`);
     }
 
-    // Profitability Timeline
     if (result.profitability_timeline) {
       sections.push(`## Profitability Timeline\n`);
-      sections.push(`- **Projected Profitability:** ${result.profitability_timeline}\n`);
+      sections.push(
+        `- **Projected Profitability:** ${result.profitability_timeline}\n`
+      );
       sections.push(`\n`);
     }
 
-    // Conclusion
     sections.push(`## Conclusion\n`);
     sections.push(
-      `The financial analysis provides a comprehensive view of startup costs, revenue projections, and funding options. `,
+      `The financial analysis provides a comprehensive view of startup costs, revenue projections, and funding options. `
     );
     if (result.break_even_analysis?.break_even_months) {
       sections.push(
-        `The break-even point is projected at ${result.break_even_analysis.break_even_months} months, `,
+        `The break-even point is projected at ${result.break_even_analysis.break_even_months} months, `
       );
     }
     if (result.profitability_timeline) {
       sections.push(
-        `with profitability expected within ${result.profitability_timeline}. `,
+        `with profitability expected within ${result.profitability_timeline}. `
       );
     }
     sections.push(
-      `The financial model demonstrates the viability and financial requirements for this business idea.\n`,
+      `The financial model demonstrates the viability and financial requirements for this business idea.\n`
     );
     sections.push(`\n`);
 
     return sections.join('');
   }
 }
-
