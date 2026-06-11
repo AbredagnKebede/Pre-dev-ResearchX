@@ -18,16 +18,28 @@ describe('EngineeringAgent output contract', () => {
         development_timeline: {
           mvp: '3 months',
           full_product: '6 months',
-          phases: [{ phase: 'MVP', duration: '3 months', deliverables: ['Core workflow'] }],
+          phases: [
+            {
+              phase: 'MVP',
+              duration: '3 months',
+              deliverables: ['Core workflow'],
+            },
+          ],
         },
-        team_requirements: { developers: 3, designers: 1, skills_required: ['TypeScript'] },
-        technical_risks: [{ risk: 'Provider latency', mitigation: 'Queue retries' }],
+        team_requirements: {
+          developers: 3,
+          designers: 1,
+          skills_required: ['TypeScript'],
+        },
+        technical_risks: [
+          { risk: 'Provider latency', mitigation: 'Queue retries' },
+        ],
         architecture_recommendations: {
           pattern: 'modular monolith',
           scalability_approach: 'horizontal workers',
         },
       },
-      'Technical Feasibility Assessment',
+      'Technical Feasibility Assessment'
     );
   });
 
