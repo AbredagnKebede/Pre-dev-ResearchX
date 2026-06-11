@@ -4,6 +4,32 @@ import { ValidationResult } from '../base/base-expert-agent.interface';
 import { LLMAdapterService } from '../../llm/services/llm-adapter.service';
 import { BACKUP_AGENT } from '../agent.definitions';
 
+interface KeyFinding {
+  finding?: string;
+  significance?: string;
+  evidence?: string;
+}
+
+interface Recommendation {
+  recommendation?: string;
+  rationale?: string;
+  priority?: string;
+}
+
+interface Insight {
+  insight?: string;
+  implication?: string;
+}
+
+interface BackupResult {
+  analysis_summary?: string;
+  key_findings?: KeyFinding[];
+  recommendations?: Recommendation[];
+  insights?: Insight[];
+  additional_data?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
 /**
  * Backup Agent
  *
@@ -27,30 +53,75 @@ export class BackupAgent extends BaseExpertAgent {
           maxRetries: 3,
         },
       },
-      llmAdapter,
+      llmAdapter
     );
   }
 
   protected buildSystemPrompt(context: TaskContext): string {
     const taskName = context.task_name.toLowerCase();
-    
+
     let domainGuidance = '';
-    if (taskName.includes('market') || taskName.includes('competitor') || taskName.includes('competitive')) {
-      domainGuidance = 'Focus on competitive analysis, market sizing, and industry trends.';
-    } else if (taskName.includes('finance') || taskName.includes('cost') || taskName.includes('revenue') || taskName.includes('funding')) {
-      domainGuidance = 'Focus on financial feasibility, cost estimation, revenue projections, and funding options.';
-    } else if (taskName.includes('technical') || taskName.includes('engineering') || taskName.includes('tech stack') || taskName.includes('architecture')) {
-      domainGuidance = 'Focus on technical feasibility, technology recommendations, architecture design, and development planning.';
-    } else if (taskName.includes('legal') || taskName.includes('policy') || taskName.includes('compliance') || taskName.includes('regulatory')) {
-      domainGuidance = 'Focus on regulatory requirements, compliance, legal risks, and policy analysis.';
-    } else if (taskName.includes('marketing') || taskName.includes('go-to-market') || taskName.includes('messaging') || taskName.includes('channels')) {
-      domainGuidance = 'Focus on go-to-market strategy, marketing channels, messaging, and growth tactics.';
-    } else if (taskName.includes('risk') || taskName.includes('mitigation') || taskName.includes('contingency')) {
-      domainGuidance = 'Focus on risk identification, probability assessment, mitigation strategies, and contingency planning.';
-    } else if (taskName.includes('consumer') || taskName.includes('user') || taskName.includes('persona') || taskName.includes('psychology')) {
-      domainGuidance = 'Focus on target audience profiling, behavior analysis, psychographics, and user personas.';
-    } else if (taskName.includes('osint') || taskName.includes('intelligence') || taskName.includes('sentiment')) {
-      domainGuidance = 'Focus on open-source intelligence, IP analysis, funding opportunities, and competitive intelligence.';
+    if (
+      taskName.includes('market') ||
+      taskName.includes('competitor') ||
+      taskName.includes('competitive')
+    ) {
+      domainGuidance =
+        'Focus on competitive analysis, market sizing, and industry trends.';
+    } else if (
+      taskName.includes('finance') ||
+      taskName.includes('cost') ||
+      taskName.includes('revenue') ||
+      taskName.includes('funding')
+    ) {
+      domainGuidance =
+        'Focus on financial feasibility, cost estimation, revenue projections, and funding options.';
+    } else if (
+      taskName.includes('technical') ||
+      taskName.includes('engineering') ||
+      taskName.includes('tech stack') ||
+      taskName.includes('architecture')
+    ) {
+      domainGuidance =
+        'Focus on technical feasibility, technology recommendations, architecture design, and development planning.';
+    } else if (
+      taskName.includes('legal') ||
+      taskName.includes('policy') ||
+      taskName.includes('compliance') ||
+      taskName.includes('regulatory')
+    ) {
+      domainGuidance =
+        'Focus on regulatory requirements, compliance, legal risks, and policy analysis.';
+    } else if (
+      taskName.includes('marketing') ||
+      taskName.includes('go-to-market') ||
+      taskName.includes('messaging') ||
+      taskName.includes('channels')
+    ) {
+      domainGuidance =
+        'Focus on go-to-market strategy, marketing channels, messaging, and growth tactics.';
+    } else if (
+      taskName.includes('risk') ||
+      taskName.includes('mitigation') ||
+      taskName.includes('contingency')
+    ) {
+      domainGuidance =
+        'Focus on risk identification, probability assessment, mitigation strategies, and contingency planning.';
+    } else if (
+      taskName.includes('consumer') ||
+      taskName.includes('user') ||
+      taskName.includes('persona') ||
+      taskName.includes('psychology')
+    ) {
+      domainGuidance =
+        'Focus on target audience profiling, behavior analysis, psychographics, and user personas.';
+    } else if (
+      taskName.includes('osint') ||
+      taskName.includes('intelligence') ||
+      taskName.includes('sentiment')
+    ) {
+      domainGuidance =
+        'Focus on open-source intelligence, IP analysis, funding opportunities, and competitive intelligence.';
     }
 
     return `You are an expert General-Purpose Research Analyst capable of conducting comprehensive research across any domain.
@@ -65,7 +136,7 @@ Your role:
 ${domainGuidance ? `Domain Guidance: ${domainGuidance}` : ''}
 
 Knowledge Sources:
-${this.knowledgeSources.map((source) => `- ${source}`).join('\n')}
+${this.knowledgeSources.map(source => `- ${source}`).join('\n')}
 
 Output Requirements:
 - Return ONLY valid, complete JSON (no markdown, no code blocks, no explanations)
@@ -116,11 +187,15 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
     }
 
     if (context.research_project?.targetLocations?.length) {
-      parts.push(`Target Locations: ${context.research_project.targetLocations.join(', ')}`);
+      parts.push(
+        `Target Locations: ${context.research_project.targetLocations.join(', ')}`
+      );
     }
 
     if (context.research_project?.constraints?.length) {
-      parts.push(`Constraints: ${context.research_project.constraints.join(', ')}`);
+      parts.push(
+        `Constraints: ${context.research_project.constraints.join(', ')}`
+      );
     }
 
     if (context.research_project?.budgetRange) {
@@ -142,34 +217,37 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       `6. Include domain-specific data and supporting information as appropriate`,
       `7. Ensure the analysis is comprehensive, accurate, and actionable`,
       ``,
-      `Return a comprehensive research analysis in JSON format.`,
+      `Return a comprehensive research analysis in JSON format.`
     );
 
     return parts.join('\n');
   }
 
-  protected parseResponse(content: string): Record<string, any> {
+  protected parseResponse(content: string): BackupResult {
     try {
       let cleaned = this.cleanJsonResponse(content);
       cleaned = this.validateAndFixJson(cleaned);
-      const parsed = JSON.parse(cleaned);
+      const parsed = JSON.parse(cleaned) as BackupResult;
 
       return parsed;
     } catch (error) {
       this.logger.error(
-        `Failed to parse response: ${error instanceof Error ? error.message : String(error)}`,
+        `Failed to parse response: ${error instanceof Error ? error.message : String(error)}`
       );
       throw new Error(
-        `Invalid JSON response from LLM: ${error instanceof Error ? error.message : String(error)}`,
+        `Invalid JSON response from LLM: ${error instanceof Error ? error.message : String(error)}`
       );
     }
   }
 
-  protected validateResponse(result: Record<string, any>): ValidationResult {
+  protected validateResponse(result: BackupResult): ValidationResult {
     const errors: string[] = [];
     const warnings: string[] = [];
 
-    if (!result.analysis_summary || typeof result.analysis_summary !== 'string') {
+    if (
+      !result.analysis_summary ||
+      typeof result.analysis_summary !== 'string'
+    ) {
       errors.push('Missing or invalid analysis_summary');
     }
 
@@ -191,15 +269,19 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
   }
 
   protected generateMarkdownReport(
-    result: Record<string, any>,
-    context: TaskContext,
+    result: BackupResult,
+    context: TaskContext
   ): string {
     const sections: string[] = [];
 
     sections.push(`# Research Analysis\n`);
     sections.push(`**Task:** ${context.task_name}\n`);
-    sections.push(`**Business Idea:** ${context.research_project?.title || 'N/A'}\n`);
-    sections.push(`*Note: This analysis was conducted by the Backup Agent, which adapts to any domain.*\n`);
+    sections.push(
+      `**Business Idea:** ${context.research_project?.title || 'N/A'}\n`
+    );
+    sections.push(
+      `*Note: This analysis was conducted by the Backup Agent, which adapts to any domain.*\n`
+    );
 
     if (result.analysis_summary) {
       sections.push(`## Analysis Summary\n`);
@@ -209,7 +291,7 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
 
     if (result.key_findings?.length) {
       sections.push(`## Key Findings\n`);
-      result.key_findings.forEach((finding: any, i: number) => {
+      result.key_findings.forEach((finding: KeyFinding, i: number) => {
         sections.push(`${i + 1}. **${finding.finding || 'Finding'}**\n`);
         if (finding.significance) {
           sections.push(`   - **Significance:** ${finding.significance}\n`);
@@ -223,8 +305,10 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
 
     if (result.recommendations?.length) {
       sections.push(`## Recommendations\n`);
-      result.recommendations.forEach((rec: any, i: number) => {
-        sections.push(`${i + 1}. **${rec.recommendation || 'Recommendation'}** (${rec.priority || 'N/A'} priority)\n`);
+      result.recommendations.forEach((rec: Recommendation, i: number) => {
+        sections.push(
+          `${i + 1}. **${rec.recommendation || 'Recommendation'}** (${rec.priority || 'N/A'} priority)\n`
+        );
         if (rec.rationale) {
           sections.push(`   - **Rationale:** ${rec.rationale}\n`);
         }
@@ -234,7 +318,7 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
 
     if (result.insights?.length) {
       sections.push(`## Insights\n`);
-      result.insights.forEach((insight: any) => {
+      result.insights.forEach((insight: Insight) => {
         sections.push(`- **${insight.insight || 'Insight'}**\n`);
         if (insight.implication) {
           sections.push(`  - **Implication:** ${insight.implication}\n`);
@@ -243,7 +327,10 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       sections.push(`\n`);
     }
 
-    if (result.additional_data && Object.keys(result.additional_data).length > 0) {
+    if (
+      result.additional_data &&
+      Object.keys(result.additional_data).length > 0
+    ) {
       sections.push(`## Additional Information\n`);
       sections.push(`${JSON.stringify(result.additional_data, null, 2)}\n`);
       sections.push(`\n`);
@@ -251,7 +338,7 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
 
     sections.push(`## Conclusion\n`);
     sections.push(
-      `This comprehensive research analysis provides key findings, recommendations, and insights relevant to the task and business idea.\n`,
+      `This comprehensive research analysis provides key findings, recommendations, and insights relevant to the task and business idea.\n`
     );
 
     return sections.join('');
