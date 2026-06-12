@@ -1,4 +1,8 @@
 import { IntegrationAIService } from './integration-ai.service';
+import { SynthesisOrchestrator } from './orchestrators/synthesis.orchestrator';
+import { ReportFormatter } from './formatters/report.formatter';
+import { LLMAdapterService } from '../llm/services/llm-adapter.service';
+import { LLMAllProvidersFailedError } from '../llm/errors/llm.errors';
 import type {
   BenchmarkScoresResponse,
   ResearchProjectData,
@@ -352,6 +356,124 @@ describe('IntegrationAIService synthesis metadata', () => {
     );
   });
 
+  it('throws when no completed tasks are found for full synthesis', async () => {
+    dataRepository.loadResearchData.mockResolvedValueOnce({
+      projectData,
+      tasksData: [],
+    });
+
+    await expect(
+      service.synthesizeReportDetailed(projectData.id)
+    ).rejects.toThrow('No completed tasks found for synthesis');
+  });
+
+  it('rethrows and logs when full synthesis fails downstream', async () => {
+    orchestrator.performHolisticAnalysisComponent.mockRejectedValueOnce(
+      new Error('orchestrator exploded')
+    );
+
+    await expect(
+      service.synthesizeReportDetailed(projectData.id)
+    ).rejects.toThrow('orchestrator exploded');
+  });
+
+  it('throws when combined task set is empty for partial synthesis', async () => {
+    dataRepository.combineTasks.mockReturnValueOnce([]);
+
+    await expect(
+      service.synthesizeReportPartialDetailed(projectData.id, [], [])
+    ).rejects.toThrow('No tasks available for synthesis');
+  });
+
+  it('rethrows and logs when partial synthesis fails downstream', async () => {
+    dataRepository.loadProjectData.mockRejectedValueOnce(
+      new Error('project load failed')
+    );
+
+    await expect(
+      service.synthesizeReportPartialDetailed(projectData.id, [taskData], [])
+    ).rejects.toThrow('project load failed');
+  });
+
+  it('keeps the legacy partial API as a markdown-only wrapper', async () => {
+    await expect(
+      service.synthesizeReportPartial(projectData.id, [taskData], [])
+    ).resolves.toContain('## Final Report');
+  });
+
+  it('flags evidence-backed tasks that are missing claim mappings', async () => {
+    dataRepository.loadResearchData.mockResolvedValueOnce({
+      projectData,
+      tasksData: [
+        {
+          ...taskData,
+          resultData: { sources: [{ id: 'src-1' }], claims: [] },
+        },
+      ],
+    });
+
+    const result = await service.synthesizeReportDetailed(projectData.id);
+
+    expect(result.synthesisResults.quality?.findings).toContain(
+      'Some evidence-backed tasks are missing claim mappings.'
+    );
+  });
+
+  it('flags invalid benchmark score values', async () => {
+    benchmarkScoreService.calculateBenchmarkScores.mockResolvedValueOnce({
+      ...benchmarkScores,
+      scores: { ...benchmarkScores.scores, market_viability: -1 },
+    });
+
+    const result = await service.synthesizeReportDetailed(projectData.id);
+
+    expect(result.synthesisResults.quality?.findings).toContain(
+      'Benchmark scores are missing or invalid.'
+    );
+  });
+
+  describe('parallel synthesis component execution', () => {
+    const ORIGINAL = process.env.SYNTHESIS_PARALLEL_COMPONENTS;
+
+    afterEach(() => {
+      if (ORIGINAL === undefined) {
+        delete process.env.SYNTHESIS_PARALLEL_COMPONENTS;
+      } else {
+        process.env.SYNTHESIS_PARALLEL_COMPONENTS = ORIGINAL;
+      }
+    });
+
+    it('runs core components in parallel when the flag is enabled', async () => {
+      process.env.SYNTHESIS_PARALLEL_COMPONENTS = 'true';
+      const parallelService = new IntegrationAIService(
+        dataRepository as unknown as ConstructorParameters<
+          typeof IntegrationAIService
+        >[0],
+        orchestrator as unknown as ConstructorParameters<
+          typeof IntegrationAIService
+        >[1],
+        benchmarkScoreService as unknown as ConstructorParameters<
+          typeof IntegrationAIService
+        >[2],
+        reportFormatter as unknown as ConstructorParameters<
+          typeof IntegrationAIService
+        >[3]
+      );
+
+      const result = await parallelService.synthesizeReportDetailed(
+        projectData.id
+      );
+
+      expect(
+        orchestrator.performHolisticAnalysisComponent
+      ).toHaveBeenCalledTimes(1);
+      expect(
+        orchestrator.generateExecutiveSummaryComponent
+      ).toHaveBeenCalledTimes(1);
+      expect(result.synthesisResults.quality?.status).toBe('passed');
+    });
+  });
+
   it('returns detailed metadata for partial synthesis and stores refreshed scores', async () => {
     const updatedTask = { ...taskData, id: 'updated-task' };
     const cachedTask = { ...taskData, id: 'cached-task', taskId: 'ST-002' };
@@ -368,5 +490,94 @@ describe('IntegrationAIService synthesis metadata', () => {
     );
     expect(result.synthesisResults.quality?.status).toBe('passed');
     expect(benchmarkScoreService.storeBenchmarkScores).not.toHaveBeenCalled();
+  });
+});
+
+describe('IntegrationAIService with real synthesis orchestrator', () => {
+  const ORIGINAL_ENV = process.env;
+
+  afterEach(() => {
+    process.env = ORIGINAL_ENV;
+    jest.useRealTimers();
+  });
+
+  it('marks quality passed when holistic recovers from transient provider exhaustion', async () => {
+    jest.useFakeTimers();
+    process.env = { ...ORIGINAL_ENV };
+    process.env.SYNTHESIS_LLM_MAX_RETRIES = '3';
+    process.env.SYNTHESIS_LLM_RETRY_BASE_DELAY_MS = '100';
+    process.env.SYNTHESIS_LLM_RETRY_MAX_DELAY_MS = '500';
+
+    const dataRepository = {
+      loadResearchData: jest.fn().mockResolvedValue({
+        projectData,
+        tasksData: [taskData],
+      }),
+      loadProjectData: jest.fn().mockResolvedValue(projectData),
+      combineTasks: jest.fn(),
+    };
+    const llmAdapter = { chat: jest.fn() };
+    const transient = new LLMAllProvidersFailedError([
+      { provider: 'google', error: new Error('keys exhausted') },
+    ]);
+    const holisticPayload = {
+      gaps: [],
+      cross_references: [
+        {
+          from_section: 'Market Analysis',
+          to_section: 'Market Analysis',
+          reason: 'Shared demand signal',
+        },
+      ],
+      thematic_connections: [
+        { theme: 'Market pull', related_sections: ['Market Analysis'] },
+      ],
+      coherence_issues: [],
+    };
+    const executiveSummary = [
+      'This executive summary synthesizes the completed research tasks into a coherent narrative',
+      'with enough detail to support strategic planning, stakeholder alignment, and downstream',
+      'benchmark interpretation while highlighting the strongest evidence-backed conclusions',
+      'from the market analysis workstream and its implications for near-term execution.',
+    ].join(' ');
+    const nextSteps = [
+      'The recommended next steps sequence discovery validation, pilot design, and phased',
+      'implementation planning so the team can convert research findings into an actionable',
+      'roadmap with measurable milestones, explicit owner assignments, and clear success',
+      'criteria for each launch gate across the next three quarters of product delivery.',
+    ].join(' ');
+
+    llmAdapter.chat
+      .mockRejectedValueOnce(transient)
+      .mockResolvedValueOnce({ content: JSON.stringify(holisticPayload) })
+      .mockResolvedValueOnce({ content: executiveSummary })
+      .mockResolvedValueOnce({ content: nextSteps });
+
+    const benchmarkScoreService = {
+      calculateBenchmarkScores: jest.fn().mockResolvedValue(benchmarkScores),
+      storeBenchmarkScores: jest.fn().mockResolvedValue(undefined),
+    };
+
+    const service = new IntegrationAIService(
+      dataRepository as unknown as ConstructorParameters<
+        typeof IntegrationAIService
+      >[0],
+      new SynthesisOrchestrator(llmAdapter as unknown as LLMAdapterService),
+      benchmarkScoreService as unknown as ConstructorParameters<
+        typeof IntegrationAIService
+      >[2],
+      new ReportFormatter()
+    );
+
+    const promise = service.synthesizeReportDetailed(projectData.id);
+    await jest.runAllTimersAsync();
+    const result = await promise;
+
+    expect(llmAdapter.chat).toHaveBeenCalledTimes(4);
+    expect(result.synthesisResults.components?.holisticAnalysis.status).toBe(
+      'success'
+    );
+    expect(result.synthesisResults.quality?.status).toBe('passed');
+    expect(result.markdownReport).toContain('Executive Summary');
   });
 });
