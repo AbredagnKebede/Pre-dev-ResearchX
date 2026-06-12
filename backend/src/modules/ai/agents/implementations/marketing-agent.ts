@@ -4,6 +4,62 @@ import { ValidationResult } from '../base/base-expert-agent.interface';
 import { LLMAdapterService } from '../../llm/services/llm-adapter.service';
 import { MARKETING_AGENT } from '../agent.definitions';
 
+interface LaunchPhase {
+  phase?: string;
+  duration?: string;
+  objectives?: string[];
+  tactics?: string[];
+}
+
+interface MarketingChannel {
+  channel?: string;
+  priority?: string;
+  rationale?: string;
+  expected_roi?: string;
+  tactics?: string[];
+}
+
+interface GrowthTactic {
+  tactic?: string;
+  description?: string;
+  channel?: string;
+  expected_outcome?: string;
+}
+
+interface BudgetByChannel {
+  channel?: string;
+  percentage?: number | string;
+  rationale?: string;
+}
+
+interface BudgetByPhase {
+  phase?: string;
+  percentage?: number | string;
+}
+
+interface MarketingResult {
+  go_to_market_strategy?: {
+    positioning?: string;
+    target_segments?: string[];
+    launch_phases?: LaunchPhase[];
+    key_milestones?: string[];
+  };
+  marketing_channels?: MarketingChannel[];
+  messaging_framework?: {
+    value_proposition?: string;
+    key_messages?: string[];
+    differentiation?: string;
+    tone_of_voice?: string;
+  };
+  growth_tactics?: GrowthTactic[];
+  budget_allocation?: {
+    total_budget_guidance?: string;
+    by_channel?: BudgetByChannel[];
+    by_phase?: BudgetByPhase[];
+  };
+  [key: string]: unknown;
+}
+
 /**
  * Marketing AI Agent
  *
@@ -22,11 +78,11 @@ export class MarketingAgent extends BaseExpertAgent {
           maxRetries: 3,
         },
       },
-      llmAdapter,
+      llmAdapter
     );
   }
 
-  protected buildSystemPrompt(_context: TaskContext): string {
+  protected buildSystemPrompt(): string {
     return `You are an expert Marketing Strategist specializing in go-to-market strategy, channel selection, and growth tactics.
 
 Your role:
@@ -37,7 +93,7 @@ Your role:
 5. Suggest budget allocation across channels and activities
 
 Knowledge Sources:
-${this.knowledgeSources.map((source) => `- ${source}`).join('\n')}
+${this.knowledgeSources.map(source => `- ${source}`).join('\n')}
 
 Output Requirements:
 - Return ONLY valid, complete JSON (no markdown, no code blocks, no explanations)
@@ -115,7 +171,9 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
     }
 
     if (context.research_project?.targetLocations?.length) {
-      parts.push(`Target Locations: ${context.research_project.targetLocations.join(', ')}`);
+      parts.push(
+        `Target Locations: ${context.research_project.targetLocations.join(', ')}`
+      );
     }
 
     if (context.research_project?.budgetRange) {
@@ -132,42 +190,51 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       `5. Suggest budget allocation by channel and phase`,
       `6. Align with industry and target audience`,
       ``,
-      `Return a comprehensive marketing strategy analysis in JSON format.`,
+      `Return a comprehensive marketing strategy analysis in JSON format.`
     );
 
     return parts.join('\n');
   }
 
-  protected parseResponse(content: string): Record<string, any> {
+  protected parseResponse(content: string): MarketingResult {
     try {
       let cleaned = this.cleanJsonResponse(content);
       cleaned = this.validateAndFixJson(cleaned);
-      const parsed = JSON.parse(cleaned);
+      const parsed = JSON.parse(cleaned) as MarketingResult;
 
       return parsed;
     } catch (error) {
       this.logger.error(
-        `Failed to parse response: ${error instanceof Error ? error.message : String(error)}`,
+        `Failed to parse response: ${error instanceof Error ? error.message : String(error)}`
       );
       throw new Error(
-        `Invalid JSON response from LLM: ${error instanceof Error ? error.message : String(error)}`,
+        `Invalid JSON response from LLM: ${error instanceof Error ? error.message : String(error)}`
       );
     }
   }
 
-  protected validateResponse(result: Record<string, any>): ValidationResult {
+  protected validateResponse(result: MarketingResult): ValidationResult {
     const errors: string[] = [];
     const warnings: string[] = [];
 
-    if (!result.go_to_market_strategy || typeof result.go_to_market_strategy !== 'object') {
+    if (
+      !result.go_to_market_strategy ||
+      typeof result.go_to_market_strategy !== 'object'
+    ) {
       errors.push('Missing or invalid go_to_market_strategy object');
     }
 
-    if (!result.marketing_channels || !Array.isArray(result.marketing_channels)) {
+    if (
+      !result.marketing_channels ||
+      !Array.isArray(result.marketing_channels)
+    ) {
       errors.push('Missing or invalid marketing_channels array');
     }
 
-    if (!result.messaging_framework || typeof result.messaging_framework !== 'object') {
+    if (
+      !result.messaging_framework ||
+      typeof result.messaging_framework !== 'object'
+    ) {
       errors.push('Missing or invalid messaging_framework object');
     }
 
@@ -175,7 +242,10 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       warnings.push('Growth tactics not provided or invalid');
     }
 
-    if (!result.budget_allocation || typeof result.budget_allocation !== 'object') {
+    if (
+      !result.budget_allocation ||
+      typeof result.budget_allocation !== 'object'
+    ) {
       warnings.push('Budget allocation not provided or invalid');
     }
 
@@ -187,14 +257,16 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
   }
 
   protected generateMarkdownReport(
-    result: Record<string, any>,
-    context: TaskContext,
+    result: MarketingResult,
+    context: TaskContext
   ): string {
     const sections: string[] = [];
 
     sections.push(`# Marketing Strategy Analysis\n`);
     sections.push(`**Task:** ${context.task_name}\n`);
-    sections.push(`**Business Idea:** ${context.research_project?.title || 'N/A'}\n`);
+    sections.push(
+      `**Business Idea:** ${context.research_project?.title || 'N/A'}\n`
+    );
 
     if (result.go_to_market_strategy) {
       sections.push(`## Go-to-Market Strategy\n`);
@@ -203,12 +275,16 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
         sections.push(`- **Positioning:** ${gtm.positioning}\n`);
       }
       if (gtm.target_segments?.length) {
-        sections.push(`- **Target Segments:** ${gtm.target_segments.join(', ')}\n`);
+        sections.push(
+          `- **Target Segments:** ${gtm.target_segments.join(', ')}\n`
+        );
       }
       if (gtm.launch_phases?.length) {
         sections.push(`\n### Launch Phases\n`);
-        gtm.launch_phases.forEach((phase: any) => {
-          sections.push(`#### ${phase.phase || 'Phase'} (${phase.duration || 'TBD'})\n`);
+        gtm.launch_phases.forEach((phase: LaunchPhase) => {
+          sections.push(
+            `#### ${phase.phase || 'Phase'} (${phase.duration || 'TBD'})\n`
+          );
           if (phase.objectives?.length) {
             phase.objectives.forEach((o: string) => sections.push(`- ${o}\n`));
           }
@@ -227,10 +303,13 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
 
     if (result.marketing_channels?.length) {
       sections.push(`## Marketing Channels\n`);
-      result.marketing_channels.forEach((ch: any) => {
-        sections.push(`### ${ch.channel || 'Channel'} (${ch.priority || 'N/A'} priority)\n`);
+      result.marketing_channels.forEach((ch: MarketingChannel) => {
+        sections.push(
+          `### ${ch.channel || 'Channel'} (${ch.priority || 'N/A'} priority)\n`
+        );
         if (ch.rationale) sections.push(`- **Rationale:** ${ch.rationale}\n`);
-        if (ch.expected_roi) sections.push(`- **Expected ROI:** ${ch.expected_roi}\n`);
+        if (ch.expected_roi)
+          sections.push(`- **Expected ROI:** ${ch.expected_roi}\n`);
         if (ch.tactics?.length) {
           sections.push(`- **Tactics:** ${ch.tactics.join(', ')}\n`);
         }
@@ -259,11 +338,12 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
 
     if (result.growth_tactics?.length) {
       sections.push(`## Growth Tactics\n`);
-      result.growth_tactics.forEach((t: any, i: number) => {
+      result.growth_tactics.forEach((t: GrowthTactic, i: number) => {
         sections.push(`${i + 1}. **${t.tactic || 'Tactic'}**\n`);
         if (t.description) sections.push(`   - ${t.description}\n`);
         if (t.channel) sections.push(`   - Channel: ${t.channel}\n`);
-        if (t.expected_outcome) sections.push(`   - Expected Outcome: ${t.expected_outcome}\n`);
+        if (t.expected_outcome)
+          sections.push(`   - Expected Outcome: ${t.expected_outcome}\n`);
       });
       sections.push(`\n`);
     }
@@ -272,18 +352,24 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       sections.push(`## Budget Allocation\n`);
       const ba = result.budget_allocation;
       if (ba.total_budget_guidance) {
-        sections.push(`- **Total Budget Guidance:** ${ba.total_budget_guidance}\n`);
+        sections.push(
+          `- **Total Budget Guidance:** ${ba.total_budget_guidance}\n`
+        );
       }
       if (ba.by_channel?.length) {
         sections.push(`\n### By Channel\n`);
-        ba.by_channel.forEach((c: any) => {
-          sections.push(`- **${c.channel || 'Channel'}:** ${c.percentage ?? 'N/A'}${typeof c.percentage === 'number' ? '%' : ''} — ${c.rationale || ''}\n`);
+        ba.by_channel.forEach((c: BudgetByChannel) => {
+          sections.push(
+            `- **${c.channel || 'Channel'}:** ${c.percentage ?? 'N/A'}${typeof c.percentage === 'number' ? '%' : ''} — ${c.rationale || ''}\n`
+          );
         });
       }
       if (ba.by_phase?.length) {
         sections.push(`\n### By Phase\n`);
-        ba.by_phase.forEach((p: any) => {
-          sections.push(`- **${p.phase || 'Phase'}:** ${p.percentage ?? 'N/A'}%\n`);
+        ba.by_phase.forEach((p: BudgetByPhase) => {
+          sections.push(
+            `- **${p.phase || 'Phase'}:** ${p.percentage ?? 'N/A'}%\n`
+          );
         });
       }
       sections.push(`\n`);
@@ -291,7 +377,7 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
 
     sections.push(`## Conclusion\n`);
     sections.push(
-      `The marketing strategy analysis provides go-to-market plan, channel mix, messaging, growth tactics, and budget allocation to support launch and scale.\n`,
+      `The marketing strategy analysis provides go-to-market plan, channel mix, messaging, growth tactics, and budget allocation to support launch and scale.\n`
     );
 
     return sections.join('');
