@@ -4,6 +4,45 @@ import { ValidationResult } from '../base/base-expert-agent.interface';
 import { LLMAdapterService } from '../../llm/services/llm-adapter.service';
 import { OSINT_AGENT } from '../agent.definitions';
 
+interface FundingOpportunity {
+  name?: string;
+  type?: string;
+  amount_or_description?: string;
+  eligibility?: string;
+  deadline_or_timing?: string;
+}
+
+interface OsintResult {
+  ip_analysis?: {
+    patent_landscape_summary?: string;
+    key_players?: string[];
+    white_spaces?: string[];
+    trademark_considerations?: string[];
+    prior_art_notes?: string;
+  };
+  funding_opportunities?: FundingOpportunity[];
+  hiring_signals?: {
+    competitor_hiring_trends?: string;
+    skills_in_demand?: string[];
+    key_roles_observed?: string[];
+    implications?: string;
+  };
+  sentiment_analysis?: {
+    overall_sentiment?: string;
+    social_mentions_summary?: string;
+    key_themes?: string[];
+    concerns_or_criticism?: string[];
+    opportunities_from_sentiment?: string[];
+  };
+  competitive_intelligence?: {
+    competitor_activity_summary?: string;
+    market_moves?: string[];
+    partnerships_or_acquisitions?: string[];
+    key_insights?: string[];
+  };
+  [key: string]: unknown;
+}
+
 /**
  * OSINT AI Agent (Premium+)
  *
@@ -24,11 +63,11 @@ export class OsintAgent extends BaseExpertAgent {
           maxRetries: 3,
         },
       },
-      llmAdapter,
+      llmAdapter
     );
   }
 
-  protected buildSystemPrompt(_context: TaskContext): string {
+  protected buildSystemPrompt(): string {
     return `You are an expert Open-Source Intelligence (OSINT) Analyst specializing in public data analysis for business research.
 
 Your role:
@@ -39,7 +78,7 @@ Your role:
 5. Synthesize competitive intelligence from open sources
 
 Knowledge Sources:
-${this.knowledgeSources.map((source) => `- ${source}`).join('\n')}
+${this.knowledgeSources.map(source => `- ${source}`).join('\n')}
 
 Output Requirements:
 - Return ONLY valid, complete JSON (no markdown, no code blocks, no explanations)
@@ -100,7 +139,9 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
     }
 
     if (context.research_project?.targetLocations?.length) {
-      parts.push(`Target Locations: ${context.research_project.targetLocations.join(', ')}`);
+      parts.push(
+        `Target Locations: ${context.research_project.targetLocations.join(', ')}`
+      );
     }
 
     parts.push(
@@ -113,30 +154,30 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       `5. Synthesize competitive intelligence (competitor activity, market moves)`,
       `6. Use only open-source and publicly available information`,
       ``,
-      `Return a comprehensive OSINT analysis in JSON format.`,
+      `Return a comprehensive OSINT analysis in JSON format.`
     );
 
     return parts.join('\n');
   }
 
-  protected parseResponse(content: string): Record<string, any> {
+  protected parseResponse(content: string): OsintResult {
     try {
       let cleaned = this.cleanJsonResponse(content);
       cleaned = this.validateAndFixJson(cleaned);
-      const parsed = JSON.parse(cleaned);
+      const parsed = JSON.parse(cleaned) as OsintResult;
 
       return parsed;
     } catch (error) {
       this.logger.error(
-        `Failed to parse response: ${error instanceof Error ? error.message : String(error)}`,
+        `Failed to parse response: ${error instanceof Error ? error.message : String(error)}`
       );
       throw new Error(
-        `Invalid JSON response from LLM: ${error instanceof Error ? error.message : String(error)}`,
+        `Invalid JSON response from LLM: ${error instanceof Error ? error.message : String(error)}`
       );
     }
   }
 
-  protected validateResponse(result: Record<string, any>): ValidationResult {
+  protected validateResponse(result: OsintResult): ValidationResult {
     const errors: string[] = [];
     const warnings: string[] = [];
 
@@ -144,7 +185,10 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       errors.push('Missing or invalid ip_analysis object');
     }
 
-    if (!result.funding_opportunities || !Array.isArray(result.funding_opportunities)) {
+    if (
+      !result.funding_opportunities ||
+      !Array.isArray(result.funding_opportunities)
+    ) {
       warnings.push('Funding opportunities not provided or invalid');
     }
 
@@ -152,11 +196,17 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       warnings.push('Hiring signals not provided or invalid');
     }
 
-    if (!result.sentiment_analysis || typeof result.sentiment_analysis !== 'object') {
+    if (
+      !result.sentiment_analysis ||
+      typeof result.sentiment_analysis !== 'object'
+    ) {
       warnings.push('Sentiment analysis not provided or invalid');
     }
 
-    if (!result.competitive_intelligence || typeof result.competitive_intelligence !== 'object') {
+    if (
+      !result.competitive_intelligence ||
+      typeof result.competitive_intelligence !== 'object'
+    ) {
       warnings.push('Competitive intelligence not provided or invalid');
     }
 
@@ -168,20 +218,24 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
   }
 
   protected generateMarkdownReport(
-    result: Record<string, any>,
-    context: TaskContext,
+    result: OsintResult,
+    context: TaskContext
   ): string {
     const sections: string[] = [];
 
     sections.push(`# OSINT Analysis\n`);
     sections.push(`**Task:** ${context.task_name}\n`);
-    sections.push(`**Business Idea:** ${context.research_project?.title || 'N/A'}\n`);
+    sections.push(
+      `**Business Idea:** ${context.research_project?.title || 'N/A'}\n`
+    );
 
     if (result.ip_analysis) {
       sections.push(`## IP Analysis\n`);
       const ip = result.ip_analysis;
       if (ip.patent_landscape_summary) {
-        sections.push(`- **Patent Landscape:** ${ip.patent_landscape_summary}\n`);
+        sections.push(
+          `- **Patent Landscape:** ${ip.patent_landscape_summary}\n`
+        );
       }
       if (ip.key_players?.length) {
         sections.push(`- **Key Players:** ${ip.key_players.join(', ')}\n`);
@@ -190,7 +244,9 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
         sections.push(`- **White Spaces:** ${ip.white_spaces.join(', ')}\n`);
       }
       if (ip.trademark_considerations?.length) {
-        sections.push(`- **Trademark Considerations:** ${ip.trademark_considerations.join(', ')}\n`);
+        sections.push(
+          `- **Trademark Considerations:** ${ip.trademark_considerations.join(', ')}\n`
+        );
       }
       if (ip.prior_art_notes) {
         sections.push(`- **Prior Art Notes:** ${ip.prior_art_notes}\n`);
@@ -200,12 +256,19 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
 
     if (result.funding_opportunities?.length) {
       sections.push(`## Funding Opportunities\n`);
-      result.funding_opportunities.forEach((f: any, i: number) => {
-        sections.push(`${i + 1}. **${f.name || 'Opportunity'}** (${f.type || 'N/A'})\n`);
-        if (f.amount_or_description) sections.push(`   - ${f.amount_or_description}\n`);
-        if (f.eligibility) sections.push(`   - Eligibility: ${f.eligibility}\n`);
-        if (f.deadline_or_timing) sections.push(`   - Timing: ${f.deadline_or_timing}\n`);
-      });
+      result.funding_opportunities.forEach(
+        (f: FundingOpportunity, i: number) => {
+          sections.push(
+            `${i + 1}. **${f.name || 'Opportunity'}** (${f.type || 'N/A'})\n`
+          );
+          if (f.amount_or_description)
+            sections.push(`   - ${f.amount_or_description}\n`);
+          if (f.eligibility)
+            sections.push(`   - Eligibility: ${f.eligibility}\n`);
+          if (f.deadline_or_timing)
+            sections.push(`   - Timing: ${f.deadline_or_timing}\n`);
+        }
+      );
       sections.push(`\n`);
     }
 
@@ -213,13 +276,19 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       sections.push(`## Hiring Signals\n`);
       const hs = result.hiring_signals;
       if (hs.competitor_hiring_trends) {
-        sections.push(`- **Competitor Hiring Trends:** ${hs.competitor_hiring_trends}\n`);
+        sections.push(
+          `- **Competitor Hiring Trends:** ${hs.competitor_hiring_trends}\n`
+        );
       }
       if (hs.skills_in_demand?.length) {
-        sections.push(`- **Skills in Demand:** ${hs.skills_in_demand.join(', ')}\n`);
+        sections.push(
+          `- **Skills in Demand:** ${hs.skills_in_demand.join(', ')}\n`
+        );
       }
       if (hs.key_roles_observed?.length) {
-        sections.push(`- **Key Roles Observed:** ${hs.key_roles_observed.join(', ')}\n`);
+        sections.push(
+          `- **Key Roles Observed:** ${hs.key_roles_observed.join(', ')}\n`
+        );
       }
       if (hs.implications) {
         sections.push(`- **Implications:** ${hs.implications}\n`);
@@ -241,10 +310,14 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       }
       if (sa.concerns_or_criticism?.length) {
         sections.push(`- **Concerns/Criticism:**\n`);
-        sa.concerns_or_criticism.forEach((c: string) => sections.push(`  - ${c}\n`));
+        sa.concerns_or_criticism.forEach((c: string) =>
+          sections.push(`  - ${c}\n`)
+        );
       }
       if (sa.opportunities_from_sentiment?.length) {
-        sections.push(`- **Opportunities:** ${sa.opportunities_from_sentiment.join(', ')}\n`);
+        sections.push(
+          `- **Opportunities:** ${sa.opportunities_from_sentiment.join(', ')}\n`
+        );
       }
       sections.push(`\n`);
     }
@@ -253,13 +326,17 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       sections.push(`## Competitive Intelligence\n`);
       const ci = result.competitive_intelligence;
       if (ci.competitor_activity_summary) {
-        sections.push(`- **Competitor Activity:** ${ci.competitor_activity_summary}\n`);
+        sections.push(
+          `- **Competitor Activity:** ${ci.competitor_activity_summary}\n`
+        );
       }
       if (ci.market_moves?.length) {
         sections.push(`- **Market Moves:** ${ci.market_moves.join(', ')}\n`);
       }
       if (ci.partnerships_or_acquisitions?.length) {
-        sections.push(`- **Partnerships/Acquisitions:** ${ci.partnerships_or_acquisitions.join(', ')}\n`);
+        sections.push(
+          `- **Partnerships/Acquisitions:** ${ci.partnerships_or_acquisitions.join(', ')}\n`
+        );
       }
       if (ci.key_insights?.length) {
         sections.push(`- **Key Insights:**\n`);
@@ -269,7 +346,7 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
 
     sections.push(`\n## Conclusion\n`);
     sections.push(
-      `The OSINT analysis synthesizes IP landscape, funding opportunities, hiring signals, sentiment, and competitive intelligence from open sources.\n`,
+      `The OSINT analysis synthesizes IP landscape, funding opportunities, hiring signals, sentiment, and competitive intelligence from open sources.\n`
     );
 
     return sections.join('');
