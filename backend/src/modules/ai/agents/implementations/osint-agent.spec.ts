@@ -10,27 +10,39 @@ describe('OsintAgent output contract', () => {
       OsintAgent,
       {
         ip_analysis: {
-          patent_landscape_summary: 'Comparable workflow patents cluster around retrieval and synthesis.',
+          patent_landscape_summary:
+            'Comparable workflow patents cluster around retrieval and synthesis.',
           key_players: ['Acme Labs'],
           white_spaces: ['SMB workflow orchestration'],
           trademark_considerations: ['Run clearance search before launch'],
           prior_art_notes: 'Prior art exists around generic AI summaries.',
         },
-        funding_opportunities: [{ name: 'Startup grant', type: 'grant', amount_or_description: '$50k' }],
+        funding_opportunities: [
+          {
+            name: 'Startup grant',
+            type: 'grant',
+            amount_or_description: '$50k',
+          },
+        ],
         hiring_signals: {
-          competitor_hiring_trends: 'Competitors are hiring AI platform engineers.',
+          competitor_hiring_trends:
+            'Competitors are hiring AI platform engineers.',
           skills_in_demand: ['LLM orchestration'],
           key_roles_observed: ['AI engineer'],
           implications: 'Talent competition is material.',
         },
-        sentiment_analysis: { overall_sentiment: 'mixed', social_mentions_summary: 'Positive around automation.' },
+        sentiment_analysis: {
+          overall_sentiment: 'mixed',
+          social_mentions_summary: 'Positive around automation.',
+        },
         competitive_intelligence: {
-          competitor_activity_summary: 'Competitors are expanding integrations.',
+          competitor_activity_summary:
+            'Competitors are expanding integrations.',
           market_moves: ['new AI workflow bundles'],
           key_insights: ['Partnerships are a differentiator'],
         },
       },
-      'OSINT Analysis',
+      'OSINT Analysis'
     );
   });
 
