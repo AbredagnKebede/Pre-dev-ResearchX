@@ -4,6 +4,7 @@ import { LLMModule } from '../ai/llm/llm.module';
 import { DeadLetterController } from './dead-letter.controller';
 import { DeadLetterService } from './dead-letter.service';
 import { KeyPoolAdminController } from './key-pool-admin.controller';
+import { AdminGuard } from './guards/admin.guard';
 
 /**
  * `LLMModule` is imported so the keypool admin controller can inject
@@ -15,7 +16,7 @@ import { KeyPoolAdminController } from './key-pool-admin.controller';
 @Module({
   imports: [QueuesModule, LLMModule],
   controllers: [DeadLetterController, KeyPoolAdminController],
-  providers: [DeadLetterService],
+  providers: [DeadLetterService, AdminGuard],
   exports: [DeadLetterService],
 })
 export class AdminModule {}
