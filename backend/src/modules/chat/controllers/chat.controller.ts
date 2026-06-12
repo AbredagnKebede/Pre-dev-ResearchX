@@ -46,7 +46,7 @@ export class ChatController {
   async sendMessage(
     @Param('id') researchProjectId: string,
     @CurrentUser('id') userId: string,
-    @Body() dto: SendChatMessageDto,
+    @Body() dto: SendChatMessageDto
   ): Promise<ChatResponseDto> {
     return this.chatService.sendMessage(researchProjectId, userId, dto);
   }
@@ -58,13 +58,13 @@ export class ChatController {
   async getChatHistory(
     @Param('id') researchProjectId: string,
     @CurrentUser('id') userId: string,
-    @Query() query: ChatHistoryQueryDto,
+    @Query() query: ChatHistoryQueryDto
   ): Promise<PaginatedChatHistoryDto> {
     return this.chatService.getChatHistory(
       researchProjectId,
       userId,
       query.page,
-      query.limit,
+      query.limit
     );
   }
 
@@ -78,7 +78,7 @@ export class ChatController {
   })
   async clearChatHistory(
     @Param('id') researchProjectId: string,
-    @CurrentUser('id') userId: string,
+    @CurrentUser('id') userId: string
   ): Promise<{ success: true }> {
     await this.chatService.clearChatHistory(researchProjectId, userId);
     return { success: true };
