@@ -25,11 +25,25 @@ describe('LegalPolicyAgent output contract', () => {
             status_guidance: 'Complete before pilot',
           },
         ],
-        legal_risks: [{ risk: 'Unclear data retention', severity: 'medium', mitigation: 'Publish policy' }],
-        permits_licenses: [{ name: 'Business license', issuing_authority: 'local authority' }],
-        data_privacy_requirements: [{ requirement: 'Data subject request workflow', framework: 'GDPR', action_items: ['Build export path'] }],
+        legal_risks: [
+          {
+            risk: 'Unclear data retention',
+            severity: 'medium',
+            mitigation: 'Publish policy',
+          },
+        ],
+        permits_licenses: [
+          { name: 'Business license', issuing_authority: 'local authority' },
+        ],
+        data_privacy_requirements: [
+          {
+            requirement: 'Data subject request workflow',
+            framework: 'GDPR',
+            action_items: ['Build export path'],
+          },
+        ],
       },
-      'Legal & Policy Analysis',
+      'Legal & Policy Analysis'
     );
   });
 
