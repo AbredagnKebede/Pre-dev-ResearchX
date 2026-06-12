@@ -70,12 +70,10 @@ export class IntegrationAIService {
     );
 
     try {
-      // Step 1: Load research project data
       const projectData =
         await this.dataRepository.loadProjectData(researchProjectId);
 
-      // Step 2: Combine updated and cached tasks
-      // Updated tasks take precedence (they're the refined versions)
+      // Updated tasks take precedence over cached ones (refined versions win).
       const allTasksData = this.dataRepository.combineTasks(
         updatedTasks,
         cachedTasks
@@ -89,15 +87,15 @@ export class IntegrationAIService {
         `Combined ${allTasksData.length} tasks (${updatedTasks.length} updated, ${cachedTasks.length} cached)`
       );
 
-      // Step 3: Perform synthesis (recalculate everything since sections changed)
-      // This ensures executive summary and benchmark scores reflect the updated content
+      // Recalculate everything: summary and benchmark scores must reflect the
+      // changed sections, so partial reuse of prior synthesis is unsafe.
       const synthesisResults = await this.performSynthesis(
         projectData,
         allTasksData
       );
 
-      // Step 4: Assemble final report. Benchmark persistence is owned by the
-      // report-version writer because scores are version-scoped.
+      // Benchmark persistence is owned by the report-version writer because
+      // scores are version-scoped.
       const finalReport = this.reportFormatter.assembleFinalReport(
         projectData,
         allTasksData,
@@ -139,7 +137,6 @@ export class IntegrationAIService {
     );
 
     try {
-      // Step 1: Load research data
       const { projectData, tasksData } =
         await this.dataRepository.loadResearchData(researchProjectId);
 
@@ -149,14 +146,13 @@ export class IntegrationAIService {
 
       this.logger.log(`Loaded ${tasksData.length} completed tasks`);
 
-      // Step 2: Perform synthesis
       const synthesisResults = await this.performSynthesis(
         projectData,
         tasksData
       );
 
-      // Step 3: Assemble final report. Benchmark persistence is owned by the
-      // report-version writer because scores are version-scoped.
+      // Benchmark persistence is owned by the report-version writer because
+      // scores are version-scoped.
       const finalReport = this.reportFormatter.assembleFinalReport(
         projectData,
         tasksData,
@@ -191,14 +187,14 @@ export class IntegrationAIService {
     const [holisticAnalysisComponent, executiveSummaryComponent] =
       await this.generateCoreSynthesisComponents(projectData, tasksData);
 
-    // Step 2: Calculate benchmark scores (depends on task data, can run after parallel calls)
+    // Depends only on task data, so it can run after the parallel core calls.
     const benchmarkScores =
       await this.benchmarkScoreService.calculateBenchmarkScores(
         projectData,
         tasksData
       );
 
-    // Step 3: Generate next steps (depends on benchmark scores)
+    // Depends on benchmark scores, so it must run after them.
     const nextStepsComponent =
       await this.synthesisOrchestrator.generateNextStepsComponent(
         projectData,
