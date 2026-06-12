@@ -9,21 +9,37 @@ describe('RiskAnalysisAgent output contract', () => {
     await expectAgentAcceptsValidOutput(
       RiskAnalysisAgent,
       {
-        identified_risks: [{ risk: 'Provider quota exhaustion', likelihood: 'medium', impact: 'high' }],
+        identified_risks: [
+          {
+            risk: 'Provider quota exhaustion',
+            likelihood: 'medium',
+            impact: 'high',
+          },
+        ],
         risk_probability: {
           summary: 'Quota and quality risk are the main launch risks.',
           high_probability_risks: ['provider rate limits'],
           low_probability_high_impact: ['regulatory restriction'],
           overall_risk_level: 'medium',
         },
-        mitigation_strategies: [{ risk: 'Provider quota exhaustion', strategy: 'Budgeted fallbacks' }],
-        contingency_plans: [{ trigger: 'Provider outage', plan: 'Pause low-tier jobs', actions: ['Throttle queue'] }],
+        mitigation_strategies: [
+          { risk: 'Provider quota exhaustion', strategy: 'Budgeted fallbacks' },
+        ],
+        contingency_plans: [
+          {
+            trigger: 'Provider outage',
+            plan: 'Pause low-tier jobs',
+            actions: ['Throttle queue'],
+          },
+        ],
         risk_matrix: {
           description: 'Prioritized by likelihood and impact.',
-          high_priority: [{ risk: 'Quota exhaustion', likelihood: 'medium', impact: 'high' }],
+          high_priority: [
+            { risk: 'Quota exhaustion', likelihood: 'medium', impact: 'high' },
+          ],
         },
       },
-      'Risk Analysis',
+      'Risk Analysis'
     );
   });
 
