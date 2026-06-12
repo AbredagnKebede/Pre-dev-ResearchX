@@ -21,7 +21,7 @@ describe('MarketIntelligenceAgent output contract', () => {
           threats: ['Incumbent bundling'],
         },
       },
-      'Market Intelligence Analysis',
+      'Market Intelligence Analysis'
     );
   });
 
