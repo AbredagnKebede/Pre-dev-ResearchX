@@ -4,9 +4,38 @@ import { ValidationResult } from '../base/base-expert-agent.interface';
 import { LLMAdapterService } from '../../llm/services/llm-adapter.service';
 import { MARKET_INTELLIGENCE_AGENT } from '../agent.definitions';
 
+interface Competitor {
+  name?: string;
+  market_share?: string | number;
+  strengths?: string[];
+  weaknesses?: string[];
+  key_differentiators?: string[];
+}
+
+interface MarketTrend {
+  trend_name?: string;
+  description?: string;
+  impact?: string;
+}
+
+interface MarketIntelligenceResult {
+  competitors?: Competitor[];
+  market_size?: string;
+  growth_rate?: string | number;
+  market_gaps?: string[];
+  trends?: MarketTrend[];
+  swot_analysis?: {
+    strengths?: string[];
+    weaknesses?: string[];
+    opportunities?: string[];
+    threats?: string[];
+  };
+  [key: string]: unknown;
+}
+
 /**
  * Market Intelligence AI Agent
- * 
+ *
  * Specializes in:
  * - Competitive analysis
  * - Market sizing
@@ -27,11 +56,11 @@ export class MarketIntelligenceAgent extends BaseExpertAgent {
           maxRetries: 3,
         },
       },
-      llmAdapter,
+      llmAdapter
     );
   }
 
-  protected buildSystemPrompt(_context: TaskContext): string {
+  protected buildSystemPrompt(): string {
     return `You are an expert Market Intelligence Analyst specializing in competitive analysis, market sizing, and industry trend analysis.
 
 Your role:
@@ -43,7 +72,7 @@ Your role:
 6. Profile competitors with strengths, weaknesses, and market share
 
 Knowledge Sources:
-${this.knowledgeSources.map((source) => `- ${source}`).join('\n')}
+${this.knowledgeSources.map(source => `- ${source}`).join('\n')}
 
 Output Requirements:
 - Return ONLY valid, complete JSON (no markdown, no code blocks, no explanations)
@@ -79,9 +108,7 @@ Output Requirements:
 CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks, no explanations.`;
   }
 
-  protected buildUserPrompt(
-    context: TaskContext,
-  ): string {
+  protected buildUserPrompt(context: TaskContext): string {
     const parts: string[] = [
       `Analyze the market intelligence for the following business idea:`,
       ``,
@@ -95,12 +122,22 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       parts.push(`Industry: ${context.research_project.industry}`);
     }
 
-    if (context.research_project?.targetLocations && context.research_project.targetLocations.length > 0) {
-      parts.push(`Target Locations: ${context.research_project.targetLocations.join(', ')}`);
+    if (
+      context.research_project?.targetLocations &&
+      context.research_project.targetLocations.length > 0
+    ) {
+      parts.push(
+        `Target Locations: ${context.research_project.targetLocations.join(', ')}`
+      );
     }
 
-    if (context.research_project?.constraints && context.research_project.constraints.length > 0) {
-      parts.push(`Constraints: ${context.research_project.constraints.join(', ')}`);
+    if (
+      context.research_project?.constraints &&
+      context.research_project.constraints.length > 0
+    ) {
+      parts.push(
+        `Constraints: ${context.research_project.constraints.join(', ')}`
+      );
     }
 
     parts.push(
@@ -113,36 +150,35 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       `5. Conduct SWOT analysis`,
       `6. Provide actionable insights for competitive positioning`,
       ``,
-      `Return a comprehensive market intelligence analysis in JSON format.`,
+      `Return a comprehensive market intelligence analysis in JSON format.`
     );
 
     return parts.join('\n');
   }
 
-  protected parseResponse(content: string): Record<string, any> {
+  protected parseResponse(content: string): MarketIntelligenceResult {
     try {
       let cleaned = this.cleanJsonResponse(content);
       cleaned = this.validateAndFixJson(cleaned);
-      const parsed = JSON.parse(cleaned);
+      const parsed = JSON.parse(cleaned) as MarketIntelligenceResult;
 
       return parsed;
     } catch (error) {
       this.logger.error(
-        `Failed to parse response: ${error instanceof Error ? error.message : String(error)}`,
+        `Failed to parse response: ${error instanceof Error ? error.message : String(error)}`
       );
       throw new Error(
-        `Invalid JSON response from LLM: ${error instanceof Error ? error.message : String(error)}`,
+        `Invalid JSON response from LLM: ${error instanceof Error ? error.message : String(error)}`
       );
     }
   }
 
   protected validateResponse(
-    result: Record<string, any>,
+    result: MarketIntelligenceResult
   ): ValidationResult {
     const errors: string[] = [];
     const warnings: string[] = [];
 
-    // Validate required fields
     if (!result.competitors || !Array.isArray(result.competitors)) {
       errors.push('Missing or invalid competitors array');
     } else if (result.competitors.length === 0) {
@@ -156,7 +192,12 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
     if (!result.swot_analysis || typeof result.swot_analysis !== 'object') {
       errors.push('Missing or invalid SWOT analysis');
     } else {
-      const requiredSwotFields = ['strengths', 'weaknesses', 'opportunities', 'threats'];
+      const requiredSwotFields = [
+        'strengths',
+        'weaknesses',
+        'opportunities',
+        'threats',
+      ] as const;
       for (const field of requiredSwotFields) {
         if (!Array.isArray(result.swot_analysis[field])) {
           errors.push(`SWOT analysis missing ${field} array`);
@@ -172,35 +213,34 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
   }
 
   protected generateMarkdownReport(
-    result: Record<string, any>,
-    context: TaskContext,
+    result: MarketIntelligenceResult,
+    context: TaskContext
   ): string {
     const sections: string[] = [];
 
-    // Title
     sections.push(`# Market Intelligence Analysis\n`);
     sections.push(`**Task:** ${context.task_name}\n`);
-    sections.push(`**Business Idea:** ${context.research_project?.title || 'N/A'}\n`);
+    sections.push(
+      `**Business Idea:** ${context.research_project?.title || 'N/A'}\n`
+    );
 
-    // Executive Summary
     sections.push(`## Executive Summary\n`);
     if (result.market_size && result.growth_rate) {
       sections.push(
-        `The market analysis reveals a ${result.market_size} market growing at ${result.growth_rate}. `,
+        `The market analysis reveals a ${result.market_size} market growing at ${result.growth_rate}. `
       );
     }
     if (result.competitors && result.competitors.length > 0) {
       sections.push(
-        `${result.competitors.length} major competitor${result.competitors.length > 1 ? 's' : ''} have been identified in this space.`,
+        `${result.competitors.length} major competitor${result.competitors.length > 1 ? 's' : ''} have been identified in this space.`
       );
     }
     if (result.market_gaps && result.market_gaps.length > 0) {
       sections.push(
-        `${result.market_gaps.length} key market gap${result.market_gaps.length > 1 ? 's' : ''} present opportunities for new entrants.\n`,
+        `${result.market_gaps.length} key market gap${result.market_gaps.length > 1 ? 's' : ''} present opportunities for new entrants.\n`
       );
     }
 
-    // Competitive Landscape
     if (result.competitors && result.competitors.length > 0) {
       sections.push(`## Competitive Landscape\n`);
       for (const competitor of result.competitors) {
@@ -220,7 +260,10 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
             sections.push(`  - ${weakness}\n`);
           });
         }
-        if (competitor.key_differentiators && competitor.key_differentiators.length > 0) {
+        if (
+          competitor.key_differentiators &&
+          competitor.key_differentiators.length > 0
+        ) {
           sections.push(`- **Key Differentiators:**\n`);
           competitor.key_differentiators.forEach((diff: string) => {
             sections.push(`  - ${diff}\n`);
@@ -230,7 +273,6 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       }
     }
 
-    // Market Size & Growth
     sections.push(`## Market Size & Growth\n`);
     if (result.market_size) {
       sections.push(`- **Market Size:** ${result.market_size}\n`);
@@ -240,7 +282,6 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
     }
     sections.push(`\n`);
 
-    // Market Opportunities
     if (result.market_gaps && result.market_gaps.length > 0) {
       sections.push(`## Market Opportunities\n`);
       sections.push(`Identified market gaps include:\n`);
@@ -250,7 +291,6 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       sections.push(`\n`);
     }
 
-    // Industry Trends
     if (result.trends && result.trends.length > 0) {
       sections.push(`## Industry Trends\n`);
       for (const trend of result.trends) {
@@ -265,7 +305,6 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       }
     }
 
-    // SWOT Analysis
     if (result.swot_analysis) {
       sections.push(`## SWOT Analysis\n`);
       const swot = result.swot_analysis;
@@ -303,14 +342,13 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
       }
     }
 
-    // Conclusion
     sections.push(`## Conclusion\n`);
     sections.push(
-      `The market analysis provides comprehensive insights into the competitive landscape, market opportunities, and industry trends. `,
+      `The market analysis provides comprehensive insights into the competitive landscape, market opportunities, and industry trends. `
     );
     if (result.market_gaps && result.market_gaps.length > 0) {
       sections.push(
-        `Key opportunities exist in identified market gaps that can be leveraged for competitive advantage.`,
+        `Key opportunities exist in identified market gaps that can be leveraged for competitive advantage.`
       );
     }
     sections.push(`\n`);
@@ -318,4 +356,3 @@ CRITICAL: Return ONLY the JSON object, nothing else. No markdown, no code blocks
     return sections.join('');
   }
 }
-
