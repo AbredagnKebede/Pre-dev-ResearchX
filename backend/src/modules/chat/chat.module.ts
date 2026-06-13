@@ -8,7 +8,13 @@ import { ChatService } from './services/chat.service';
 import { ChatController } from './controllers/chat.controller';
 
 @Module({
-  imports: [PrismaModule, LLMModule, PineconeModule, CollaborationModule, BillingModule],
+  imports: [
+    PrismaModule,
+    LLMModule,
+    PineconeModule,
+    CollaborationModule,
+    BillingModule,
+  ],
   providers: [ChatService],
   controllers: [ChatController],
   exports: [ChatService],
