@@ -22,7 +22,7 @@ export class AgentInitializerService implements OnModuleInit {
 
   constructor(
     private readonly agentRegistry: AgentRegistry,
-    private readonly llmAdapter: LLMAdapterService,
+    private readonly llmAdapter: LLMAdapterService
   ) {}
 
   onModuleInit() {
@@ -36,7 +36,7 @@ export class AgentInitializerService implements OnModuleInit {
 
     // Initialize real agent implementations
     const marketIntelligenceAgent = new MarketIntelligenceAgent(
-      this.llmAdapter,
+      this.llmAdapter
     );
     agents.push(marketIntelligenceAgent);
 
@@ -46,7 +46,9 @@ export class AgentInitializerService implements OnModuleInit {
     const engineeringAgent = new EngineeringAgent(this.llmAdapter);
     agents.push(engineeringAgent);
 
-    const consumerPsychologyAgent = new ConsumerPsychologyAgent(this.llmAdapter);
+    const consumerPsychologyAgent = new ConsumerPsychologyAgent(
+      this.llmAdapter
+    );
     agents.push(consumerPsychologyAgent);
 
     const legalPolicyAgent = new LegalPolicyAgent(this.llmAdapter);
@@ -67,8 +69,7 @@ export class AgentInitializerService implements OnModuleInit {
     this.agentRegistry.registerAll(agents);
 
     this.logger.log(
-      `Initialized ${this.agentRegistry.getCount()} expert agents (all real implementations)`,
+      `Initialized ${this.agentRegistry.getCount()} expert agents (all real implementations)`
     );
   }
 }
-
