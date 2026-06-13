@@ -24,7 +24,7 @@ let injectedProjectManagerService: ProjectManagerAIService | null = null;
 let lazyProjectManagerService: ProjectManagerAIService | null = null;
 
 export function setProjectManagerAIService(
-  service: ProjectManagerAIService | null,
+  service: ProjectManagerAIService | null
 ): void {
   injectedProjectManagerService = service;
 }
@@ -52,19 +52,19 @@ async function getProjectManagerService(): Promise<ProjectManagerAIService> {
     openrouterProvider,
     tokenUsageService,
     rateLimiter,
-    modelSelector,
+    modelSelector
   );
 
   const agentRegistry = new AgentRegistry();
   const agentInitializer = new AgentInitializerService(
     agentRegistry,
-    llmAdapterService,
+    llmAdapterService
   );
   agentInitializer.onModuleInit();
 
   lazyProjectManagerService = new ProjectManagerAIService(
     llmAdapterService,
-    agentRegistry,
+    agentRegistry
   );
   return lazyProjectManagerService;
 }
