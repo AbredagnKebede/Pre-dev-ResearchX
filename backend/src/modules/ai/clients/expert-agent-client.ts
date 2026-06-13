@@ -38,7 +38,9 @@ import { RetrievalOrchestrationService } from '../retrieval/retrieval-orchestrat
 let injectedExpertAgentService: ExpertAgentService | null = null;
 let lazyExpertAgentService: ExpertAgentService | null = null;
 
-export function setExpertAgentService(service: ExpertAgentService | null): void {
+export function setExpertAgentService(
+  service: ExpertAgentService | null
+): void {
   injectedExpertAgentService = service;
 }
 
@@ -65,13 +67,13 @@ async function getExpertAgentService(): Promise<ExpertAgentService> {
     openrouterProvider,
     tokenUsageService,
     rateLimiter,
-    modelSelector,
+    modelSelector
   );
 
   const agentRegistry = new AgentRegistry();
   const agentInitializer = new AgentInitializerService(
     agentRegistry,
-    llmAdapterService,
+    llmAdapterService
   );
   agentInitializer.onModuleInit();
 
@@ -80,12 +82,12 @@ async function getExpertAgentService(): Promise<ExpertAgentService> {
     sourceNormalizer,
     new BraveSearchAdapter(configService),
     new WebContentFetcherAdapter(configService),
-    configService,
+    configService
   );
   lazyExpertAgentService = new ExpertAgentService(
     agentRegistry,
     prismaService,
-    retrievalService,
+    retrievalService
   );
   return lazyExpertAgentService;
 }
@@ -104,7 +106,7 @@ export async function callExpertAgent(task: {
   research_project_id: string;
 }): Promise<{
   success: boolean;
-  result_data: Record<string, any>;
+  result_data: Record<string, unknown>;
   markdown_report: string;
   error?: {
     code: string;
