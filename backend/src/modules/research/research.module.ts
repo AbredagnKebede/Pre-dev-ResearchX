@@ -34,4 +34,3 @@ import { ResearchAccessModule } from '../research-access/research-access.module'
   exports: [ResearchService],
 })
 export class ResearchModule {}
-
