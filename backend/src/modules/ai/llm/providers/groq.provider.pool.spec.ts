@@ -5,34 +5,43 @@
  */
 
 import { ConfigService } from '@nestjs/config';
-import { KeyPoolConfigLoader, type KeyPoolConfig } from '../keypool/key-pool.config';
+import {
+  KeyPoolConfigLoader,
+  type KeyPoolConfig,
+} from '../keypool/key-pool.config';
 import { LLMKeyPoolService } from '../keypool/key-pool.service';
 import type { KeyLease } from '../keypool/key-pool.types';
 
 const constructedClients: Array<{ apiKey: string; baseURL?: string }> = [];
 
 jest.mock('openai', () => {
-  return jest.fn().mockImplementation((opts: { apiKey: string; baseURL?: string }) => {
-    constructedClients.push({ apiKey: opts.apiKey, baseURL: opts.baseURL });
-    return {
-      apiKey: opts.apiKey,
-      baseURL: opts.baseURL,
-      chat: {
-        completions: {
-          create: jest.fn(async () => ({
-            choices: [
-              {
-                message: { content: 'pong' },
-                finish_reason: 'stop',
+  return jest
+    .fn()
+    .mockImplementation((opts: { apiKey: string; baseURL?: string }) => {
+      constructedClients.push({ apiKey: opts.apiKey, baseURL: opts.baseURL });
+      return {
+        apiKey: opts.apiKey,
+        baseURL: opts.baseURL,
+        chat: {
+          completions: {
+            create: jest.fn(async () => ({
+              choices: [
+                {
+                  message: { content: 'pong' },
+                  finish_reason: 'stop',
+                },
+              ],
+              model: 'llama-3.1-8b-instant',
+              usage: {
+                prompt_tokens: 2,
+                completion_tokens: 1,
+                total_tokens: 3,
               },
-            ],
-            model: 'llama-3.1-8b-instant',
-            usage: { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 },
-          })),
+            })),
+          },
         },
-      },
-    };
-  });
+      };
+    });
 });
 
 import { GroqProvider } from './groq.provider';
@@ -71,7 +80,9 @@ describe('GroqProvider — legacy path (pool OFF)', () => {
 
     expect(constructedClients).toHaveLength(1);
     expect(constructedClients[0]!.apiKey).toBe(VALID_GROQ_A);
-    expect(constructedClients[0]!.baseURL).toBe('https://api.groq.com/openai/v1');
+    expect(constructedClients[0]!.baseURL).toBe(
+      'https://api.groq.com/openai/v1'
+    );
   });
 
   it('does not call withKey on chat() when pool is OFF', async () => {
@@ -102,7 +113,7 @@ describe('GroqProvider — pool path (pool ON with N keys)', () => {
     new GroqProvider(cs, fakePool, poolCfg);
 
     expect(constructedClients).toHaveLength(2);
-    const apiKeys = constructedClients.map((c) => c.apiKey).sort();
+    const apiKeys = constructedClients.map(c => c.apiKey).sort();
     expect(apiKeys).toEqual([VALID_GROQ_A, VALID_GROQ_B].sort());
   });
 
@@ -114,7 +125,7 @@ describe('GroqProvider — pool path (pool ON with N keys)', () => {
       GROQ_API_KEY_1: VALID_GROQ_B,
     });
     const keys = poolCfg.providers.get('groq')!.keys;
-    const withKey = jest.fn(async (_p: unknown, fn: (l: KeyLease) => unknown, _opts: unknown) =>
+    const withKey = jest.fn(async (_p: unknown, fn: (l: KeyLease) => unknown) =>
       fn({
         provider: 'groq',
         keyId: keys[0]!.id,
@@ -123,7 +134,7 @@ describe('GroqProvider — pool path (pool ON with N keys)', () => {
         isProbe: false,
         leasedAt: Date.now(),
         source: 'redis',
-      }),
+      })
     );
     const fakePool = makeFakeKeyPool({ enabled: true, withKeyImpl: withKey });
     const provider = new GroqProvider(cs, fakePool, poolCfg);
@@ -134,11 +145,15 @@ describe('GroqProvider — pool path (pool ON with N keys)', () => {
     });
 
     expect(withKey).toHaveBeenCalledTimes(1);
-    const [providerArg, , opts] = withKey.mock.calls[0]!;
+    const [providerArg, , opts] = withKey.mock.calls[0] as unknown as [
+      string,
+      unknown,
+      Record<string, unknown>,
+    ];
     expect(providerArg).toBe('groq');
     expect(opts).toEqual({ model: 'llama-3.1-8b-instant', perKeyRpmCap: 24 });
     // No perKeyDailyCap — Groq's RPD is high enough that RPM is the bottleneck.
-    expect((opts as unknown as Record<string, unknown>)['perKeyDailyCap']).toBeUndefined();
+    expect(opts['perKeyDailyCap']).toBeUndefined();
   });
 
   it('embed() still rejects unsupported (no pool routing for embeddings)', async () => {
@@ -150,8 +165,8 @@ describe('GroqProvider — pool path (pool ON with N keys)', () => {
     const fakePool = makeFakeKeyPool({ enabled: true });
     const provider = new GroqProvider(cs, fakePool, poolCfg);
 
-    await expect(provider.embed({ input: 'unused' })).rejects.toThrow(
-      /does not support embeddings/,
+    await expect(provider.embed()).rejects.toThrow(
+      /does not support embeddings/
     );
   });
 });
