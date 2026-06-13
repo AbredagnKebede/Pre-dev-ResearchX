@@ -15,9 +15,14 @@
  */
 
 import { ConfigService } from '@nestjs/config';
-import { KeyPoolConfigLoader, type KeyPoolConfig } from '../keypool/key-pool.config';
+import {
+  KeyPoolConfigLoader,
+  type KeyPoolConfig,
+} from '../keypool/key-pool.config';
 import { LLMKeyPoolService } from '../keypool/key-pool.service';
 import type { KeyLease } from '../keypool/key-pool.types';
+
+type WithKeyCall = [string, (l: KeyLease) => unknown, Record<string, unknown>];
 
 // Capture each constructed Gemini client so tests can assert which one was used.
 const constructedClients: Array<{ apiKey: string; instance: unknown }> = [];
@@ -29,11 +34,13 @@ jest.mock('@google/generative-ai', () => {
       this.apiKey = apiKey;
       constructedClients.push({ apiKey, instance: this });
     }
-    getGenerativeModel(_opts: unknown) {
+    getGenerativeModel() {
       return {
         generateContent: jest.fn(async () => ({
           response: {
-            candidates: [{ content: { parts: [{ text: 'pong' }] }, finishReason: 'STOP' }],
+            candidates: [
+              { content: { parts: [{ text: 'pong' }] }, finishReason: 'STOP' },
+            ],
             usageMetadata: {
               promptTokenCount: 2,
               candidatesTokenCount: 1,
@@ -42,10 +49,14 @@ jest.mock('@google/generative-ai', () => {
             model: 'gemini-2.5-flash',
           },
         })),
-        embedContent: jest.fn(async () => ({ embedding: { values: [0.1, 0.2, 0.3] } })),
-        batchEmbedContents: jest.fn(async ({ requests }: { requests: unknown[] }) => ({
-          embeddings: requests.map(() => ({ values: [0.1, 0.2, 0.3] })),
+        embedContent: jest.fn(async () => ({
+          embedding: { values: [0.1, 0.2, 0.3] },
         })),
+        batchEmbedContents: jest.fn(
+          async ({ requests }: { requests: unknown[] }) => ({
+            embeddings: requests.map(() => ({ values: [0.1, 0.2, 0.3] })),
+          })
+        ),
       };
     }
   }
@@ -75,8 +86,8 @@ function makeFakeKeyPool(opts: {
     isEnabled: () => opts.enabled,
     withKey:
       opts.withKeyImpl ??
-      (jest.fn(async (_p: unknown, fn: (l: KeyLease) => unknown, _opts: unknown) =>
-        fn({} as KeyLease),
+      (jest.fn(async (_p: unknown, fn: (l: KeyLease) => unknown) =>
+        fn({} as KeyLease)
       ) as unknown as jest.Mock),
   } as unknown as LLMKeyPoolService;
 }
@@ -158,7 +169,7 @@ describe('GeminiProvider — pool path (pool ON with N keys)', () => {
     new GeminiProvider(cs, fakePool, poolCfg);
 
     expect(constructedClients).toHaveLength(2);
-    const apiKeys = constructedClients.map((c) => c.apiKey).sort();
+    const apiKeys = constructedClients.map(c => c.apiKey).sort();
     expect(apiKeys).toEqual([VALID_GEMINI_A, VALID_GEMINI_B].sort());
   });
 
@@ -170,7 +181,7 @@ describe('GeminiProvider — pool path (pool ON with N keys)', () => {
       GEMINI_API_KEY_1: VALID_GEMINI_B,
     });
     const keys = poolCfg.providers.get('google')!.keys;
-    const withKey = jest.fn(async (_p: unknown, fn: (l: KeyLease) => unknown, _opts: unknown) =>
+    const withKey = jest.fn(async (_p: unknown, fn: (l: KeyLease) => unknown) =>
       fn({
         provider: 'google',
         keyId: keys[0]!.id,
@@ -179,7 +190,7 @@ describe('GeminiProvider — pool path (pool ON with N keys)', () => {
         isProbe: false,
         leasedAt: Date.now(),
         source: 'redis',
-      }),
+      })
     );
     const fakePool = makeFakeKeyPool({ enabled: true, withKeyImpl: withKey });
     const provider = new GeminiProvider(cs, fakePool, poolCfg);
@@ -190,14 +201,16 @@ describe('GeminiProvider — pool path (pool ON with N keys)', () => {
     });
 
     expect(withKey).toHaveBeenCalledTimes(1);
-    const [providerArg, , opts] = withKey.mock.calls[0]!;
+    const [providerArg, , opts] = (
+      withKey.mock.calls as unknown as WithKeyCall[]
+    )[0]!;
     expect(providerArg).toBe('google');
     expect(opts).toEqual(
       expect.objectContaining({
         model: 'gemini-2.5-flash',
         perKeyRpmCap: 8,
         perKeyDailyCap: 200,
-      }),
+      })
     );
   });
 
@@ -218,7 +231,9 @@ describe('GeminiProvider — pool path (pool ON with N keys)', () => {
       leasedAt: Date.now(),
       source: 'redis' as const,
     };
-    const withKey = jest.fn(async (_p: unknown, fn: (l: KeyLease) => unknown, _opts: unknown) => fn(leaseB));
+    const withKey = jest.fn(async (_p: unknown, fn: (l: KeyLease) => unknown) =>
+      fn(leaseB)
+    );
     const fakePool = makeFakeKeyPool({ enabled: true, withKeyImpl: withKey });
     const provider = new GeminiProvider(cs, fakePool, poolCfg);
 
@@ -238,7 +253,7 @@ describe('GeminiProvider — pool path (pool ON with N keys)', () => {
       GEMINI_API_KEY_1: VALID_GEMINI_B,
     });
     const keys = poolCfg.providers.get('google')!.keys;
-    const withKey = jest.fn(async (_p: unknown, fn: (l: KeyLease) => unknown, _opts: unknown) =>
+    const withKey = jest.fn(async (_p: unknown, fn: (l: KeyLease) => unknown) =>
       fn({
         provider: 'google',
         keyId: keys[0]!.id,
@@ -247,7 +262,7 @@ describe('GeminiProvider — pool path (pool ON with N keys)', () => {
         isProbe: false,
         leasedAt: Date.now(),
         source: 'redis',
-      }),
+      })
     );
     const fakePool = makeFakeKeyPool({ enabled: true, withKeyImpl: withKey });
     const provider = new GeminiProvider(cs, fakePool, poolCfg);
@@ -256,21 +271,21 @@ describe('GeminiProvider — pool path (pool ON with N keys)', () => {
       messages: [{ role: 'user', content: 'ping' }],
       model: 'gemini-2.5-pro',
     });
-    expect(withKey.mock.calls[0]![2]).toEqual(
-      expect.objectContaining({ perKeyRpmCap: 4, perKeyDailyCap: 80 }),
+    expect((withKey.mock.calls as unknown as WithKeyCall[])[0]![2]).toEqual(
+      expect.objectContaining({ perKeyRpmCap: 4, perKeyDailyCap: 80 })
     );
 
     await provider.chat({
       messages: [{ role: 'user', content: 'ping' }],
       model: 'gemini-2.5-flash',
     });
-    expect(withKey.mock.calls[1]![2]).toEqual(
-      expect.objectContaining({ perKeyRpmCap: 8, perKeyDailyCap: 200 }),
+    expect((withKey.mock.calls as unknown as WithKeyCall[])[1]![2]).toEqual(
+      expect.objectContaining({ perKeyRpmCap: 8, perKeyDailyCap: 200 })
     );
 
     await provider.embed({ input: 'hello', model: 'gemini-embedding-001' });
-    expect(withKey.mock.calls[2]![2]).toEqual(
-      expect.objectContaining({ perKeyRpmCap: 80, perKeyDailyCap: 800 }),
+    expect((withKey.mock.calls as unknown as WithKeyCall[])[2]![2]).toEqual(
+      expect.objectContaining({ perKeyRpmCap: 80, perKeyDailyCap: 800 })
     );
   });
 
@@ -281,7 +296,7 @@ describe('GeminiProvider — pool path (pool ON with N keys)', () => {
       GEMINI_API_KEY: VALID_GEMINI_A,
     });
     const keys = poolCfg.providers.get('google')!.keys;
-    const withKey = jest.fn(async (_p: unknown, fn: (l: KeyLease) => unknown, _opts: unknown) =>
+    const withKey = jest.fn(async (_p: unknown, fn: (l: KeyLease) => unknown) =>
       fn({
         provider: 'google',
         keyId: keys[0]!.id,
@@ -290,7 +305,7 @@ describe('GeminiProvider — pool path (pool ON with N keys)', () => {
         isProbe: false,
         leasedAt: Date.now(),
         source: 'redis',
-      }),
+      })
     );
     const fakePool = makeFakeKeyPool({ enabled: true, withKeyImpl: withKey });
     const provider = new GeminiProvider(cs, fakePool, poolCfg);
@@ -298,6 +313,8 @@ describe('GeminiProvider — pool path (pool ON with N keys)', () => {
     await provider.embed({ input: 'embed me' });
 
     expect(withKey).toHaveBeenCalledTimes(1);
-    expect(withKey.mock.calls[0]![0]).toBe('google');
+    expect((withKey.mock.calls as unknown as WithKeyCall[])[0]![0]).toBe(
+      'google'
+    );
   });
 });
