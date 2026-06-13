@@ -35,7 +35,9 @@ import { NotificationsGateway } from './gateways/notifications.gateway';
       useFactory: (configService: ConfigService) => {
         const jwtConfig = configService.get('jwt');
         if (!jwtConfig?.secret) {
-          throw new Error('JWT_SECRET is not configured. Please set it in your .env file.');
+          throw new Error(
+            'JWT_SECRET is not configured. Please set it in your .env file.'
+          );
         }
         return {
           secret: jwtConfig.secret,
@@ -64,9 +66,6 @@ import { NotificationsGateway } from './gateways/notifications.gateway';
     ProgressGateway,
     NotificationsGateway,
   ],
-  exports: [
-    RbacService,
-    ActivityLoggerService,
-  ],
+  exports: [RbacService, ActivityLoggerService],
 })
 export class CollaborationModule {}
