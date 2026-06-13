@@ -41,7 +41,13 @@ describeIntegration('LLMKeyPoolService (Redis integration)', () => {
   });
 
   beforeEach(async () => {
-    const cursor = await redis.scan(0, 'MATCH', 'llm:keypool:google:*', 'COUNT', 1000);
+    const cursor = await redis.scan(
+      0,
+      'MATCH',
+      'llm:keypool:google:*',
+      'COUNT',
+      1000
+    );
     if (cursor[1].length > 0) await redis.del(...cursor[1]);
 
     const config = KeyPoolConfigLoader.load({
@@ -50,21 +56,21 @@ describeIntegration('LLMKeyPoolService (Redis integration)', () => {
       GEMINI_API_KEY_1: VALID_GEMINI_B,
       GEMINI_API_KEY_2: VALID_GEMINI_C,
     } as NodeJS.ProcessEnv);
-    keyIds = config.providers.get('google')!.keys.map((k) => k.id);
+    keyIds = config.providers.get('google')!.keys.map(k => k.id);
     svc = new LLMKeyPoolService({ redis, config });
   });
 
   it('rotates across keys when leased back-to-back (least-loaded + RR tie-break)', async () => {
     const leases = await Promise.all(
       Array.from({ length: 6 }).map(() =>
-        svc.leaseKey('google', { model: 'gemini-1.5-flash', perKeyRpmCap: 100 }),
-      ),
+        svc.leaseKey('google', { model: 'gemini-1.5-flash', perKeyRpmCap: 100 })
+      )
     );
 
-    const used = leases.map((l) => l!.keyId);
+    const used = leases.map(l => l!.keyId);
     // With inflight as the primary sort key and 3 keys, expect each key to appear
     // exactly twice across 6 calls (inflight={0,0,0} → {1,0,0} → {1,1,0} → ... → {2,2,2}).
-    const counts = keyIds.map((id) => used.filter((u) => u === id).length);
+    const counts = keyIds.map(id => used.filter(u => u === id).length);
     expect(counts).toEqual([2, 2, 2]);
   });
 
@@ -72,12 +78,15 @@ describeIntegration('LLMKeyPoolService (Redis integration)', () => {
     const PER_KEY_CAP = 2;
     const leases = await Promise.all(
       Array.from({ length: 3 * PER_KEY_CAP + 2 }).map(() =>
-        svc.leaseKey('google', { model: 'gemini-1.5-flash', perKeyRpmCap: PER_KEY_CAP }),
-      ),
+        svc.leaseKey('google', {
+          model: 'gemini-1.5-flash',
+          perKeyRpmCap: PER_KEY_CAP,
+        })
+      )
     );
 
-    const granted = leases.filter((l) => l !== null);
-    const exhausted = leases.filter((l) => l === null);
+    const granted = leases.filter(l => l !== null);
+    const exhausted = leases.filter(l => l === null);
 
     expect(granted).toHaveLength(3 * PER_KEY_CAP); // 6 — every key hit its cap
     expect(exhausted).toHaveLength(2);
@@ -89,7 +98,10 @@ describeIntegration('LLMKeyPoolService (Redis integration)', () => {
     await redis.set(`${k0}:state`, 'cooling');
     await redis.set(`${k0}:cooldown_at`, String(Date.now() - 1000));
 
-    const lease = await svc.leaseKey('google', { model: 'gemini-1.5-flash', perKeyRpmCap: 100 });
+    const lease = await svc.leaseKey('google', {
+      model: 'gemini-1.5-flash',
+      perKeyRpmCap: 100,
+    });
     expect(lease).not.toBeNull();
 
     const stateAfter = await redis.get(`${k0}:state`);
@@ -99,8 +111,14 @@ describeIntegration('LLMKeyPoolService (Redis integration)', () => {
   });
 
   it('escalates cooling → long_cool after 3 consecutive 429s without intervening success', async () => {
-    const lease1 = await svc.leaseKey('google', { model: 'gemini-1.5-flash', perKeyRpmCap: 100 });
-    await svc.reportOutcome(lease1!, { kind: 'rate_limited', retryAfterSec: 1 });
+    const lease1 = await svc.leaseKey('google', {
+      model: 'gemini-1.5-flash',
+      perKeyRpmCap: 100,
+    });
+    await svc.reportOutcome(lease1!, {
+      kind: 'rate_limited',
+      retryAfterSec: 1,
+    });
     const state1 = await redis.get(`llm:keypool:google:${lease1!.keyId}:state`);
     expect(state1).toBe('cooling');
 
@@ -111,9 +129,12 @@ describeIntegration('LLMKeyPoolService (Redis integration)', () => {
     const lease2 = await svc.leaseKey('google', {
       model: 'gemini-1.5-flash',
       perKeyRpmCap: 100,
-      excludeKeyIds: keyIds.filter((id) => id !== lease1!.keyId),
+      excludeKeyIds: keyIds.filter(id => id !== lease1!.keyId),
     });
-    await svc.reportOutcome(lease2!, { kind: 'rate_limited', retryAfterSec: 1 });
+    await svc.reportOutcome(lease2!, {
+      kind: 'rate_limited',
+      retryAfterSec: 1,
+    });
 
     await redis.del(`llm:keypool:google:${lease1!.keyId}:cooldown_at`);
     await redis.set(`llm:keypool:google:${lease1!.keyId}:state`, 'available');
@@ -121,16 +142,24 @@ describeIntegration('LLMKeyPoolService (Redis integration)', () => {
     const lease3 = await svc.leaseKey('google', {
       model: 'gemini-1.5-flash',
       perKeyRpmCap: 100,
-      excludeKeyIds: keyIds.filter((id) => id !== lease1!.keyId),
+      excludeKeyIds: keyIds.filter(id => id !== lease1!.keyId),
     });
-    await svc.reportOutcome(lease3!, { kind: 'rate_limited', retryAfterSec: 1 });
+    await svc.reportOutcome(lease3!, {
+      kind: 'rate_limited',
+      retryAfterSec: 1,
+    });
 
-    const finalState = await redis.get(`llm:keypool:google:${lease1!.keyId}:state`);
+    const finalState = await redis.get(
+      `llm:keypool:google:${lease1!.keyId}:state`
+    );
     expect(finalState).toBe('long_cool');
   });
 
   it('auth_failed sets revoked and the key is never leased again in this test', async () => {
-    const lease = await svc.leaseKey('google', { model: 'gemini-1.5-flash', perKeyRpmCap: 100 });
+    const lease = await svc.leaseKey('google', {
+      model: 'gemini-1.5-flash',
+      perKeyRpmCap: 100,
+    });
     await svc.reportOutcome(lease!, { kind: 'auth_failed' });
 
     const state = await redis.get(`llm:keypool:google:${lease!.keyId}:state`);
@@ -139,24 +168,34 @@ describeIntegration('LLMKeyPoolService (Redis integration)', () => {
     // Subsequent leases should never return the revoked key
     const followups = await Promise.all(
       Array.from({ length: 20 }).map(() =>
-        svc.leaseKey('google', { model: 'gemini-1.5-flash', perKeyRpmCap: 100 }),
-      ),
+        svc.leaseKey('google', { model: 'gemini-1.5-flash', perKeyRpmCap: 100 })
+      )
     );
-    expect(followups.every((l) => l!.keyId !== lease!.keyId)).toBe(true);
+    expect(followups.every(l => l!.keyId !== lease!.keyId)).toBe(true);
   });
 
   it('inflight counter increments on lease and decrements on report', async () => {
-    const lease = await svc.leaseKey('google', { model: 'gemini-1.5-flash', perKeyRpmCap: 100 });
-    const inflightAfterLease = await redis.get(`llm:keypool:google:${lease!.keyId}:inflight`);
+    const lease = await svc.leaseKey('google', {
+      model: 'gemini-1.5-flash',
+      perKeyRpmCap: 100,
+    });
+    const inflightAfterLease = await redis.get(
+      `llm:keypool:google:${lease!.keyId}:inflight`
+    );
     expect(inflightAfterLease).toBe('1');
 
     await svc.reportOutcome(lease!, { kind: 'success' });
-    const inflightAfterReport = await redis.get(`llm:keypool:google:${lease!.keyId}:inflight`);
+    const inflightAfterReport = await redis.get(
+      `llm:keypool:google:${lease!.keyId}:inflight`
+    );
     expect(inflightAfterReport).toBe('0');
   });
 
   it('success outcome clears failures, consecutive_429, and probe_attempts counters', async () => {
-    const lease = await svc.leaseKey('google', { model: 'gemini-1.5-flash', perKeyRpmCap: 100 });
+    const lease = await svc.leaseKey('google', {
+      model: 'gemini-1.5-flash',
+      perKeyRpmCap: 100,
+    });
     const prefix = `llm:keypool:google:${lease!.keyId}`;
 
     await redis.set(`${prefix}:failures`, '2');
@@ -178,11 +217,11 @@ describeIntegration('LLMKeyPoolService (Redis integration)', () => {
           model: 'gemini-1.5-flash',
           perKeyRpmCap: 100,
           perKeyDailyCap: PER_KEY_DAILY,
-        }),
-      ),
+        })
+      )
     );
 
-    const granted = leases.filter((l) => l !== null);
+    const granted = leases.filter(l => l !== null);
     expect(granted).toHaveLength(3 * PER_KEY_DAILY);
   });
 });
