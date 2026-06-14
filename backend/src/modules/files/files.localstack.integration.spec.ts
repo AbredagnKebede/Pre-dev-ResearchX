@@ -11,6 +11,8 @@ import { FilesService } from './files.service';
 import { FilesCleanupService } from './files-cleanup.service';
 import { S3Service } from '../../common/s3/s3.service';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { RedisService } from '../../common/redis/redis.service';
+import { ResearchProjectAccessService } from '../research-access/research-project-access.service';
 
 const runLocalstackTests = process.env.RUN_LOCALSTACK_TESTS === 'true';
 const describeLocalstack = runLocalstackTests ? describe : describe.skip;
@@ -24,7 +26,14 @@ describeLocalstack('FilesService LocalStack integration', () => {
   const region = process.env.AWS_REGION || 'us-east-1';
   const endpoint = process.env.AWS_ENDPOINT_URL || 'http://localhost:4566';
 
-  const attachmentsStore = new Map<string, any>();
+  type AttachmentRow = {
+    id: string;
+    status: string;
+    s3Key: string;
+    createdAt: Date;
+    [key: string]: unknown;
+  };
+  const attachmentsStore = new Map<string, AttachmentRow>();
   let filesService: FilesService;
   let cleanupService: FilesCleanupService;
   let s3Service: S3Service;
@@ -153,13 +162,13 @@ describeLocalstack('FilesService LocalStack integration', () => {
     filesService = new FilesService(
       prismaMock,
       s3Service,
-      accessMock as any,
-      redisMock as any
+      accessMock as unknown as ResearchProjectAccessService,
+      redisMock as unknown as RedisService
     );
     cleanupService = new FilesCleanupService(
       prismaMock,
       s3Service,
-      redisMock as any
+      redisMock as unknown as RedisService
     );
   });
 
@@ -249,6 +258,9 @@ describeLocalstack('FilesService LocalStack integration', () => {
     ).resolves.toMatchObject({ ok: true });
 
     const attachment = attachmentsStore.get(presign.attachment_id);
+    if (!attachment) {
+      throw new Error('expected pending attachment to exist in the mock store');
+    }
     attachment.createdAt = new Date(Date.now() - 2 * 60 * 60 * 1000);
     attachmentsStore.set(presign.attachment_id, attachment);
 
