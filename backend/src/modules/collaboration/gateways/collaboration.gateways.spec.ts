@@ -1,6 +1,15 @@
 import { CollaborationGateway } from './collaboration.gateway';
 import { NotificationsGateway } from './notifications.gateway';
 import { ProgressGateway } from './progress.gateway';
+import type { Socket, Server } from 'socket.io';
+import type { RbacService } from '../services/rbac.service';
+import type { RedisPubSubService } from '../services/redis-pubsub.service';
+import type { JwtService } from '@nestjs/jwt';
+import type { ConfigService } from '@nestjs/config';
+import type { AuthService } from '../../auth/auth.service';
+import type { RealtimeMessage } from '../websocket-event.schemas';
+
+type MockSocket = Socket & { roomEmit: jest.Mock };
 
 function makeProjectSocket(namespace: string) {
   const rooms = new Map<string, Set<string>>();
@@ -24,34 +33,56 @@ function makeProjectSocket(namespace: string) {
     disconnect: jest.fn(),
     handshake: { auth: {} },
     conn: { close: jest.fn() },
-  } as any;
+  } as unknown as MockSocket;
 }
 
 describe('collaboration WebSocket gateways', () => {
   it('CollaborationGateway joins project room and subscribes to Redis channel', async () => {
     const rbac = { checkMinimumRole: jest.fn().mockResolvedValue(undefined) };
-    const redis = { subscribe: jest.fn().mockResolvedValue(undefined), unsubscribe: jest.fn() };
-    const gateway = new CollaborationGateway(rbac as any, redis as any, {} as any, {} as any, {} as any);
-    gateway.server = {} as any;
+    const redis = {
+      subscribe: jest.fn().mockResolvedValue(undefined),
+      unsubscribe: jest.fn(),
+    };
+    const gateway = new CollaborationGateway(
+      rbac as unknown as RbacService,
+      redis as unknown as RedisPubSubService,
+      {} as unknown as JwtService,
+      {} as unknown as ConfigService,
+      {} as unknown as AuthService
+    );
+    gateway.server = {} as unknown as Server;
     const socket = makeProjectSocket('/research/project-1/collaboration');
 
     await gateway.handleConnection(socket);
 
-    expect(rbac.checkMinimumRole).toHaveBeenCalledWith('project-1', 'user-1', 'viewer');
+    expect(rbac.checkMinimumRole).toHaveBeenCalledWith(
+      'project-1',
+      'user-1',
+      'viewer'
+    );
     expect(socket.join).toHaveBeenCalledWith('research:project-1');
-    expect(redis.subscribe).toHaveBeenCalledWith('collaboration:project-1', expect.any(Function));
+    expect(redis.subscribe).toHaveBeenCalledWith(
+      'collaboration:project-1',
+      expect.any(Function)
+    );
   });
 
   it('CollaborationGateway emits normalized Redis payloads into the namespace room', async () => {
     const rbac = { checkMinimumRole: jest.fn().mockResolvedValue(undefined) };
-    let callback: ((message: any) => void) | undefined;
+    let callback: ((message: RealtimeMessage) => void) | undefined;
     const redis = {
       subscribe: jest.fn().mockImplementation(async (_channel, handler) => {
         callback = handler;
       }),
       unsubscribe: jest.fn(),
     };
-    const gateway = new CollaborationGateway(rbac as any, redis as any, {} as any, {} as any, {} as any);
+    const gateway = new CollaborationGateway(
+      rbac as unknown as RbacService,
+      redis as unknown as RedisPubSubService,
+      {} as unknown as JwtService,
+      {} as unknown as ConfigService,
+      {} as unknown as AuthService
+    );
     const socket = makeProjectSocket('/research/project-1/collaboration');
 
     await gateway.handleConnection(socket);
@@ -60,17 +91,28 @@ describe('collaboration WebSocket gateways', () => {
     expect(socket.nsp.to).toHaveBeenCalledWith('research:project-1');
     expect(socket.roomEmit).toHaveBeenCalledWith(
       'comment:created',
-      expect.objectContaining({ type: 'comment:created' }),
+      expect.objectContaining({ type: 'comment:created' })
     );
   });
 
   it('CollaborationGateway rejects mismatched join project ids', async () => {
     const rbac = { checkMinimumRole: jest.fn().mockResolvedValue(undefined) };
-    const redis = { subscribe: jest.fn().mockResolvedValue(undefined), unsubscribe: jest.fn() };
-    const gateway = new CollaborationGateway(rbac as any, redis as any, {} as any, {} as any, {} as any);
+    const redis = {
+      subscribe: jest.fn().mockResolvedValue(undefined),
+      unsubscribe: jest.fn(),
+    };
+    const gateway = new CollaborationGateway(
+      rbac as unknown as RbacService,
+      redis as unknown as RedisPubSubService,
+      {} as unknown as JwtService,
+      {} as unknown as ConfigService,
+      {} as unknown as AuthService
+    );
     const socket = makeProjectSocket('/research/project-1/collaboration');
 
-    await expect(gateway.handleJoin(socket, { researchId: 'project-2' })).resolves.toEqual({
+    await expect(
+      gateway.handleJoin(socket, { researchId: 'project-2' })
+    ).resolves.toEqual({
       success: false,
       error: 'Mismatched research id',
     });
@@ -78,11 +120,22 @@ describe('collaboration WebSocket gateways', () => {
 
   it('CollaborationGateway supports explicit join for authorized sockets', async () => {
     const rbac = { checkMinimumRole: jest.fn().mockResolvedValue(undefined) };
-    const redis = { subscribe: jest.fn().mockResolvedValue(undefined), unsubscribe: jest.fn() };
-    const gateway = new CollaborationGateway(rbac as any, redis as any, {} as any, {} as any, {} as any);
+    const redis = {
+      subscribe: jest.fn().mockResolvedValue(undefined),
+      unsubscribe: jest.fn(),
+    };
+    const gateway = new CollaborationGateway(
+      rbac as unknown as RbacService,
+      redis as unknown as RedisPubSubService,
+      {} as unknown as JwtService,
+      {} as unknown as ConfigService,
+      {} as unknown as AuthService
+    );
     const socket = makeProjectSocket('/research/project-1/collaboration');
 
-    await expect(gateway.handleJoin(socket, { researchId: 'project-1' })).resolves.toEqual({
+    await expect(
+      gateway.handleJoin(socket, { researchId: 'project-1' })
+    ).resolves.toEqual({
       success: true,
       room: 'research:project-1',
     });
@@ -90,11 +143,22 @@ describe('collaboration WebSocket gateways', () => {
 
   it('CollaborationGateway falls back to token auth for lifecycle connections', async () => {
     const rbac = { checkMinimumRole: jest.fn().mockResolvedValue(undefined) };
-    const redis = { subscribe: jest.fn().mockResolvedValue(undefined), unsubscribe: jest.fn() };
+    const redis = {
+      subscribe: jest.fn().mockResolvedValue(undefined),
+      unsubscribe: jest.fn(),
+    };
     const jwt = { verify: jest.fn().mockReturnValue({ sub: 'user-2' }) };
     const config = { get: jest.fn().mockReturnValue({ secret: 'secret' }) };
-    const auth = { validateUser: jest.fn().mockResolvedValue({ id: 'user-2' }) };
-    const gateway = new CollaborationGateway(rbac as any, redis as any, jwt as any, config as any, auth as any);
+    const auth = {
+      validateUser: jest.fn().mockResolvedValue({ id: 'user-2' }),
+    };
+    const gateway = new CollaborationGateway(
+      rbac as unknown as RbacService,
+      redis as unknown as RedisPubSubService,
+      jwt as unknown as JwtService,
+      config as unknown as ConfigService,
+      auth as unknown as AuthService
+    );
     const socket = makeProjectSocket('/research/project-1/collaboration');
     socket.data.userId = undefined;
     socket.handshake.auth.token = 'token';
@@ -106,9 +170,20 @@ describe('collaboration WebSocket gateways', () => {
   });
 
   it('CollaborationGateway closes forbidden users without subscribing', async () => {
-    const rbac = { checkMinimumRole: jest.fn().mockRejectedValue(new Error('forbidden')) };
-    const redis = { subscribe: jest.fn().mockResolvedValue(undefined), unsubscribe: jest.fn() };
-    const gateway = new CollaborationGateway(rbac as any, redis as any, {} as any, {} as any, {} as any);
+    const rbac = {
+      checkMinimumRole: jest.fn().mockRejectedValue(new Error('forbidden')),
+    };
+    const redis = {
+      subscribe: jest.fn().mockResolvedValue(undefined),
+      unsubscribe: jest.fn(),
+    };
+    const gateway = new CollaborationGateway(
+      rbac as unknown as RbacService,
+      redis as unknown as RedisPubSubService,
+      {} as unknown as JwtService,
+      {} as unknown as ConfigService,
+      {} as unknown as AuthService
+    );
     const socket = makeProjectSocket('/research/project-1/collaboration');
 
     await gateway.handleConnection(socket);
@@ -119,8 +194,17 @@ describe('collaboration WebSocket gateways', () => {
 
   it('CollaborationGateway closes unauthorized namespace connections', async () => {
     const rbac = { checkMinimumRole: jest.fn().mockResolvedValue(undefined) };
-    const redis = { subscribe: jest.fn().mockResolvedValue(undefined), unsubscribe: jest.fn() };
-    const gateway = new CollaborationGateway(rbac as any, redis as any, {} as any, {} as any, {} as any);
+    const redis = {
+      subscribe: jest.fn().mockResolvedValue(undefined),
+      unsubscribe: jest.fn(),
+    };
+    const gateway = new CollaborationGateway(
+      rbac as unknown as RbacService,
+      redis as unknown as RedisPubSubService,
+      {} as unknown as JwtService,
+      {} as unknown as ConfigService,
+      {} as unknown as AuthService
+    );
     const socket = makeProjectSocket('/invalid');
     socket.data.userId = undefined;
 
@@ -135,25 +219,45 @@ describe('collaboration WebSocket gateways', () => {
       subscribe: jest.fn().mockResolvedValue(undefined),
       unsubscribe: jest.fn().mockResolvedValue(undefined),
     };
-    const gateway = new ProgressGateway(rbac as any, redis as any, {} as any, {} as any, {} as any);
-    gateway.server = {} as any;
+    const gateway = new ProgressGateway(
+      rbac as unknown as RbacService,
+      redis as unknown as RedisPubSubService,
+      {} as unknown as JwtService,
+      {} as unknown as ConfigService,
+      {} as unknown as AuthService
+    );
+    gateway.server = {} as unknown as Server;
     const socket = makeProjectSocket('/research/project-1/progress');
 
     await gateway.handleConnection(socket);
     await gateway.handleDisconnect(socket);
 
-    expect(redis.subscribe).toHaveBeenCalledWith('progress:project-1', expect.any(Function));
+    expect(redis.subscribe).toHaveBeenCalledWith(
+      'progress:project-1',
+      expect.any(Function)
+    );
     expect(redis.unsubscribe).toHaveBeenCalledWith('progress:project-1');
   });
 
   it('ProgressGateway rejects unauthorized join attempts', async () => {
     const rbac = { checkMinimumRole: jest.fn().mockResolvedValue(undefined) };
-    const redis = { subscribe: jest.fn().mockResolvedValue(undefined), unsubscribe: jest.fn() };
-    const gateway = new ProgressGateway(rbac as any, redis as any, {} as any, {} as any, {} as any);
+    const redis = {
+      subscribe: jest.fn().mockResolvedValue(undefined),
+      unsubscribe: jest.fn(),
+    };
+    const gateway = new ProgressGateway(
+      rbac as unknown as RbacService,
+      redis as unknown as RedisPubSubService,
+      {} as unknown as JwtService,
+      {} as unknown as ConfigService,
+      {} as unknown as AuthService
+    );
     const socket = makeProjectSocket('/research/project-1/progress');
     socket.data.userId = undefined;
 
-    await expect(gateway.handleJoin(socket, { researchId: 'project-1' })).resolves.toEqual({
+    await expect(
+      gateway.handleJoin(socket, { researchId: 'project-1' })
+    ).resolves.toEqual({
       success: false,
       error: 'Unauthorized',
     });
@@ -161,14 +265,20 @@ describe('collaboration WebSocket gateways', () => {
 
   it('ProgressGateway emits progress payloads from Redis callbacks', async () => {
     const rbac = { checkMinimumRole: jest.fn().mockResolvedValue(undefined) };
-    let callback: ((message: any) => void) | undefined;
+    let callback: ((message: RealtimeMessage) => void) | undefined;
     const redis = {
       subscribe: jest.fn().mockImplementation(async (_channel, handler) => {
         callback = handler;
       }),
       unsubscribe: jest.fn(),
     };
-    const gateway = new ProgressGateway(rbac as any, redis as any, {} as any, {} as any, {} as any);
+    const gateway = new ProgressGateway(
+      rbac as unknown as RbacService,
+      redis as unknown as RedisPubSubService,
+      {} as unknown as JwtService,
+      {} as unknown as ConfigService,
+      {} as unknown as AuthService
+    );
     const socket = makeProjectSocket('/research/project-1/progress');
 
     await gateway.handleConnection(socket);
@@ -176,40 +286,74 @@ describe('collaboration WebSocket gateways', () => {
 
     expect(socket.roomEmit).toHaveBeenCalledWith(
       'progress_update',
-      expect.objectContaining({ type: 'progress_update' }),
+      expect.objectContaining({ type: 'progress_update' })
     );
   });
 
   it('ProgressGateway returns unauthorized when RBAC rejects explicit join', async () => {
-    const rbac = { checkMinimumRole: jest.fn().mockRejectedValue(new Error('forbidden')) };
-    const redis = { subscribe: jest.fn().mockResolvedValue(undefined), unsubscribe: jest.fn() };
-    const gateway = new ProgressGateway(rbac as any, redis as any, {} as any, {} as any, {} as any);
+    const rbac = {
+      checkMinimumRole: jest.fn().mockRejectedValue(new Error('forbidden')),
+    };
+    const redis = {
+      subscribe: jest.fn().mockResolvedValue(undefined),
+      unsubscribe: jest.fn(),
+    };
+    const gateway = new ProgressGateway(
+      rbac as unknown as RbacService,
+      redis as unknown as RedisPubSubService,
+      {} as unknown as JwtService,
+      {} as unknown as ConfigService,
+      {} as unknown as AuthService
+    );
     const socket = makeProjectSocket('/research/project-1/progress');
 
-    await expect(gateway.handleJoin(socket, { researchId: 'project-1' })).resolves.toEqual({
+    await expect(
+      gateway.handleJoin(socket, { researchId: 'project-1' })
+    ).resolves.toEqual({
       success: false,
       error: 'Unauthorized',
     });
   });
 
   it('NotificationsGateway joins user notification room and subscribes to user channel', async () => {
-    const redis = { subscribe: jest.fn().mockResolvedValue(undefined), unsubscribe: jest.fn() };
-    const gateway = new NotificationsGateway(redis as any, {} as any, {} as any, {} as any);
-    gateway.server = {} as any;
+    const redis = {
+      subscribe: jest.fn().mockResolvedValue(undefined),
+      unsubscribe: jest.fn(),
+    };
+    const gateway = new NotificationsGateway(
+      redis as unknown as RedisPubSubService,
+      {} as unknown as JwtService,
+      {} as unknown as ConfigService,
+      {} as unknown as AuthService
+    );
+    gateway.server = {} as unknown as Server;
     const socket = makeProjectSocket('/notifications');
 
     await gateway.handleConnection(socket);
 
     expect(socket.join).toHaveBeenCalledWith('user:user-1:notifications');
-    expect(redis.subscribe).toHaveBeenCalledWith('notifications:user-1', expect.any(Function));
+    expect(redis.subscribe).toHaveBeenCalledWith(
+      'notifications:user-1',
+      expect.any(Function)
+    );
   });
 
   it('NotificationsGateway falls back to token auth when connection data is missing', async () => {
-    const redis = { subscribe: jest.fn().mockResolvedValue(undefined), unsubscribe: jest.fn() };
+    const redis = {
+      subscribe: jest.fn().mockResolvedValue(undefined),
+      unsubscribe: jest.fn(),
+    };
     const jwt = { verify: jest.fn().mockReturnValue({ sub: 'user-2' }) };
     const config = { get: jest.fn().mockReturnValue({ secret: 'secret' }) };
-    const auth = { validateUser: jest.fn().mockResolvedValue({ id: 'user-2' }) };
-    const gateway = new NotificationsGateway(redis as any, jwt as any, config as any, auth as any);
+    const auth = {
+      validateUser: jest.fn().mockResolvedValue({ id: 'user-2' }),
+    };
+    const gateway = new NotificationsGateway(
+      redis as unknown as RedisPubSubService,
+      jwt as unknown as JwtService,
+      config as unknown as ConfigService,
+      auth as unknown as AuthService
+    );
     const socket = makeProjectSocket('/notifications');
     socket.data.userId = undefined;
     socket.handshake.auth.token = 'token';
@@ -221,8 +365,16 @@ describe('collaboration WebSocket gateways', () => {
   });
 
   it('NotificationsGateway rejects unauthenticated join requests', async () => {
-    const redis = { subscribe: jest.fn().mockResolvedValue(undefined), unsubscribe: jest.fn() };
-    const gateway = new NotificationsGateway(redis as any, {} as any, {} as any, {} as any);
+    const redis = {
+      subscribe: jest.fn().mockResolvedValue(undefined),
+      unsubscribe: jest.fn(),
+    };
+    const gateway = new NotificationsGateway(
+      redis as unknown as RedisPubSubService,
+      {} as unknown as JwtService,
+      {} as unknown as ConfigService,
+      {} as unknown as AuthService
+    );
     const socket = makeProjectSocket('/notifications');
     socket.data.userId = undefined;
 
@@ -233,14 +385,19 @@ describe('collaboration WebSocket gateways', () => {
   });
 
   it('NotificationsGateway emits notification payloads from Redis callbacks', async () => {
-    let callback: ((message: any) => void) | undefined;
+    let callback: ((message: RealtimeMessage) => void) | undefined;
     const redis = {
       subscribe: jest.fn().mockImplementation(async (_channel, handler) => {
         callback = handler;
       }),
       unsubscribe: jest.fn(),
     };
-    const gateway = new NotificationsGateway(redis as any, {} as any, {} as any, {} as any);
+    const gateway = new NotificationsGateway(
+      redis as unknown as RedisPubSubService,
+      {} as unknown as JwtService,
+      {} as unknown as ConfigService,
+      {} as unknown as AuthService
+    );
     const socket = makeProjectSocket('/notifications');
 
     await gateway.handleConnection(socket);
@@ -248,17 +405,24 @@ describe('collaboration WebSocket gateways', () => {
 
     expect(socket.roomEmit).toHaveBeenCalledWith(
       'notification:new',
-      expect.objectContaining({ type: 'notification:new' }),
+      expect.objectContaining({ type: 'notification:new' })
     );
   });
 
   it('NotificationsGateway disconnects when Redis subscription fails', async () => {
-    const consoleSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const consoleSpy = jest
+      .spyOn(console, 'error')
+      .mockImplementation(() => undefined);
     const redis = {
       subscribe: jest.fn().mockRejectedValue(new Error('redis down')),
       unsubscribe: jest.fn(),
     };
-    const gateway = new NotificationsGateway(redis as any, {} as any, {} as any, {} as any);
+    const gateway = new NotificationsGateway(
+      redis as unknown as RedisPubSubService,
+      {} as unknown as JwtService,
+      {} as unknown as ConfigService,
+      {} as unknown as AuthService
+    );
     const socket = makeProjectSocket('/notifications');
 
     await gateway.handleConnection(socket);
