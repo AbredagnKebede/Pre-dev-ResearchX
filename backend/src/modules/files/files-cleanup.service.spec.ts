@@ -1,4 +1,7 @@
 import { FilesCleanupService } from './files-cleanup.service';
+import { PrismaService } from '../../common/prisma/prisma.service';
+import { S3Service } from '../../common/s3/s3.service';
+import { RedisService } from '../../common/redis/redis.service';
 
 describe('FilesCleanupService', () => {
   let prisma: {
@@ -25,9 +28,9 @@ describe('FilesCleanupService', () => {
       eval: jest.fn().mockResolvedValue(1),
     };
     service = new FilesCleanupService(
-      prisma as any,
-      s3 as any,
-      { getClient: () => redisClient } as any
+      prisma as unknown as PrismaService,
+      s3 as unknown as S3Service,
+      { getClient: () => redisClient } as unknown as RedisService
     );
   });
 
@@ -95,6 +98,22 @@ describe('FilesCleanupService', () => {
       },
     ]);
     s3.deleteFile.mockRejectedValue(new Error('S3 unavailable'));
+
+    const result = await service.cleanupStalePendingUploads();
+
+    expect(result).toEqual({ scanned: 1, markedFailed: 1, s3Deleted: 0 });
+  });
+
+  it('stringifies non-Error reasons when S3 deletion fails', async () => {
+    prisma.attachment.findMany.mockResolvedValue([
+      {
+        id: 'attachment-1',
+        s3Key: 'attachments/project-1/file.pdf',
+        uploadedBy: null,
+        researchProjectId: 'project-1',
+      },
+    ]);
+    s3.deleteFile.mockRejectedValue('s3-string-failure');
 
     const result = await service.cleanupStalePendingUploads();
 
