@@ -29,31 +29,39 @@ describe('FakeBillingProvider', () => {
     });
 
     expect(result.customerId).toMatch(/^fake_cust_/);
-    expect(result.currentPeriodEnd!.getTime() - result.currentPeriodStart!.getTime()).toBe(
-      7 * 24 * 60 * 60 * 1000,
-    );
+    expect(
+      result.currentPeriodEnd!.getTime() - result.currentPeriodStart!.getTime()
+    ).toBe(7 * 24 * 60 * 60 * 1000);
   });
 
   it('updates, cancels, and retrieves fake subscriptions', async () => {
     const provider = new FakeBillingProvider();
 
-    await expect(provider.updateSubscription('fake_sub_1', 'premium')).resolves.toMatchObject({
+    await expect(
+      provider.updateSubscription('fake_sub_1', 'premium')
+    ).resolves.toMatchObject({
       providerId: 'fake_sub_1',
       tier: 'premium',
       status: 'active',
     });
-    await expect(provider.cancelSubscription('fake_sub_1', true)).resolves.toMatchObject({
+    await expect(
+      provider.cancelSubscription('fake_sub_1', true)
+    ).resolves.toMatchObject({
       success: true,
       cancelAtPeriodEnd: true,
     });
-    await expect(provider.cancelSubscription('fake_sub_1', false)).resolves.toMatchObject({
+    await expect(
+      provider.cancelSubscription('fake_sub_1', false)
+    ).resolves.toMatchObject({
       success: true,
       cancelAtPeriodEnd: false,
     });
-    await expect(provider.getSubscription('fake_sub_1')).resolves.toMatchObject({
-      providerId: 'fake_sub_1',
-      tier: 'basic',
-    });
+    await expect(provider.getSubscription('fake_sub_1')).resolves.toMatchObject(
+      {
+        providerId: 'fake_sub_1',
+        tier: 'basic',
+      }
+    );
   });
 
   it('can simulate provider failures for dev testing', async () => {
@@ -61,7 +69,7 @@ describe('FakeBillingProvider', () => {
     const provider = new FakeBillingProvider();
 
     await expect(provider.getInvoices('fake_cust_1')).rejects.toThrow(
-      /Simulated failure/,
+      /Simulated failure/
     );
   });
 
@@ -78,8 +86,14 @@ describe('FakeBillingProvider', () => {
     const provider = new FakeBillingProvider();
 
     const event = await provider.constructWebhookEvent(
-      Buffer.from(JSON.stringify({ id: 'evt_1', type: 'invoice.payment_failed', data: { id: 'in_1' } })),
-      '',
+      Buffer.from(
+        JSON.stringify({
+          id: 'evt_1',
+          type: 'invoice.payment_failed',
+          data: { id: 'in_1' },
+        })
+      ),
+      ''
     );
 
     expect(event).toEqual({
@@ -94,7 +108,7 @@ describe('FakeBillingProvider', () => {
 
     const event = await provider.constructWebhookEvent(
       Buffer.from(JSON.stringify({ type: 'customer.created' })),
-      'ignored',
+      'ignored'
     );
 
     expect(event.id).toMatch(/^fake_evt_/);
