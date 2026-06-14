@@ -81,7 +81,7 @@ describe('StripeBillingProvider', () => {
         success_url:
           'https://app.example.com/billing/success?session_id={CHECKOUT_SESSION_ID}',
         cancel_url: 'https://app.example.com/billing/cancel',
-      }),
+      })
     );
     expect(result).toMatchObject({
       customerId: 'cus_existing',
@@ -110,7 +110,7 @@ describe('StripeBillingProvider', () => {
         subscription_data: expect.objectContaining({
           trial_period_days: 14,
         }),
-      }),
+      })
     );
     expect(result).toMatchObject({
       customerId: 'cus_new',
@@ -157,7 +157,7 @@ describe('StripeBillingProvider', () => {
       'sub_1',
       expect.objectContaining({
         metadata: { userId: 'user-1', tier: 'premium' },
-      }),
+      })
     );
   });
 
@@ -174,9 +174,9 @@ describe('StripeBillingProvider', () => {
 
     const provider = new StripeBillingProvider();
 
-    await expect(provider.updateSubscription('sub_empty', 'premium')).rejects.toThrow(
-      /No subscription item/,
-    );
+    await expect(
+      provider.updateSubscription('sub_empty', 'premium')
+    ).rejects.toThrow(/No subscription item/);
   });
 
   it('cancels subscriptions at period end or immediately', async () => {
@@ -185,7 +185,9 @@ describe('StripeBillingProvider', () => {
       customer: 'cus_1',
       metadata: {},
       items: {
-        data: [{ price: { id: 'price_basic' }, current_period_end: 1_702_592_000 }],
+        data: [
+          { price: { id: 'price_basic' }, current_period_end: 1_702_592_000 },
+        ],
       },
       created: 1_700_000_000,
       status: 'active',
@@ -195,11 +197,15 @@ describe('StripeBillingProvider', () => {
 
     const provider = new StripeBillingProvider();
 
-    await expect(provider.cancelSubscription('sub_1', true)).resolves.toMatchObject({
+    await expect(
+      provider.cancelSubscription('sub_1', true)
+    ).resolves.toMatchObject({
       success: true,
       cancelAtPeriodEnd: true,
     });
-    await expect(provider.cancelSubscription('sub_1', false)).resolves.toMatchObject({
+    await expect(
+      provider.cancelSubscription('sub_1', false)
+    ).resolves.toMatchObject({
       success: true,
       cancelAtPeriodEnd: false,
     });
@@ -262,7 +268,7 @@ describe('StripeBillingProvider', () => {
     const provider = new StripeBillingProvider();
 
     await expect(provider.getSubscription('sub_unknown')).rejects.toThrow(
-      /Unable to resolve tier/,
+      /Unable to resolve tier/
     );
   });
 
@@ -291,7 +297,7 @@ describe('StripeBillingProvider', () => {
       { id: 'inv_1', amount: 2500, status: 'unknown' },
     ]);
     await expect(
-      provider.constructWebhookEvent(Buffer.from('{}'), 'sig'),
+      provider.constructWebhookEvent(Buffer.from('{}'), 'sig')
     ).resolves.toEqual({
       id: 'evt_1',
       type: 'invoice.payment_failed',
