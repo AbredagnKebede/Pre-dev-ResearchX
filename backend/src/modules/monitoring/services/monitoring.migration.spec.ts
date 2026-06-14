@@ -30,11 +30,13 @@ async function cleanup(): Promise<void> {
 function shouldSkipForMissingPostgres(): boolean {
   if (!shouldSkip) return false;
   if (allowIntegrationSkip) {
-    console.warn('[monitoring migration] skipped because Postgres/migrations are unavailable');
+    console.warn(
+      '[monitoring migration] skipped because Postgres/migrations are unavailable'
+    );
     return true;
   }
   throw new Error(
-    'Postgres with Step 18 migrations is required. Run migrate deploy or set ALLOW_INTEGRATION_SKIP=true intentionally.',
+    'Postgres with Step 18 migrations is required. Run migrate deploy or set ALLOW_INTEGRATION_SKIP=true intentionally.'
   );
 }
 
@@ -105,12 +107,12 @@ describe('Step 18 monitoring migration validation', () => {
         )
     `;
 
-    expect(tables.map((row) => row.table_name).sort()).toEqual([
+    expect(tables.map(row => row.table_name).sort()).toEqual([
       'monitoring_alerts',
       'monitoring_targets',
       'notifications',
     ]);
-    expect(indexes.map((row) => row.indexname).sort()).toEqual([
+    expect(indexes.map(row => row.indexname).sort()).toEqual([
       'idx_notifications_project',
       'ux_monitoring_alert_project_fingerprint',
       'ux_monitoring_target_config_type_value',
@@ -139,7 +141,7 @@ describe('Step 18 monitoring migration validation', () => {
           value: 'https://competitor.example',
           normalizedValue: 'https://competitor.example/',
         },
-      }),
+      })
     ).rejects.toMatchObject({ code: 'P2002' });
 
     await prisma.monitoringAlert.create({
@@ -160,7 +162,7 @@ describe('Step 18 monitoring migration validation', () => {
           severity: 'medium',
           fingerprint: 'same-fingerprint',
         },
-      }),
+      })
     ).rejects.toMatchObject({ code: 'P2002' });
   });
 
@@ -197,15 +199,17 @@ describe('Step 18 monitoring migration validation', () => {
 
     await prisma.researchProject.delete({ where: { id: projectId } });
 
-    await expect(prisma.monitoringConfig.findUnique({ where: { id: configId } })).resolves.toBeNull();
     await expect(
-      prisma.monitoringTarget.count({ where: { researchProjectId: projectId } }),
+      prisma.monitoringConfig.findUnique({ where: { id: configId } })
+    ).resolves.toBeNull();
+    await expect(
+      prisma.monitoringTarget.count({ where: { researchProjectId: projectId } })
     ).resolves.toBe(0);
     await expect(
-      prisma.monitoringAlert.count({ where: { researchProjectId: projectId } }),
+      prisma.monitoringAlert.count({ where: { researchProjectId: projectId } })
     ).resolves.toBe(0);
     await expect(
-      prisma.notification.count({ where: { researchProjectId: projectId } }),
+      prisma.notification.count({ where: { researchProjectId: projectId } })
     ).resolves.toBe(0);
   });
 });
