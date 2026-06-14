@@ -3,6 +3,9 @@ import { PrismaClient } from '@prisma/client';
 import { FilesService } from './files.service';
 import { FilesCleanupService } from './files-cleanup.service';
 import { ResearchProjectAccessService } from '../research-access/research-project-access.service';
+import { PrismaService } from '../../common/prisma/prisma.service';
+import { S3Service } from '../../common/s3/s3.service';
+import { RedisService } from '../../common/redis/redis.service';
 import { ForbiddenException } from '@nestjs/common';
 
 const runPrismaTests = process.env.RUN_FILES_PRISMA_TESTS === 'true';
@@ -50,17 +53,19 @@ describePrisma('FilesService Prisma integration', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    const accessService = new ResearchProjectAccessService(prisma as any);
+    const accessService = new ResearchProjectAccessService(
+      prisma as unknown as PrismaService
+    );
     service = new FilesService(
-      prisma as any,
-      s3 as any,
+      prisma as unknown as PrismaService,
+      s3 as unknown as S3Service,
       accessService,
-      redis as any
+      redis as unknown as RedisService
     );
     cleanupService = new FilesCleanupService(
-      prisma as any,
-      s3 as any,
-      redis as any
+      prisma as unknown as PrismaService,
+      s3 as unknown as S3Service,
+      redis as unknown as RedisService
     );
   });
 
