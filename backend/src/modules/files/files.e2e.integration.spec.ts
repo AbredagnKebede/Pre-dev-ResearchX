@@ -1,5 +1,9 @@
 import { createHash, randomUUID } from 'crypto';
-import { INestApplication, ValidationPipe } from '@nestjs/common';
+import {
+  ExecutionContext,
+  INestApplication,
+  ValidationPipe,
+} from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import { CreateBucketCommand, S3Client } from '@aws-sdk/client-s3';
@@ -63,7 +67,7 @@ describeE2e('Files HTTP to DB, Redis, and S3 integration', () => {
     })
       .overrideGuard(JwtAuthGuard)
       .useValue({
-        canActivate: (context: any) => {
+        canActivate: (context: ExecutionContext) => {
           context.switchToHttp().getRequest().user = { id: ownerId };
           return true;
         },
