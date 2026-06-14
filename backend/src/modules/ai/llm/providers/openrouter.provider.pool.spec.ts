@@ -5,36 +5,49 @@
  */
 
 import { ConfigService } from '@nestjs/config';
-import { KeyPoolConfigLoader, type KeyPoolConfig } from '../keypool/key-pool.config';
+import {
+  KeyPoolConfigLoader,
+  type KeyPoolConfig,
+} from '../keypool/key-pool.config';
 import { LLMKeyPoolService } from '../keypool/key-pool.service';
 import type { KeyLease } from '../keypool/key-pool.types';
+
+type WithKeyCall = [string, (l: KeyLease) => unknown, Record<string, unknown>];
 
 const constructedClients: Array<{ apiKey: string; baseURL?: string }> = [];
 
 jest.mock('openai', () => {
-  return jest.fn().mockImplementation((opts: { apiKey: string; baseURL?: string }) => {
-    constructedClients.push({ apiKey: opts.apiKey, baseURL: opts.baseURL });
-    return {
-      apiKey: opts.apiKey,
-      baseURL: opts.baseURL,
-      chat: {
-        completions: {
+  return jest
+    .fn()
+    .mockImplementation((opts: { apiKey: string; baseURL?: string }) => {
+      constructedClients.push({ apiKey: opts.apiKey, baseURL: opts.baseURL });
+      return {
+        apiKey: opts.apiKey,
+        baseURL: opts.baseURL,
+        chat: {
+          completions: {
+            create: jest.fn(async () => ({
+              choices: [
+                { message: { content: 'pong' }, finish_reason: 'stop' },
+              ],
+              model: 'meta-llama/llama-3.2-3b-instruct:free',
+              usage: {
+                prompt_tokens: 2,
+                completion_tokens: 1,
+                total_tokens: 3,
+              },
+            })),
+          },
+        },
+        embeddings: {
           create: jest.fn(async () => ({
-            choices: [{ message: { content: 'pong' }, finish_reason: 'stop' }],
-            model: 'meta-llama/llama-3.2-3b-instruct:free',
-            usage: { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 },
+            data: [{ embedding: [0.1, 0.2, 0.3] }],
+            model: 'openai/text-embedding-3-small',
+            usage: { total_tokens: 3 },
           })),
         },
-      },
-      embeddings: {
-        create: jest.fn(async () => ({
-          data: [{ embedding: [0.1, 0.2, 0.3] }],
-          model: 'openai/text-embedding-3-small',
-          usage: { total_tokens: 3 },
-        })),
-      },
-    };
-  });
+      };
+    });
 });
 
 import { OpenRouterProvider } from './openrouter.provider';
@@ -100,7 +113,7 @@ describe('OpenRouterProvider — pool path (pool ON)', () => {
       OPENROUTER_API_KEY_1: VALID_OR_B,
     });
     const keys = poolCfg.providers.get('openrouter')!.keys;
-    const withKey = jest.fn(async (_p: unknown, fn: (l: KeyLease) => unknown, _opts: unknown) =>
+    const withKey = jest.fn(async (_p: unknown, fn: (l: KeyLease) => unknown) =>
       fn({
         provider: 'openrouter',
         keyId: keys[0]!.id,
@@ -109,7 +122,7 @@ describe('OpenRouterProvider — pool path (pool ON)', () => {
         isProbe: false,
         leasedAt: Date.now(),
         source: 'redis',
-      }),
+      })
     );
     const fakePool = makeFakeKeyPool({ enabled: true, withKeyImpl: withKey });
     const provider = new OpenRouterProvider(cs, fakePool, poolCfg);
@@ -119,7 +132,7 @@ describe('OpenRouterProvider — pool path (pool ON)', () => {
       model: 'meta-llama/llama-3.2-3b-instruct:free',
     });
 
-    expect(withKey.mock.calls[0]![2]).toEqual({
+    expect((withKey.mock.calls as unknown as WithKeyCall[])[0]![2]).toEqual({
       model: 'meta-llama/llama-3.2-3b-instruct:free',
       perKeyRpmCap: 16,
       perKeyDailyCap: 40,
@@ -133,7 +146,7 @@ describe('OpenRouterProvider — pool path (pool ON)', () => {
       OPENROUTER_API_KEY: VALID_OR_A,
     });
     const keys = poolCfg.providers.get('openrouter')!.keys;
-    const withKey = jest.fn(async (_p: unknown, fn: (l: KeyLease) => unknown, _opts: unknown) =>
+    const withKey = jest.fn(async (_p: unknown, fn: (l: KeyLease) => unknown) =>
       fn({
         provider: 'openrouter',
         keyId: keys[0]!.id,
@@ -142,7 +155,7 @@ describe('OpenRouterProvider — pool path (pool ON)', () => {
         isProbe: false,
         leasedAt: Date.now(),
         source: 'redis',
-      }),
+      })
     );
     const fakePool = makeFakeKeyPool({ enabled: true, withKeyImpl: withKey });
     const provider = new OpenRouterProvider(cs, fakePool, poolCfg);
@@ -152,7 +165,7 @@ describe('OpenRouterProvider — pool path (pool ON)', () => {
       model: 'anthropic/claude-3-haiku',
     });
 
-    expect(withKey.mock.calls[0]![2]).toEqual({
+    expect((withKey.mock.calls as unknown as WithKeyCall[])[0]![2]).toEqual({
       model: 'anthropic/claude-3-haiku',
       perKeyRpmCap: 200,
       perKeyDailyCap: undefined,
@@ -166,7 +179,7 @@ describe('OpenRouterProvider — pool path (pool ON)', () => {
       OPENROUTER_API_KEY: VALID_OR_A,
     });
     const keys = poolCfg.providers.get('openrouter')!.keys;
-    const withKey = jest.fn(async (_p: unknown, fn: (l: KeyLease) => unknown, _opts: unknown) =>
+    const withKey = jest.fn(async (_p: unknown, fn: (l: KeyLease) => unknown) =>
       fn({
         provider: 'openrouter',
         keyId: keys[0]!.id,
@@ -175,7 +188,7 @@ describe('OpenRouterProvider — pool path (pool ON)', () => {
         isProbe: false,
         leasedAt: Date.now(),
         source: 'redis',
-      }),
+      })
     );
     const fakePool = makeFakeKeyPool({ enabled: true, withKeyImpl: withKey });
     const provider = new OpenRouterProvider(cs, fakePool, poolCfg);
@@ -183,6 +196,8 @@ describe('OpenRouterProvider — pool path (pool ON)', () => {
     await provider.embed({ input: 'embed this' });
 
     expect(withKey).toHaveBeenCalledTimes(1);
-    expect(withKey.mock.calls[0]![0]).toBe('openrouter');
+    expect((withKey.mock.calls as unknown as WithKeyCall[])[0]![0]).toBe(
+      'openrouter'
+    );
   });
 });
