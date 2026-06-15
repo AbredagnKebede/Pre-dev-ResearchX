@@ -4,10 +4,13 @@ interface EmailContent {
   text: string;
 }
 
+// Job `data` is a free-form record on the wire (EmailJobPayloadSchema validates
+// only the envelope), so values arrive as `unknown` and every template coerces
+// defensively at the point of use rather than trusting a shape.
 interface TemplateData {
   email?: string;
   token?: string;
-  [key: string]: any;
+  [key: string]: unknown;
 }
 
 const FRONTEND_URL = process.env.FRONTEND_URL || 'http://localhost:5173';
@@ -42,7 +45,7 @@ export function generateEmailContent(
  * Generate email verification email
  */
 function generateVerificationEmail(data: TemplateData): EmailContent {
-  const { email: _email, token } = data;
+  const token = encodeURIComponent(String(data.token ?? ''));
   const verificationUrl = `${FRONTEND_URL}/verify-email?token=${token}`;
 
   const subject = `Verify your ${APP_NAME} account`;
@@ -98,7 +101,7 @@ function generateVerificationEmail(data: TemplateData): EmailContent {
  * Generate password reset email
  */
 function generatePasswordResetEmail(data: TemplateData): EmailContent {
-  const { email: _email, token } = data;
+  const token = encodeURIComponent(String(data.token ?? ''));
   const resetUrl = `${FRONTEND_URL}/reset-password?token=${token}`;
 
   const subject = `Reset your ${APP_NAME} password`;
@@ -160,11 +163,23 @@ function generatePasswordResetEmail(data: TemplateData): EmailContent {
  * Generate team invite email
  */
 function generateInviteEmail(data: TemplateData): EmailContent {
-  const { token, researchTitle, inviteId, inviteLink, role, expiresAt } = data;
-  const finalInviteLink = inviteLink || `${FRONTEND_URL}/invites/accept?token=${token}&invite_id=${inviteId || ''}`;
-  const finalResearchTitle = researchTitle || 'a research project';
-  const finalRole = role || 'collaborator';
-  const finalExpiresAt = expiresAt ? new Date(expiresAt).toLocaleDateString() : '7 days';
+  const token = encodeURIComponent(String(data.token ?? ''));
+  const inviteId = String(data.inviteId ?? '');
+  const inviteLink = typeof data.inviteLink === 'string' ? data.inviteLink : '';
+  const finalInviteLink =
+    inviteLink || `${FRONTEND_URL}/invites/accept?token=${token}&invite_id=${inviteId}`;
+  const finalResearchTitle = data.researchTitle ? String(data.researchTitle) : 'a research project';
+  const finalRole = data.role ? String(data.role) : 'collaborator';
+  const displayRole = finalRole.charAt(0).toUpperCase() + finalRole.slice(1);
+  const finalExpiresAt = data.expiresAt
+    ? new Date(data.expiresAt as string | number | Date).toLocaleDateString()
+    : '7 days';
+
+  // researchTitle and role are user-controlled; escape them for the HTML body
+  // (subject/text are plain-text contexts and use the raw values).
+  const safeResearchTitle = escapeHtml(finalResearchTitle);
+  const safeRole = escapeHtml(displayRole);
+  const safeInviteLink = escapeAttribute(finalInviteLink);
 
   const subject = `Invitation to collaborate on ${finalResearchTitle}`;
   const html = `
@@ -184,15 +199,15 @@ function generateInviteEmail(data: TemplateData): EmailContent {
       <div class="container">
         <h1>You've been invited to collaborate!</h1>
         <p>Hello,</p>
-        <p>You've been invited to collaborate on <strong>${finalResearchTitle}</strong> on ${APP_NAME}.</p>
+        <p>You've been invited to collaborate on <strong>${safeResearchTitle}</strong> on ${APP_NAME}.</p>
         <div class="info-box">
-          <p><strong>Role:</strong> ${finalRole.charAt(0).toUpperCase() + finalRole.slice(1)}</p>
-          <p><strong>Invitation expires:</strong> ${finalExpiresAt}</p>
+          <p><strong>Role:</strong> ${safeRole}</p>
+          <p><strong>Invitation expires:</strong> ${escapeHtml(String(finalExpiresAt))}</p>
         </div>
         <p>Click the button below to accept the invitation:</p>
-        <a href="${finalInviteLink}" class="button">Accept Invitation</a>
+        <a href="${safeInviteLink}" class="button">Accept Invitation</a>
         <p>Or copy and paste this link into your browser:</p>
-        <p><a href="${finalInviteLink}">${finalInviteLink}</a></p>
+        <p><a href="${safeInviteLink}">${escapeHtml(finalInviteLink)}</a></p>
         <p>If you don't have an account yet, you'll need to <a href="${FRONTEND_URL}/register">create one</a> first before accepting the invitation.</p>
         <p>If you didn't expect this invitation, you can safely ignore this email.</p>
         <div class="footer">
@@ -282,21 +297,22 @@ function generateWeeklyDigestEmail(data: TemplateData): EmailContent {
   const digestUrl = `${FRONTEND_URL}/dashboard`;
   const subject = `Weekly ${APP_NAME} monitoring digest - ${dateRange}`;
   const htmlSummaries = summaries
-    .map((summary: any) => {
+    .map((rawSummary: unknown) => {
+      const summary = (rawSummary ?? {}) as Record<string, unknown>;
       const projectTitle = escapeHtml(String(summary.projectTitle || 'Research project'));
       const totalAlerts = Number(summary.totalAlerts || 0);
       const unreadCount = Number(summary.unreadCount || 0);
       const criticalCount = Number(summary.criticalCount || 0);
-      const alerts = Array.isArray(summary.alerts) ? summary.alerts : [];
+      const alerts: unknown[] = Array.isArray(summary.alerts) ? summary.alerts : [];
       return `
         <h2>${projectTitle}</h2>
         <p>${totalAlerts} alerts (${unreadCount} unread, ${criticalCount} high priority)</p>
         <ul>
           ${alerts
-            .map(
-              (alert: any) =>
-                `<li><strong>${escapeHtml(String(alert.severity || '').toUpperCase())}</strong> ${escapeHtml(String(alert.title || 'Untitled alert'))}</li>`,
-            )
+            .map((rawAlert: unknown) => {
+              const alert = (rawAlert ?? {}) as Record<string, unknown>;
+              return `<li><strong>${escapeHtml(String(alert.severity || '').toUpperCase())}</strong> ${escapeHtml(String(alert.title || 'Untitled alert'))}</li>`;
+            })
             .join('')}
         </ul>
       `;
