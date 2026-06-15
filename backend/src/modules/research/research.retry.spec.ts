@@ -35,8 +35,37 @@ let HttpException: typeof HttpExceptionType;
 let HttpStatus: typeof HttpStatusType;
 let NotFoundException: typeof NotFoundExceptionType;
 
-function makePrisma() {
-  const prisma: any = {
+import type { PrismaService } from '../../common/prisma/prisma.service';
+import type { ResearchQueue } from '../../common/queues/research.queue';
+import type { ExportsQueue } from '../../common/queues/exports.queue';
+import type { RetentionQueue } from '../../common/queues/retention.queue';
+import type { RefinementService } from './services/refinement.service';
+import type { VectorCleanupService } from './services/vector-cleanup.service';
+import type { S3Service } from '../../common/s3/s3.service';
+import type { RetryRateLimiter } from './services/retry-rate-limiter.service';
+import type { SafetyService } from '../ai/safety/safety.service';
+import type { ResearchProjectAccessService } from '../research-access/research-project-access.service';
+import type { UsageCounterService } from '../billing/services/usage-counter.service';
+
+type PrismaMock = {
+  researchProject: { findUnique: jest.Mock };
+  researchTask: { findUnique: jest.Mock; updateMany: jest.Mock };
+  outboxEvent: { upsert: jest.Mock };
+  $transaction: jest.Mock;
+};
+type QueuesMock = {
+  submissionsQueue: { add: jest.Mock };
+  refinementsQueue: { add: jest.Mock };
+  tasksQueue: { add: jest.Mock };
+};
+type RateLimiterMock = { tryAcquire: jest.Mock };
+type AccessMock = { assertCanReadProject?: jest.Mock } & Record<
+  string,
+  jest.Mock
+>;
+
+function makePrisma(): PrismaMock {
+  const prisma = {
     researchProject: {
       findUnique: jest.fn(),
     },
@@ -47,14 +76,15 @@ function makePrisma() {
     outboxEvent: {
       upsert: jest.fn().mockResolvedValue(undefined),
     },
+    $transaction: jest.fn(),
   };
-  prisma.$transaction = jest.fn(async (callback: (tx: unknown) => Promise<unknown>) =>
-    callback(prisma),
+  prisma.$transaction.mockImplementation(
+    async (callback: (tx: unknown) => Promise<unknown>) => callback(prisma)
   );
   return prisma;
 }
 
-function makeQueues(): any {
+function makeQueues(): QueuesMock {
   return {
     submissionsQueue: { add: jest.fn() },
     refinementsQueue: { add: jest.fn() },
@@ -80,44 +110,47 @@ async function importService() {
   return ResearchService;
 }
 
-async function buildService(opts: {
-  prisma?: any;
-  rateLimiter?: any;
-  queues?: any;
-  accessService?: any;
-} = {}) {
+async function buildService(
+  opts: {
+    prisma?: PrismaMock;
+    rateLimiter?: RateLimiterMock;
+    queues?: QueuesMock;
+    accessService?: AccessMock;
+  } = {}
+) {
   const ResearchService = await importService();
   const prisma = opts.prisma ?? makePrisma();
   const queues = opts.queues ?? makeQueues();
-  const rateLimiter =
-    opts.rateLimiter ?? { tryAcquire: jest.fn().mockResolvedValue({ allowed: true }) };
-  const accessService =
-    opts.accessService ??
-    {
-      assertCanReadProject: jest.fn().mockResolvedValue({}),
-    };
+  const rateLimiter = opts.rateLimiter ?? {
+    tryAcquire: jest.fn().mockResolvedValue({ allowed: true }),
+  };
+  const accessService = opts.accessService ?? {
+    assertCanReadProject: jest.fn().mockResolvedValue({}),
+  };
 
   const service = new ResearchService(
-    prisma,
-    queues,
-    { exportsQueue: { add: jest.fn() } } as any,
-    { cleanupQueue: { add: jest.fn() } } as any,
-    {} as any,
-    {} as any,
-    {} as any,
-    rateLimiter,
+    prisma as unknown as PrismaService,
+    queues as unknown as ResearchQueue,
+    { exportsQueue: { add: jest.fn() } } as unknown as ExportsQueue,
+    { cleanupQueue: { add: jest.fn() } } as unknown as RetentionQueue,
+    {} as unknown as RefinementService,
+    {} as unknown as VectorCleanupService,
+    {} as unknown as S3Service,
+    rateLimiter as unknown as RetryRateLimiter,
     {
-      checkResearchInput: jest.fn((payload) => ({
+      checkResearchInput: jest.fn(payload => ({
         action: 'allow',
         sanitized: payload,
         metadata: { action: 'allow', findings: [] },
       })),
-    } as any,
+    } as unknown as SafetyService,
     {
       assertCanReadProject: jest.fn().mockResolvedValue({}),
       ...accessService,
-    } as any,
-    { claimResearchSubmission: jest.fn().mockResolvedValue(undefined) } as any,
+    } as unknown as ResearchProjectAccessService,
+    {
+      claimResearchSubmission: jest.fn().mockResolvedValue(undefined),
+    } as unknown as UsageCounterService
   );
   return { service, prisma, queues, rateLimiter };
 }
@@ -131,7 +164,7 @@ describe('ResearchService.retrySingleTask — Step 12 guardrails', () => {
     it('throws 501 when the feature flag is disabled', async () => {
       const { service } = await buildService();
       await expect(
-        service.retrySingleTask('project-1', 'task-1', 'user-1'),
+        service.retrySingleTask('project-1', 'task-1', 'user-1')
       ).rejects.toMatchObject({
         getStatus: expect.any(Function),
       });
@@ -141,7 +174,7 @@ describe('ResearchService.retrySingleTask — Step 12 guardrails', () => {
       } catch (err) {
         expect(err).toBeInstanceOf(HttpException);
         expect((err as HttpExceptionType).getStatus()).toBe(
-          HttpStatus.NOT_IMPLEMENTED,
+          HttpStatus.NOT_IMPLEMENTED
         );
       }
     });
@@ -164,12 +197,16 @@ describe('ResearchService.retrySingleTask — Step 12 guardrails', () => {
         accessService: {
           assertCanReadProject: jest
             .fn()
-            .mockRejectedValue(new ForbiddenException('You do not have access to this research project')),
+            .mockRejectedValue(
+              new ForbiddenException(
+                'You do not have access to this research project'
+              )
+            ),
         },
       });
 
       await expect(
-        service.retrySingleTask('project-1', 'task-1', 'user-1'),
+        service.retrySingleTask('project-1', 'task-1', 'user-1')
       ).rejects.toMatchObject({
         response: expect.objectContaining({
           statusCode: 403,
@@ -195,7 +232,7 @@ describe('ResearchService.retrySingleTask — Step 12 guardrails', () => {
       const { service } = await buildService({ prisma });
 
       await expect(
-        service.retrySingleTask('project-1', 'task-1', 'user-1'),
+        service.retrySingleTask('project-1', 'task-1', 'user-1')
       ).rejects.toBeInstanceOf(NotFoundException);
     });
 
@@ -219,7 +256,7 @@ describe('ResearchService.retrySingleTask — Step 12 guardrails', () => {
 
       const { service } = await buildService({ prisma });
       await expect(
-        service.retrySingleTask('project-1', 'task-1', 'user-1'),
+        service.retrySingleTask('project-1', 'task-1', 'user-1')
       ).rejects.toBeInstanceOf(BadRequestException);
     });
 
@@ -243,7 +280,7 @@ describe('ResearchService.retrySingleTask — Step 12 guardrails', () => {
 
       const { service } = await buildService({ prisma });
       await expect(
-        service.retrySingleTask('project-1', 'task-1', 'user-1'),
+        service.retrySingleTask('project-1', 'task-1', 'user-1')
       ).rejects.toBeInstanceOf(BadRequestException);
     });
 
@@ -275,7 +312,7 @@ describe('ResearchService.retrySingleTask — Step 12 guardrails', () => {
 
       const { service } = await buildService({ prisma });
       await expect(
-        service.retrySingleTask('project-1', 'task-1', 'user-1'),
+        service.retrySingleTask('project-1', 'task-1', 'user-1')
       ).rejects.toBeInstanceOf(BadRequestException);
     });
 
@@ -317,9 +354,11 @@ describe('ResearchService.retrySingleTask — Step 12 guardrails', () => {
       } catch (err) {
         expect(err).toBeInstanceOf(HttpException);
         expect((err as HttpExceptionType).getStatus()).toBe(
-          HttpStatus.TOO_MANY_REQUESTS,
+          HttpStatus.TOO_MANY_REQUESTS
         );
-        const body = (err as HttpExceptionType).getResponse() as any;
+        const body = (err as HttpExceptionType).getResponse() as {
+          retry_after_seconds: number;
+        };
         expect(body.retry_after_seconds).toBe(45);
       }
     });
@@ -350,7 +389,7 @@ describe('ResearchService.retrySingleTask — Step 12 guardrails', () => {
       const { service } = await buildService({ prisma });
 
       await expect(
-        service.retrySingleTask('project-1', 'task-1', 'user-1'),
+        service.retrySingleTask('project-1', 'task-1', 'user-1')
       ).rejects.toBeInstanceOf(ConflictException);
     });
 
@@ -383,7 +422,7 @@ describe('ResearchService.retrySingleTask — Step 12 guardrails', () => {
       const result = await service.retrySingleTask(
         'project-1',
         'task-1',
-        'user-1',
+        'user-1'
       );
 
       expect(result.status).toBe('queued');
@@ -405,7 +444,7 @@ describe('ResearchService.retrySingleTask — Step 12 guardrails', () => {
             currentJobId: null,
             version: { increment: 1 },
           }),
-        }),
+        })
       );
 
       expect(prisma.outboxEvent.upsert).toHaveBeenCalledWith(
@@ -425,7 +464,7 @@ describe('ResearchService.retrySingleTask — Step 12 guardrails', () => {
               options: expect.objectContaining({ jobId: result.job_id }),
             }),
           }),
-        }),
+        })
       );
       expect(queues.tasksQueue.add).not.toHaveBeenCalled();
     });
