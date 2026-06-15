@@ -76,6 +76,50 @@ describe('generateEmailContent', () => {
     expect(content.html).toContain('Invitation expires:</strong> 7 days');
   });
 
+  it('uses a provided invite link and explicit expiry/role when present', () => {
+    const content = generateEmailContent('invite', {
+      researchTitle: 'AI Project',
+      role: 'editor',
+      inviteLink: 'https://app.example/invites/accept?token=abc',
+      inviteId: 'inv-1',
+      expiresAt: '2026-06-01T00:00:00Z',
+    });
+
+    expect(content.html).toContain('https://app.example/invites/accept?token=abc');
+    expect(content.html).toContain('Role:</strong> Editor');
+    // An explicit expiry is rendered as a date, not the "7 days" default.
+    expect(content.html).not.toContain('7 days');
+  });
+
+  it('renders verification and reset templates when the token is missing', () => {
+    expect(generateEmailContent('email_verification', {}).html).toContain('verify-email?token=');
+    expect(generateEmailContent('password_reset', {}).html).toContain('reset-password?token=');
+  });
+
+  it('coerces null digest summary and alert entries without throwing', () => {
+    const content = generateEmailContent('weekly_digest', {
+      dateRange: 'May 10 - May 17',
+      alertCount: 1,
+      projectSummaries: [null, { projectTitle: 'P', alerts: [null, {}] }],
+    });
+
+    expect(content.html).toContain('Research project'); // null summary → default title
+    expect(content.html).toContain('Untitled alert'); // empty alert → default title
+  });
+
+  it('escapes a user-controlled invite research title and role in the HTML body (no XSS)', () => {
+    const content = generateEmailContent('invite', {
+      token: 'invite-token',
+      researchTitle: '<img src=x onerror=alert(1)>',
+      role: '<b>editor</b>',
+    });
+
+    expect(content.html).not.toContain('<img src=x');
+    expect(content.html).toContain('&lt;img src=x onerror=alert(1)&gt;');
+    expect(content.html).not.toContain('<b>editor</b>');
+    expect(content.html).toContain('&lt;b&gt;editor&lt;/b&gt;');
+  });
+
   it('renders empty weekly digest fallback and coerces malformed summaries safely', () => {
     const empty = generateEmailContent('weekly_digest', {});
     const malformed = generateEmailContent('weekly_digest', {
