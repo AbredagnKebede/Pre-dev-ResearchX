@@ -1,6 +1,10 @@
-import * as nodemailer from 'nodemailer';
 import sgMail from '@sendgrid/mail';
+import * as nodemailer from 'nodemailer';
+
+import { createLogger } from '../../../shared/src/logger';
 import { metrics } from '../../../shared/src/metrics';
+
+const logger = createLogger('email-worker');
 
 interface EmailOptions {
   to: string;
@@ -62,7 +66,7 @@ async function sendViaSMTP(options: EmailOptions): Promise<void> {
     const allowNoop =
       process.env.NODE_ENV !== 'production' && process.env.EMAIL_ALLOW_NOOP === 'true';
     if (allowNoop) {
-      console.warn('[Email Service] Email provider not configured; EMAIL_ALLOW_NOOP=true so send is skipped.');
+      logger.warn('Email provider not configured; EMAIL_ALLOW_NOOP=true so send is skipped');
       metrics.increment('email_provider_noop_total');
       return;
     }
