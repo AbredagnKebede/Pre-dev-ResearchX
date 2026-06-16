@@ -1,9 +1,9 @@
-import { Job, Queue } from 'bullmq';
-import { QUEUE_NAMES } from '@backend/common/queues/queue-names';
 import { dispatchOutboxBatch } from '@backend/common/outbox/outbox-events';
+import { QUEUE_NAMES } from '@backend/common/queues/queue-names';
 import { getWorkerPrisma, getWorkerRedisConnection } from '@workers/shared/dependencies';
 import { createLogger } from '@workers/shared/logger';
 import { metrics } from '@workers/shared/metrics';
+import { Job, Queue } from 'bullmq';
 
 const prisma = getWorkerPrisma();
 const connection = getWorkerRedisConnection();
