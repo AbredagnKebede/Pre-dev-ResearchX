@@ -1,4 +1,5 @@
 import { config } from 'dotenv';
+
 import { resolve } from 'path';
 
 const rootEnv = resolve(process.cwd(), '../../.env');
@@ -8,12 +9,11 @@ if (!process.env.DATABASE_URL) {
   config({ path: localEnv });
 }
 
-import { Job } from 'bullmq';
 import type { ProjectBudgetService } from '@backend/modules/ai/budget/project-budget.service';
-
 import { getWorkerPrisma } from '@workers/shared/dependencies';
 import { createLogger } from '@workers/shared/logger';
 import { metrics } from '@workers/shared/metrics';
+import { Job } from 'bullmq';
 
 const prisma = getWorkerPrisma();
 const logger = createLogger('budget-sweeper');
