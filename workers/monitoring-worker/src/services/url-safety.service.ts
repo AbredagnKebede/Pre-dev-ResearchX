@@ -1,5 +1,6 @@
 import { lookup } from 'dns/promises';
 import { isIP } from 'net';
+
 import { metrics } from '../../../shared/src/metrics';
 
 const MAX_URL_LENGTH = 2048;
