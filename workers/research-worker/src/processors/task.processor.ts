@@ -1,6 +1,7 @@
 import { config } from 'dotenv';
-import { resolve } from 'path';
+
 import { createHash } from 'crypto';
+import { resolve } from 'path';
 
 const rootEnv = resolve(process.cwd(), '../../.env');
 const localEnv = resolve(process.cwd(), '.env');
@@ -9,15 +10,21 @@ if (!process.env.DATABASE_URL) {
   config({ path: localEnv });
 }
 
-import { Job } from 'bullmq';
-import type { Prisma } from '@prisma/client';
-import { callExpertAgent } from '@backend/modules/ai/clients/expert-agent-client';
+import { FLAGS } from '@workers/shared/feature-flags';
+import { TaskJobPayloadSchema } from '@workers/shared/schemas/job-payload.schemas';
+import { QUEUE_NAMES } from '@backend/common/queues/queue-names';
+import {
+  buildQueueOutboxPayload,
+  createQueueOutboxEvent,
+} from '@backend/common/outbox/outbox-events';
 import {
   createQualityFindings,
   scoreOutput,
   type QualityResult,
 } from '@backend/modules/ai/agents/quality/quality-scorer';
+import { callExpertAgent } from '@backend/modules/ai/clients/expert-agent-client';
 import { SafetyService } from '@backend/modules/ai/safety/safety.service';
+import type { Prisma } from '@prisma/client';
 import { getWorkerPrisma, getWorkerRedisConnection } from '@workers/shared/dependencies';
 import { createLogger } from '@workers/shared/logger';
 import { metrics } from '@workers/shared/metrics';
@@ -32,14 +39,8 @@ import {
   type WorkflowStepClaimResult,
   WORKFLOW_STEP_TYPES,
 } from '@workers/shared/state-machine';
-import { FLAGS } from '@workers/shared/feature-flags';
-import { TaskJobPayloadSchema } from '@workers/shared/schemas/job-payload.schemas';
-import { QUEUE_NAMES } from '@backend/common/queues/queue-names';
-import {
-  buildQueueOutboxPayload,
-  createQueueOutboxEvent,
-} from '@backend/common/outbox/outbox-events';
 import { runWithWorkflowStepHeartbeat } from '@workers/shared/workflow-step-heartbeat';
+import { Job } from 'bullmq';
 
 const prisma = getWorkerPrisma();
 
@@ -49,6 +50,17 @@ const safetyService = new SafetyService();
 
 const SYNTHESIS_ATTEMPTS = parseInt(process.env.SYNTHESIS_JOB_ATTEMPTS || '3', 10);
 const SYNTHESIS_BACKOFF_DELAY_MS = parseInt(process.env.SYNTHESIS_BACKOFF_DELAY_MS || '30000', 10);
+const SYNTHESIS_MIN_RATIO = Number(process.env.RESEARCH_SYNTHESIS_MIN_RATIO ?? '0.6');
+
+/**
+ * Minimum completed tasks before synthesis may run.
+ * Single-task projects require that lone task; multi-task projects use
+ * `RESEARCH_SYNTHESIS_MIN_RATIO` so one Brave timeout cannot discard the rest.
+ */
+export function computeSynthesisQuorum(total: number): number {
+  if (total <= 1) return total;
+  return Math.max(1, Math.ceil(total * SYNTHESIS_MIN_RATIO));
+}
 
 function workflowStepsEnabled(): boolean {
   return FLAGS.WORKFLOW_SHADOW || FLAGS.WORKFLOW_CUTOVER;
@@ -216,6 +228,8 @@ function classifyAgentFailureCause(code?: string): TaskAttemptFailureCause {
     case 'LLM_SCHEMA_VALIDATION_FAILED':
     case 'EVIDENCE_GROUNDING_FAILED':
     case 'RETRIEVAL_EVIDENCE_UNAVAILABLE':
+    case 'RETRIEVAL_TRANSIENT':
+    case 'RETRIEVAL_SEARCH_TRANSIENT':
       return 'malformed_output';
     case 'LLM_BUDGET_EXCEEDED':
       return 'budget_exceeded';
@@ -233,8 +247,8 @@ function classifyAgentFailureCause(code?: string): TaskAttemptFailureCause {
  *   - value → refinement tasks (refinementVersionId = value)
  *
  * Three possible outcomes:
- *   1. All relevant tasks completed → enqueue synthesis
- *   2. No tasks in-flight AND some failed → project → failed
+ *   1. Completed tasks meet synthesis quorum → enqueue synthesis (may be degraded)
+ *   2. No tasks in-flight AND completed below quorum → project → failed
  *   3. Tasks still in-flight → do nothing (wait for them)
  */
 async function evaluateProjectState(
@@ -288,7 +302,99 @@ async function evaluateProjectState(
     return 'waiting';
   }
 
-  if (failed.length > 0) {
+  const total = tasks.length;
+  const quorum = computeSynthesisQuorum(total);
+  const meetsQuorum = completed.length >= quorum && completed.length > 0;
+
+  if (meetsQuorum) {
+    const degraded = failed.length > 0;
+    if (degraded) {
+      metrics.increment('pipeline_completed_total', { status: 'partial' });
+      stateLogger.warn('Project proceeding to synthesis with partial results', {
+        completedTasks: completed.length,
+        failedTasks: failed.length,
+        totalTasks: total,
+        quorum,
+        refinementVersionId,
+      });
+    }
+
+    if (isRefinement) {
+      stateLogger.info('Refinement tasks met quorum, enqueuing synthesis', {
+        completedTasks: completed.length,
+        totalTasks: total,
+        refinementVersionId,
+      });
+
+      await createQueueOutboxEvent(db as any, {
+        idempotencyKey: `synthesis-refine-${refinementVersionId}`,
+        aggregateType: 'report_version',
+        aggregateId: refinementVersionId,
+        metadata: { correlation_id: correlationId },
+        payload: buildQueueOutboxPayload(
+          QUEUE_NAMES.RESEARCH_SYNTHESIS,
+          'synthesize-report',
+          {
+            job_id: `synthesis-refine-${refinementVersionId}`,
+            correlation_id: correlationId,
+            research_project_id: researchProjectId,
+            report_version_id: refinementVersionId,
+            is_refinement: true,
+            is_degraded: degraded,
+            failed_task_count: failed.length,
+          },
+          {
+            jobId: `synthesis-refine-${refinementVersionId}`,
+            attempts: SYNTHESIS_ATTEMPTS,
+            backoff: {
+              type: 'exponential',
+              delay: SYNTHESIS_BACKOFF_DELAY_MS,
+            },
+            removeOnComplete: 50,
+            removeOnFail: 100,
+          },
+        ),
+      });
+    } else {
+      stateLogger.info('Research tasks met quorum, enqueuing synthesis', {
+        completedTasks: completed.length,
+        totalTasks: total,
+      });
+
+      await createQueueOutboxEvent(db as any, {
+        idempotencyKey: `synthesis-${researchProjectId}`,
+        aggregateType: 'research_project',
+        aggregateId: researchProjectId,
+        metadata: { correlation_id: correlationId },
+        payload: buildQueueOutboxPayload(
+          QUEUE_NAMES.RESEARCH_SYNTHESIS,
+          'synthesize-report',
+          {
+            job_id: `synthesis-${researchProjectId}`,
+            correlation_id: correlationId,
+            research_project_id: researchProjectId,
+            report_version_number: 1,
+            is_degraded: degraded,
+            failed_task_count: failed.length,
+          },
+          {
+            jobId: `synthesis-${researchProjectId}`,
+            attempts: SYNTHESIS_ATTEMPTS,
+            backoff: {
+              type: 'exponential',
+              delay: SYNTHESIS_BACKOFF_DELAY_MS,
+            },
+            removeOnComplete: 50,
+            removeOnFail: 100,
+          },
+        ),
+      });
+    }
+
+    return 'synthesis_enqueued';
+  }
+
+  if (total > 0 && inFlight.length === 0) {
     const projectFromStatus = isRefinement ? 'refining' : 'processing';
     const result = await transitionProject(
       db as any,
@@ -314,84 +420,16 @@ async function evaluateProjectState(
         });
       }
       metrics.increment('pipeline_completed_total', { status: 'failed' });
-      stateLogger.warn('Project failed because all tasks resolved with failures', {
+      stateLogger.warn('Project failed: completed tasks below synthesis quorum', {
+        completedTasks: completed.length,
         failedTasks: failed.length,
-        totalTasks: tasks.length,
+        totalTasks: total,
+        quorum,
         refinementVersionId,
       });
       await publishProgressUpdate(prisma, redisConnection, researchProjectId);
     }
     return 'project_failed';
-  }
-
-  if (completed.length === tasks.length && tasks.length > 0) {
-    if (isRefinement) {
-      stateLogger.info('All refinement tasks completed, enqueuing synthesis', {
-        taskCount: tasks.length,
-        refinementVersionId,
-      });
-
-      await createQueueOutboxEvent(db as any, {
-        idempotencyKey: `synthesis-refine-${refinementVersionId}`,
-        aggregateType: 'report_version',
-        aggregateId: refinementVersionId,
-        metadata: { correlation_id: correlationId },
-        payload: buildQueueOutboxPayload(
-          QUEUE_NAMES.RESEARCH_SYNTHESIS,
-          'synthesize-report',
-          {
-            job_id: `synthesis-refine-${refinementVersionId}`,
-            correlation_id: correlationId,
-            research_project_id: researchProjectId,
-            report_version_id: refinementVersionId,
-            is_refinement: true,
-          },
-          {
-            jobId: `synthesis-refine-${refinementVersionId}`,
-            attempts: SYNTHESIS_ATTEMPTS,
-            backoff: {
-              type: 'exponential',
-              delay: SYNTHESIS_BACKOFF_DELAY_MS,
-            },
-            removeOnComplete: 50,
-            removeOnFail: 100,
-          },
-        ),
-      });
-    } else {
-      stateLogger.info('All research tasks completed, enqueuing synthesis', {
-        taskCount: tasks.length,
-      });
-
-      await createQueueOutboxEvent(db as any, {
-        idempotencyKey: `synthesis-${researchProjectId}`,
-        aggregateType: 'research_project',
-        aggregateId: researchProjectId,
-        metadata: { correlation_id: correlationId },
-        payload: buildQueueOutboxPayload(
-          QUEUE_NAMES.RESEARCH_SYNTHESIS,
-          'synthesize-report',
-          {
-            job_id: `synthesis-${researchProjectId}`,
-            correlation_id: correlationId,
-            research_project_id: researchProjectId,
-            report_version_number: 1,
-          },
-          {
-            jobId: `synthesis-${researchProjectId}`,
-            attempts: SYNTHESIS_ATTEMPTS,
-            backoff: {
-              type: 'exponential',
-              delay: SYNTHESIS_BACKOFF_DELAY_MS,
-            },
-            removeOnComplete: 50,
-            removeOnFail: 100,
-          },
-        ),
-      });
-    }
-
-    return 'synthesis_enqueued';
   }
 
   return 'waiting';
@@ -509,7 +547,7 @@ export async function processTask(job: Job) {
         markdownReport: agentResult.markdown_report ?? '',
         resultData:
           typeof agentResult.result_data === 'object' && agentResult.result_data !== null
-            ? (agentResult.result_data as Record<string, unknown>)
+            ? (agentResult.result_data)
             : {},
       });
       if (outputSafety.action === 'block') {
