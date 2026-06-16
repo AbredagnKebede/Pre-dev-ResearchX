@@ -1,4 +1,5 @@
 import { config } from 'dotenv';
+
 import { resolve } from 'path';
 
 const rootEnv = resolve(process.cwd(), '../../.env');
@@ -8,10 +9,16 @@ if (!process.env.DATABASE_URL) {
   config({ path: localEnv });
 }
 
-import { Job } from 'bullmq';
+import {
+  buildQueueOutboxPayload,
+  createQueueOutboxEvents,
+} from '@backend/common/outbox/outbox-events';
+import { QUEUE_NAMES } from '@backend/common/queues/queue-names';
 import { getWorkerPrisma } from '@workers/shared/dependencies';
+import { FLAGS } from '@workers/shared/feature-flags';
 import { createLogger } from '@workers/shared/logger';
 import { metrics } from '@workers/shared/metrics';
+import { RefinementJobPayloadSchema } from '@workers/shared/schemas/job-payload.schemas';
 import {
   ensureWorkflowSteps,
   MAX_TASK_ATTEMPTS,
@@ -19,13 +26,7 @@ import {
   transitionReportVersion,
   WORKFLOW_STEP_TYPES,
 } from '@workers/shared/state-machine';
-import { FLAGS } from '@workers/shared/feature-flags';
-import { RefinementJobPayloadSchema } from '@workers/shared/schemas/job-payload.schemas';
-import { QUEUE_NAMES } from '@backend/common/queues/queue-names';
-import {
-  buildQueueOutboxPayload,
-  createQueueOutboxEvents,
-} from '@backend/common/outbox/outbox-events';
+import { Job } from 'bullmq';
 
 const prisma = getWorkerPrisma();
 const logger = createLogger('refinement-processor');
