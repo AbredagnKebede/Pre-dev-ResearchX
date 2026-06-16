@@ -32,6 +32,7 @@ jest.mock('@backend/common/outbox/outbox-events', () => ({
 }));
 
 import { metrics } from '@workers/shared/metrics';
+
 import { processOutboxDispatch } from './outbox-dispatcher.processor';
 
 describe('processOutboxDispatch', () => {
