@@ -287,6 +287,46 @@ describe('processSynthesis', () => {
       });
     });
 
+    it('prepends a partial-completion caveat when is_degraded is set', async () => {
+      payloadParseMock.mockReturnValueOnce({
+        research_project_id: PROJECT_ID,
+        report_version_number: 1,
+        is_degraded: true,
+        failed_task_count: 2,
+      });
+
+      await processSynthesis(makeJob());
+
+      expect(prismaMocks.reportVersion.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          create: expect.objectContaining({
+            markdownContent: expect.stringContaining(
+              '2 research sections could not be completed',
+            ),
+          }),
+        }),
+      );
+    });
+
+    it('uses singular section label when exactly one task failed', async () => {
+      payloadParseMock.mockReturnValueOnce({
+        research_project_id: PROJECT_ID,
+        report_version_number: 1,
+        is_degraded: true,
+        failed_task_count: 1,
+      });
+
+      await processSynthesis(makeJob());
+
+      expect(prismaMocks.reportVersion.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          create: expect.objectContaining({
+            markdownContent: expect.stringContaining('1 research section could not be completed'),
+          }),
+        }),
+      );
+    });
+
     it('stores benchmark scores atomically with the report version and PDF outbox', async () => {
       const synthesisResult = makeSynthesisResult('## Synthesized Report\nContent here.');
       callIntegrationAIMock.mockResolvedValueOnce(synthesisResult);
@@ -710,7 +750,7 @@ describe('processSynthesis', () => {
       const discard = jest.fn();
       callIntegrationAIMock.mockRejectedValue(budgetError);
 
-      await expect(processSynthesis({ ...makeJob(), discard } as any)).rejects.toThrow(
+      await expect(processSynthesis({ ...makeJob(), discard })).rejects.toThrow(
         'Project exceeded tokens budget',
       );
 
