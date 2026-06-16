@@ -1,4 +1,5 @@
 import { config } from 'dotenv';
+
 import { resolve } from 'path';
 
 const rootEnv = resolve(process.cwd(), '../../.env');
@@ -8,23 +9,6 @@ if (!process.env.DATABASE_URL) {
   config({ path: localEnv });
 }
 
-import { Job } from 'bullmq';
-import { callProjectManagerAI } from '@backend/modules/ai/clients/project-manager-client';
-import { getWorkerPrisma, getWorkerRedisConnection } from '@workers/shared/dependencies';
-import { createLogger } from '@workers/shared/logger';
-import { metrics } from '@workers/shared/metrics';
-import { publishProgressUpdate } from '@workers/shared/progress';
-import { runWithWorkflowStepHeartbeat } from '@workers/shared/workflow-step-heartbeat';
-import {
-  claimWorkflowStep,
-  ensureWorkflowSteps,
-  MAX_TASK_ATTEMPTS,
-  transitionProject,
-  transitionWorkflowStep,
-  WORKFLOW_STEP_TYPES,
-} from '@workers/shared/state-machine';
-import { FLAGS } from '@workers/shared/feature-flags';
-import { SubmissionJobPayloadSchema } from '@workers/shared/schemas/job-payload.schemas';
 import { LLMBudgetExceededError } from '@backend/modules/ai/llm/errors/llm.errors';
 import {
   filterCoverageTagsByTier,
@@ -36,6 +20,24 @@ import {
   buildQueueOutboxPayload,
   createQueueOutboxEvents,
 } from '@backend/common/outbox/outbox-events';
+import { callProjectManagerAI } from '@backend/modules/ai/clients/project-manager-client';
+import { getWorkerPrisma, getWorkerRedisConnection } from '@workers/shared/dependencies';
+import { FLAGS } from '@workers/shared/feature-flags';
+import { createLogger } from '@workers/shared/logger';
+import { metrics } from '@workers/shared/metrics';
+import { publishProgressUpdate } from '@workers/shared/progress';
+import { SubmissionJobPayloadSchema } from '@workers/shared/schemas/job-payload.schemas';
+import {
+  claimWorkflowStep,
+  ensureWorkflowSteps,
+  MAX_TASK_ATTEMPTS,
+  transitionProject,
+  transitionWorkflowStep,
+  WORKFLOW_STEP_TYPES,
+} from '@workers/shared/state-machine';
+import { runWithWorkflowStepHeartbeat } from '@workers/shared/workflow-step-heartbeat';
+import { Job } from 'bullmq';
+
 import { getTierQueuePriority, normalizeResearchTier } from '../queue-priority';
 
 const prisma = getWorkerPrisma();
