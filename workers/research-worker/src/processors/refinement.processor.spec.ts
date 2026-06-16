@@ -10,6 +10,9 @@ const prismaMocks: any = {
   outboxEvent: {
     createMany: jest.fn().mockResolvedValue({ count: 2 }),
   },
+  researchWorkflow: {
+    updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+  },
   $transaction: jest.fn((callback) => callback(prismaMocks)),
 };
 
@@ -60,6 +63,14 @@ const stateMachineMocks = {
   },
 };
 jest.mock('@workers/shared/state-machine', () => stateMachineMocks);
+
+const mockWorkflowFlags = {
+  WORKFLOW_SHADOW: false,
+  WORKFLOW_CUTOVER: false,
+};
+jest.mock('@workers/shared/feature-flags', () => ({
+  FLAGS: mockWorkflowFlags,
+}));
 
 const payloadParseMock = jest.fn((data: any) => data);
 jest.mock('@workers/shared/schemas/job-payload.schemas', () => ({
@@ -119,6 +130,9 @@ describe('processRefinement', () => {
     stateMachineMocks.transitionProject.mockResolvedValue({ transitioned: true });
     prismaMocks.researchTask.createMany.mockResolvedValue({ count: CREATED_TASK_ROWS.length });
     prismaMocks.researchTask.findMany.mockResolvedValue(CREATED_TASK_ROWS);
+    prismaMocks.researchWorkflow.updateMany.mockResolvedValue({ count: 1 });
+    mockWorkflowFlags.WORKFLOW_SHADOW = false;
+    mockWorkflowFlags.WORKFLOW_CUTOVER = false;
   });
 
   afterEach(() => {
@@ -319,6 +333,54 @@ describe('processRefinement', () => {
 
       // Primary error should propagate
       await expect(processRefinement(makeJob())).rejects.toThrow('Original');
+    });
+
+    it('does not throw secondary error if the project-fail transition rejects', async () => {
+      prismaMocks.researchTask.createMany.mockRejectedValue(new Error('Original'));
+      // First call (completed -> refining) succeeds; the error-path call
+      // (refining -> failed) rejects and must be swallowed.
+      stateMachineMocks.transitionProject
+        .mockResolvedValueOnce({ transitioned: true })
+        .mockRejectedValueOnce(new Error('ProjectFail'));
+
+      await expect(processRefinement(makeJob())).rejects.toThrow('Original');
+    });
+  });
+
+  // ─── Workflow-step shadow mode ───────────────────────────────────────
+
+  describe('Workflow-step shadow mode', () => {
+    it('creates workflow steps and updates the workflow phase when enabled', async () => {
+      mockWorkflowFlags.WORKFLOW_SHADOW = true;
+
+      const result = await processRefinement(makeJob());
+
+      expect(stateMachineMocks.ensureWorkflowSteps).toHaveBeenCalled();
+      expect(prismaMocks.researchWorkflow.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ phase: 'refining', totalTasks: 2 }),
+        }),
+      );
+      expect(result.status).toBe('tasks_enqueued');
+    });
+
+    it('continues (shadow) when workflow step creation fails and cutover is off', async () => {
+      mockWorkflowFlags.WORKFLOW_SHADOW = true;
+      stateMachineMocks.ensureWorkflowSteps.mockRejectedValueOnce(new Error('workflow down'));
+
+      const result = await processRefinement(makeJob());
+
+      // The refinement still succeeds; the shadow failure is swallowed + metered.
+      expect(result.status).toBe('tasks_enqueued');
+    });
+
+    it('rethrows workflow step failures in cutover mode', async () => {
+      mockWorkflowFlags.WORKFLOW_SHADOW = true;
+      mockWorkflowFlags.WORKFLOW_CUTOVER = true;
+      stateMachineMocks.ensureWorkflowSteps.mockRejectedValueOnce(new Error('workflow down'));
+
+      // In cutover the workflow table is authoritative, so the job must fail.
+      await expect(processRefinement(makeJob())).rejects.toThrow('workflow down');
     });
   });
 });
