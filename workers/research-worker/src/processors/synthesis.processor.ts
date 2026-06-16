@@ -1,5 +1,6 @@
 // Load .env FIRST before any other imports that might need it
 import { config } from 'dotenv';
+
 import { resolve } from 'path';
 
 const rootEnv = resolve(process.cwd(), '../../.env');
@@ -9,27 +10,8 @@ if (!process.env.DATABASE_URL) {
   config({ path: localEnv });
 }
 
-import { Job } from 'bullmq';
 import { createHash } from 'crypto';
-import type { Prisma } from '@prisma/client';
-import {
-  callIntegrationAIWithMetadata,
-  callIntegrationAIPartialWithMetadata,
-} from '@backend/modules/ai/clients/integration-client';
-import type { SynthesisResults } from '@backend/modules/ai/services/types/integration-ai.types';
-import { buildBenchmarkScoreData } from '@backend/modules/ai/services/services/benchmark-score.service';
-import { getWorkerPrisma } from '@workers/shared/dependencies';
-import { createLogger } from '@workers/shared/logger';
-import { metrics } from '@workers/shared/metrics';
-import { SynthesisJobPayloadSchema } from '@workers/shared/schemas/job-payload.schemas';
-import {
-  claimWorkflowStep,
-  ensureWorkflowStep,
-  transitionProject,
-  transitionReportVersion,
-  transitionWorkflowStep,
-  WORKFLOW_STEP_TYPES,
-} from '@workers/shared/state-machine';
+
 import { FLAGS } from '@workers/shared/feature-flags';
 import {
   computeSynthesisChecksum,
@@ -46,7 +28,27 @@ import {
   buildQueueOutboxPayload,
   createQueueOutboxEvent,
 } from '@backend/common/outbox/outbox-events';
+import {
+  callIntegrationAIWithMetadata,
+  callIntegrationAIPartialWithMetadata,
+} from '@backend/modules/ai/clients/integration-client';
+import { buildBenchmarkScoreData } from '@backend/modules/ai/services/services/benchmark-score.service';
+import type { SynthesisResults } from '@backend/modules/ai/services/types/integration-ai.types';
+import type { Prisma } from '@prisma/client';
+import { getWorkerPrisma } from '@workers/shared/dependencies';
+import { createLogger } from '@workers/shared/logger';
+import { metrics } from '@workers/shared/metrics';
+import { SynthesisJobPayloadSchema } from '@workers/shared/schemas/job-payload.schemas';
+import {
+  claimWorkflowStep,
+  ensureWorkflowStep,
+  transitionProject,
+  transitionReportVersion,
+  transitionWorkflowStep,
+  WORKFLOW_STEP_TYPES,
+} from '@workers/shared/state-machine';
 import { runWithWorkflowStepHeartbeat } from '@workers/shared/workflow-step-heartbeat';
+import { Job } from 'bullmq';
 
 const prisma = getWorkerPrisma();
 
@@ -181,7 +183,7 @@ function toIntegrationTask(task: SynthesisTaskInput) {
     taskId: task.taskId,
     taskName: task.taskName,
     assignedAgent: task.assignedAgent,
-    resultData: task.resultData,
+    resultData: (task.resultData ?? {}) as Record<string, unknown>,
     markdownReport: task.markdownReport ?? '',
   };
 }
@@ -448,6 +450,18 @@ export async function processSynthesis(job: Job) {
       throw new Error(synthesisSafety.userMessage ?? 'Synthesized report failed safety review.');
     }
     combinedReport = synthesisSafety.sanitized.markdownReport;
+
+    // Partial quorum runs: banner is injected before quality scoring so the caveat
+    // is part of the persisted markdown checksum, not a post-hoc UI overlay.
+    if (payload.is_degraded && (payload.failed_task_count ?? 0) > 0) {
+      const sectionLabel =
+        payload.failed_task_count === 1 ? 'section' : 'sections';
+      combinedReport = `> **Note:** ${payload.failed_task_count} research ${sectionLabel} could not be completed and are omitted from this report.\n\n${combinedReport}`;
+      jobLogger.warn('Synthesizing degraded report with missing task sections', {
+        failedTaskCount: payload.failed_task_count,
+        completedTaskCount: tasks.length,
+      });
+    }
 
     const reportQuality = evaluateSynthesizedReportQuality(combinedReport, tasks);
     if (reportQuality.status === 'failed') {
