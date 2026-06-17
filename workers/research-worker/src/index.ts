@@ -1,6 +1,7 @@
-import { config } from 'dotenv';
 import { resolve } from 'path';
+
 import { Worker, Queue } from 'bullmq';
+import { config } from 'dotenv';
 
 config({ path: resolve(__dirname, '../../.env') });
 import {
@@ -24,14 +25,16 @@ import {
 import { setExpertAgentService } from '@backend/modules/ai/clients/expert-agent-client';
 import { setProjectManagerAIService } from '@backend/modules/ai/clients/project-manager-client';
 import { setIntegrationAIService } from '@backend/modules/ai/clients/integration-client';
-import { processSubmission } from './processors/submission.processor';
-import { processTask } from './processors/task.processor';
-import { processSynthesis } from './processors/synthesis.processor';
-import { processRefinement } from './processors/refinement.processor';
-import { processWatchdog } from './processors/watchdog.processor';
+
 import { createBudgetSweeperProcessor } from './processors/budget-sweeper.processor';
 import { processOutboxDispatch } from './processors/outbox-dispatcher.processor';
+import { processRefinement } from './processors/refinement.processor';
+import { processSubmission } from './processors/submission.processor';
+import { processSynthesis } from './processors/synthesis.processor';
+import { processTask } from './processors/task.processor';
+import { processWatchdog } from './processors/watchdog.processor';
 import { getTierQueuePriority, normalizeResearchTier } from './queue-priority';
+
 import type { ProjectBudgetService } from '@backend/modules/ai/budget/project-budget.service';
 
 const connection = getWorkerRedisConnection();
@@ -410,7 +413,7 @@ function maybeStartBudgetSweeper(): void {
 
   budgetSweeperWorker = new Worker(
     'budget-sweeper',
-    createBudgetSweeperProcessor(injectedBudgetService!),
+    createBudgetSweeperProcessor(injectedBudgetService),
     {
       connection,
       concurrency: 1,
@@ -534,7 +537,13 @@ const healthServer = startWorkerHealthServer({
   logger,
 });
 
+let shuttingDown = false;
+
 async function gracefulShutdown(signal: string): Promise<void> {
+  // A second signal (or a SIGTERM racing a SIGINT) must not re-run the close
+  // sequence against already-closing workers/queues.
+  if (shuttingDown) return;
+  shuttingDown = true;
   logger.info('Graceful shutdown started', { signal });
   await Promise.allSettled(getAllWorkers().map((w) => w.close()));
   await Promise.allSettled(allQueues.map((q) => q.close()));
