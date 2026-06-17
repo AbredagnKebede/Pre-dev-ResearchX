@@ -1117,6 +1117,148 @@ describe('processTask', () => {
       );
     });
 
+    it('fails project when completed tasks are below synthesis quorum', async () => {
+      callExpertAgentMock.mockResolvedValue(NON_RETRYABLE_FAILED_AGENT_RESULT);
+
+      prismaMocks.researchTask.findMany.mockResolvedValue([
+        { id: TASK_ROW_ID, status: 'failed' },
+        { id: 'task-2', status: 'completed' },
+        { id: 'task-3', status: 'failed' },
+        { id: 'task-4', status: 'failed' },
+      ]);
+
+      const result = await processTask(makeJob());
+
+      expect(stateMachineMocks.transitionProject).toHaveBeenCalledWith(
+        expect.anything(),
+        PROJECT_ID,
+        'processing',
+        'failed',
+        expect.objectContaining({ completedAt: expect.any(Date) }),
+      );
+      expect(result.project_outcome).toBe('project_failed');
+      expect(prismaMocks.outboxEvent.upsert).not.toHaveBeenCalled();
+    });
+
+    it('enqueues degraded synthesis when quorum is met with partial failures', async () => {
+      prismaMocks.researchTask.findMany.mockResolvedValue([
+        { id: 'task-1', status: 'completed' },
+        { id: 'task-2', status: 'completed' },
+        { id: 'task-3', status: 'completed' },
+        { id: 'task-4', status: 'completed' },
+        { id: 'task-5', status: 'completed' },
+        { id: 'task-6', status: 'completed' },
+        { id: TASK_ROW_ID, status: 'failed' },
+      ]);
+
+      const result = await processTask(makeJob());
+
+      expect(prismaMocks.outboxEvent.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { idempotencyKey: `synthesis-${PROJECT_ID}` },
+          create: expect.objectContaining({
+            payload: expect.objectContaining({
+              data: expect.objectContaining({
+                is_degraded: true,
+                failed_task_count: 1,
+              }),
+            }),
+          }),
+        }),
+      );
+      expect(stateMachineMocks.transitionProject).not.toHaveBeenCalledWith(
+        expect.anything(),
+        PROJECT_ID,
+        'processing',
+        'failed',
+        expect.anything(),
+      );
+      expect(result.project_outcome).toBe('synthesis_enqueued');
+      expect(metricsMocks.increment).toHaveBeenCalledWith(
+        'pipeline_completed_total',
+        { status: 'partial' },
+      );
+    });
+
+    it('enqueues synthesis at the exact quorum boundary (5 of 7 complete)', async () => {
+      prismaMocks.researchTask.findMany.mockResolvedValue([
+        { id: 'task-1', status: 'completed' },
+        { id: 'task-2', status: 'completed' },
+        { id: 'task-3', status: 'completed' },
+        { id: 'task-4', status: 'completed' },
+        { id: 'task-5', status: 'completed' },
+        { id: 'task-6', status: 'failed' },
+        { id: TASK_ROW_ID, status: 'failed' },
+      ]);
+
+      const result = await processTask(makeJob());
+
+      expect(result.project_outcome).toBe('synthesis_enqueued');
+      expect(prismaMocks.outboxEvent.upsert).toHaveBeenCalled();
+    });
+
+    it('fails when completed tasks are one below quorum (3 of 7)', async () => {
+      prismaMocks.researchTask.findMany.mockResolvedValue([
+        { id: 'task-1', status: 'completed' },
+        { id: 'task-2', status: 'completed' },
+        { id: 'task-3', status: 'completed' },
+        { id: 'task-4', status: 'failed' },
+        { id: 'task-5', status: 'failed' },
+        { id: 'task-6', status: 'failed' },
+        { id: TASK_ROW_ID, status: 'failed' },
+      ]);
+
+      const result = await processTask(makeJob());
+
+      expect(result.project_outcome).toBe('project_failed');
+      expect(prismaMocks.outboxEvent.upsert).not.toHaveBeenCalled();
+    });
+
+    it('enqueues synthesis with is_degraded false when all tasks complete', async () => {
+      prismaMocks.researchTask.findMany.mockResolvedValue([
+        { id: TASK_ROW_ID, status: 'completed' },
+        { id: 'task-2', status: 'completed' },
+        { id: 'task-3', status: 'completed' },
+      ]);
+
+      await processTask(makeJob());
+
+      expect(prismaMocks.outboxEvent.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({
+          create: expect.objectContaining({
+            payload: expect.objectContaining({
+              data: expect.objectContaining({
+                is_degraded: false,
+                failed_task_count: 0,
+              }),
+            }),
+          }),
+        }),
+      );
+    });
+
+    it('fails single-task projects when the only task fails', async () => {
+      callExpertAgentMock.mockResolvedValue(NON_RETRYABLE_FAILED_AGENT_RESULT);
+
+      prismaMocks.researchTask.findMany.mockResolvedValue([
+        { id: TASK_ROW_ID, status: 'failed' },
+      ]);
+
+      const result = await processTask(makeJob());
+      expect(result.project_outcome).toBe('project_failed');
+      expect(prismaMocks.outboxEvent.upsert).not.toHaveBeenCalled();
+    });
+
+    it('does not use the misleading all-tasks-failed log string', async () => {
+      const source = await import('fs/promises').then(fs =>
+        fs.readFile(
+          require.resolve('./task.processor'),
+          'utf8'
+        )
+      );
+      expect(source).not.toContain('all tasks resolved with failures');
+    });
+
     it('fails project when no in-flight tasks and some failed', async () => {
       callExpertAgentMock.mockResolvedValue(NON_RETRYABLE_FAILED_AGENT_RESULT);
 
