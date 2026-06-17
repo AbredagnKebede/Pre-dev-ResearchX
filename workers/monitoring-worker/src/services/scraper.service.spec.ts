@@ -97,6 +97,7 @@ describe('ScraperService', () => {
     const page = {
       goto: jest.fn().mockResolvedValue(undefined),
       content: jest.fn().mockResolvedValue('<html>dynamic</html>'),
+      route: jest.fn().mockResolvedValue(undefined),
     };
     (playwright.chromium.launch as jest.Mock).mockResolvedValue({
       newPage: jest.fn().mockResolvedValue(page),
@@ -122,6 +123,7 @@ describe('ScraperService', () => {
     const page = {
       goto: jest.fn().mockRejectedValue(new Error('timeout')),
       content: jest.fn(),
+      route: jest.fn().mockResolvedValue(undefined),
     };
     (playwright.chromium.launch as jest.Mock).mockResolvedValue({
       newPage: jest.fn().mockResolvedValue(page),
@@ -140,6 +142,7 @@ describe('ScraperService', () => {
     const page = {
       goto: jest.fn().mockRejectedValue('timeout-string'),
       content: jest.fn(),
+      route: jest.fn().mockResolvedValue(undefined),
     };
     (playwright.chromium.launch as jest.Mock).mockResolvedValue({
       newPage: jest.fn().mockResolvedValue(page),
@@ -149,6 +152,71 @@ describe('ScraperService', () => {
     await expect(
       new ScraperService(safety as any).scrapeWithPlaywright('https://input.example'),
     ).rejects.toThrow('timeout-string');
+  });
+
+  describe('Playwright SSRF redirect guard', () => {
+    async function captureRouteHandler(): Promise<(route: any) => Promise<void>> {
+      const playwright = await import('playwright');
+      const page = {
+        goto: jest.fn().mockResolvedValue(undefined),
+        content: jest.fn().mockResolvedValue('<html></html>'),
+        route: jest.fn().mockResolvedValue(undefined),
+      };
+      (playwright.chromium.launch as jest.Mock).mockResolvedValue({
+        newPage: jest.fn().mockResolvedValue(page),
+        close: jest.fn().mockResolvedValue(undefined),
+      });
+
+      await new ScraperService(safety as any).scrapeWithPlaywright('https://input.example');
+      return page.route.mock.calls[0][1] as (route: any) => Promise<void>;
+    }
+
+    function makeRoute(url: string, isNavigation: boolean) {
+      const continueFn = jest.fn().mockResolvedValue(undefined);
+      const abortFn = jest.fn().mockResolvedValue(undefined);
+      const route = {
+        request: () => ({ isNavigationRequest: () => isNavigation, url: () => url }),
+        continue: continueFn,
+        abort: abortFn,
+      };
+      return { route, continueFn, abortFn };
+    }
+
+    it('aborts a navigation that redirects to an unsafe (internal) URL', async () => {
+      const handler = await captureRouteHandler();
+      safety.assertSafeHttpUrl.mockReset().mockRejectedValue(new Error('private address'));
+      const { route, continueFn, abortFn } = makeRoute(
+        'https://169.254.169.254/latest/meta-data',
+        true,
+      );
+
+      await handler(route);
+
+      expect(abortFn).toHaveBeenCalledWith('blockedbyclient');
+      expect(continueFn).not.toHaveBeenCalled();
+    });
+
+    it('allows a navigation that re-validates as safe', async () => {
+      const handler = await captureRouteHandler();
+      safety.assertSafeHttpUrl.mockReset().mockResolvedValue('https://safe.example/page');
+      const { route, continueFn, abortFn } = makeRoute('https://safe.example/page', true);
+
+      await handler(route);
+
+      expect(continueFn).toHaveBeenCalled();
+      expect(abortFn).not.toHaveBeenCalled();
+    });
+
+    it('allows non-navigation sub-resource requests without re-validation', async () => {
+      const handler = await captureRouteHandler();
+      safety.assertSafeHttpUrl.mockReset();
+      const { route, continueFn } = makeRoute('https://cdn.example/app.js', false);
+
+      await handler(route);
+
+      expect(continueFn).toHaveBeenCalled();
+      expect(safety.assertSafeHttpUrl).not.toHaveBeenCalled();
+    });
   });
 
   it('detects initial and changed content hashes', async () => {
