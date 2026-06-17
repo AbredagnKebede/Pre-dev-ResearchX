@@ -20,6 +20,7 @@ type PrismaMocks = {
   researchProject: { findMany: jest.Mock; delete: jest.Mock };
   retentionCleanupRun: { upsert: jest.Mock; update: jest.Mock };
   $transaction: jest.Mock;
+  $disconnect: jest.Mock;
 };
 
 const prismaMocks: PrismaMocks = {
@@ -40,6 +41,7 @@ const prismaMocks: PrismaMocks = {
     update: jest.fn(),
   },
   $transaction: jest.fn(),
+  $disconnect: jest.fn().mockResolvedValue(undefined),
 };
 
 prismaMocks.$transaction.mockImplementation(
@@ -101,6 +103,7 @@ import {
   processBatchCleanup,
   processUserDeletion,
   processProjectCleanup,
+  closeRetentionResources,
 } from './retention.processor';
 
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
@@ -844,5 +847,12 @@ describe('processRetentionCleanup - dispatcher', () => {
       dry_run: false,
       batchProcessed: 0,
     });
+  });
+});
+
+describe('closeRetentionResources', () => {
+  it('disconnects the processor Prisma client', async () => {
+    await expect(closeRetentionResources()).resolves.toBeUndefined();
+    expect(prismaMocks.$disconnect).toHaveBeenCalled();
   });
 });
