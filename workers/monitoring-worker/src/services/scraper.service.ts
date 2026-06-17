@@ -1,7 +1,13 @@
 import * as crypto from 'crypto';
+
 import * as cheerio from 'cheerio';
 import type { AnyNode } from 'domhandler';
+
+import { createLogger } from '../../../shared/src/logger';
+
 import { UrlSafetyService } from './url-safety.service';
+
+const logger = createLogger('monitoring-worker');
 
 export interface NewsArticle {
   title: string;
@@ -25,6 +31,25 @@ export class ScraperService {
     const playwright = await import('playwright');
     const browser = await playwright.chromium.launch({ headless: true });
     const page = await browser.newPage();
+
+    // SSRF guard for the browser path: page.goto follows redirects by default,
+    // so re-validate every main-frame navigation (the initial URL AND any redirect
+    // hop) through UrlSafetyService and abort unsafe ones. Without this a safe URL
+    // could 3xx-redirect to an internal/metadata address. Non-navigation requests
+    // (sub-resources needed to render JS-heavy pages) are allowed through.
+    await page.route('**/*', async (route) => {
+      const request = route.request();
+      if (!request.isNavigationRequest()) {
+        await route.continue();
+        return;
+      }
+      try {
+        await this.urlSafety.assertSafeHttpUrl(request.url());
+        await route.continue();
+      } catch {
+        await route.abort('blockedbyclient');
+      }
+    });
 
     try {
       await page.goto(safeUrl, { waitUntil: 'networkidle', timeout: 30000 });
@@ -112,7 +137,10 @@ export class ScraperService {
           }
         });
       } catch (error) {
-        console.error(`Failed to search news for keyword "${keyword}":`, error);
+        logger.error('Failed to search news for keyword', {
+          keyword,
+          error: error instanceof Error ? error.message : String(error),
+        });
       }
     }
 
@@ -155,7 +183,10 @@ export class ScraperService {
         }
       });
     } catch (error) {
-      console.error(`Failed to check regulatory updates for ${jurisdiction}:`, error);
+      logger.error('Failed to check regulatory updates', {
+        jurisdiction,
+        error: error instanceof Error ? error.message : String(error),
+      });
     }
 
     return updates;
