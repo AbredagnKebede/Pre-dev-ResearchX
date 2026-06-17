@@ -1,13 +1,14 @@
-import { Job } from 'bullmq';
 import { Prisma, PrismaClient } from '@prisma/client';
+import { createLogger } from '@workers/shared/logger';
+import { metrics } from '@workers/shared/metrics';
+import { Job } from 'bullmq';
+
 import {
   deletePineconeVectorsByProject,
   deleteS3Keys,
   getPineconeVectorIdsForProject,
   getS3KeysForProject,
 } from '../services/artifact-cleanup.service';
-import { createLogger } from '@workers/shared/logger';
-import { metrics } from '@workers/shared/metrics';
 
 type RetentionMode = 'user' | 'batch' | 'project';
 type SupportedTier = 'free' | 'basic' | 'premium';
@@ -85,6 +86,15 @@ const RETENTION_DAYS: Record<SupportedTier, number> = {
 const HARD_DELETE_DELAY_MS = 30 * 24 * 60 * 60 * 1000;
 const prisma = new PrismaClient();
 const logger = createLogger('retention-worker');
+
+/**
+ * Disconnect the processor's Prisma client on shutdown. This client is created
+ * at module load (not via the shared worker dependencies), so the worker's
+ * graceful-shutdown path must close it explicitly or the connection leaks.
+ */
+export async function closeRetentionResources(): Promise<void> {
+  await prisma.$disconnect();
+}
 
 type CleanupSubjectType = 'user' | 'project';
 type CleanupPhase =
