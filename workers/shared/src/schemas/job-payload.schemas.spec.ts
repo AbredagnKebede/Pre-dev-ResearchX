@@ -221,6 +221,27 @@ describe('SynthesisJobPayloadSchema', () => {
   });
 
   it('accepts full payload with all optional fields', () => {
+    const result = SynthesisJobPayloadSchema.safeParse({
+      ...fullValid,
+      is_degraded: true,
+      failed_task_count: 2,
+    });
+    expect(result.success).toBe(true);
+    expect(result.data).toMatchObject({
+      is_degraded: true,
+      failed_task_count: 2,
+    });
+  });
+
+  it('rejects negative failed_task_count', () => {
+    const result = SynthesisJobPayloadSchema.safeParse({
+      ...minValid,
+      failed_task_count: -1,
+    });
+    expect(result.success).toBe(false);
+  });
+
+  it('accepts full payload with legacy optional fields', () => {
     const result = SynthesisJobPayloadSchema.safeParse(fullValid);
     expect(result.success).toBe(true);
     expect(result.data).toEqual(fullValid);
