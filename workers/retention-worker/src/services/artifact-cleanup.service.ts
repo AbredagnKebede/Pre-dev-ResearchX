@@ -1,9 +1,13 @@
-import { PrismaClient } from '@prisma/client';
-import { DeleteObjectsCommand } from '@aws-sdk/client-s3';
-import { Pinecone } from '@pinecone-database/pinecone';
-import { createS3Client, resolveS3BucketName } from '@workers/shared/s3';
 import { unlink } from 'fs/promises';
 import { join, resolve } from 'path';
+
+import { DeleteObjectsCommand } from '@aws-sdk/client-s3';
+import { Pinecone } from '@pinecone-database/pinecone';
+import { PrismaClient } from '@prisma/client';
+import { createLogger } from '@workers/shared/logger';
+import { createS3Client, resolveS3BucketName } from '@workers/shared/s3';
+
+const logger = createLogger('retention-worker');
 
 const S3_DELETE_BATCH_SIZE = 1000;
 const PINECONE_DELETE_BATCH_SIZE = 1000;
@@ -222,7 +226,7 @@ export async function deleteS3Keys(keys: string[]): Promise<number> {
         true,
       );
     }
-    console.warn('[Retention Cleanup] S3 bucket is not configured, skipping S3 deletion');
+    logger.warn('S3 bucket is not configured; skipping S3 deletion');
     return 0;
   }
 
@@ -246,7 +250,7 @@ export async function deletePineconeVectorsByProject(
         true,
       );
     }
-    console.warn('[Retention Cleanup] Pinecone API key is not configured, skipping vector deletion');
+    logger.warn('Pinecone API key is not configured; skipping vector deletion');
     return 0;
   }
 
@@ -270,7 +274,7 @@ export async function deletePineconeVectorsByProject(
     return deletedCount;
   } catch (error) {
     if (isPinecone404(error)) {
-      console.warn('[Retention Cleanup] Pinecone returned 404, skipping vector deletion');
+      logger.warn('Pinecone returned 404; skipping vector deletion', { projectId });
       return 0;
     }
     throw error;
