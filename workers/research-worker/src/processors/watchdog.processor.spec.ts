@@ -81,7 +81,7 @@ jest.mock('@workers/shared/progress', () => ({
   publishProgressUpdate: publishProgressUpdateMock,
 }));
 
-import { processWatchdog } from './watchdog.processor';
+import { processWatchdog, resetFailedPipelineObservationForTests } from './watchdog.processor';
 
 describe('processWatchdog', () => {
   const PROJECT_A = 'a1111111-1111-1111-1111-111111111111';
@@ -95,6 +95,7 @@ describe('processWatchdog', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    resetFailedPipelineObservationForTests();
 
     // Default: all findMany calls return empty (no stuck/orphan entities)
     // The watchdog runs multiple passes — each uses mockResolvedValue (not Once) as default.
@@ -1133,6 +1134,40 @@ describe('processWatchdog', () => {
       const result = await processWatchdog(mockJob);
 
       expect(result.stuckReportVersions).toBe(0);
+    });
+  });
+
+  describe('Failed pipeline observation', () => {
+    it('logs each terminal failed project once per worker process', async () => {
+      const failedAt = new Date('2026-06-24T10:00:00.000Z');
+      prismaMocks.researchProject.findMany.mockImplementation((args: { where?: { status?: string } }) => {
+        if (args?.where?.status === 'failed') {
+          return Promise.resolve([
+            {
+              id: PROJECT_A,
+              title: 'Stylist App',
+              updatedAt: failedAt,
+            },
+          ]);
+        }
+        return Promise.resolve([]);
+      });
+
+      await processWatchdog(mockJob);
+      await processWatchdog(mockJob);
+
+      expect(loggerChildMock.warn).toHaveBeenCalledWith(
+        'Watchdog observed failed pipeline',
+        expect.objectContaining({
+          researchProjectId: PROJECT_A,
+          title: 'Stylist App',
+        }),
+      );
+      expect(
+        loggerChildMock.warn.mock.calls.filter(
+          (call) => call[0] === 'Watchdog observed failed pipeline',
+        ),
+      ).toHaveLength(1);
     });
   });
 });
