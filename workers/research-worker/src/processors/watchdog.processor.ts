@@ -1,5 +1,6 @@
 // Load .env FIRST before any other imports that might need it
 import { config } from 'dotenv';
+
 import { resolve } from 'path';
 
 const rootEnv = resolve(process.cwd(), '../../.env');
@@ -9,28 +10,28 @@ if (!process.env.DATABASE_URL) {
   config({ path: localEnv });
 }
 
-import { Job } from 'bullmq';
+import {
+  buildQueueOutboxPayload,
+  createQueueOutboxEvent,
+} from '@backend/common/outbox/outbox-events';
+import { QUEUE_NAMES } from '@backend/common/queues/queue-names';
 import type { Prisma } from '@prisma/client';
+import { getWorkerPrisma, getWorkerRedisConnection } from '@workers/shared/dependencies';
+import {
+  DynamicThresholdsService,
+  type ReconcilerPhase,
+} from '@workers/shared/dynamic-thresholds';
+import { FLAGS } from '@workers/shared/feature-flags';
+import { createLogger } from '@workers/shared/logger';
+import { metrics } from '@workers/shared/metrics';
+import { publishProgressUpdate } from '@workers/shared/progress';
 import {
   ensureWorkflowStep,
   transitionProject,
   transitionReportVersion,
   WORKFLOW_STEP_TYPES,
 } from '@workers/shared/state-machine';
-import { getWorkerPrisma, getWorkerRedisConnection } from '@workers/shared/dependencies';
-import { createLogger } from '@workers/shared/logger';
-import { metrics } from '@workers/shared/metrics';
-import { publishProgressUpdate } from '@workers/shared/progress';
-import { FLAGS } from '@workers/shared/feature-flags';
-import {
-  DynamicThresholdsService,
-  type ReconcilerPhase,
-} from '@workers/shared/dynamic-thresholds';
-import { QUEUE_NAMES } from '@backend/common/queues/queue-names';
-import {
-  buildQueueOutboxPayload,
-  createQueueOutboxEvent,
-} from '@backend/common/outbox/outbox-events';
+import { Job } from 'bullmq';
 
 const prisma = getWorkerPrisma();
 const redisConnection = getWorkerRedisConnection();
@@ -195,6 +196,37 @@ interface WatchdogResult {
     stuckSinceMinutes: number;
     action: 'failed' | 'recovered';
   }>;
+}
+
+// Module-scoped dedup: the watchdog ticks every ~5 min; without this we would
+// re-warn on the same terminal `failed` project on every tick indefinitely.
+const loggedFailedPipelineIds = new Set<string>();
+
+/** @internal Test-only reset for observation dedup state. */
+export function resetFailedPipelineObservationForTests(): void {
+  loggedFailedPipelineIds.clear();
+}
+
+async function observeFailedPipelines(
+  jobLogger: ReturnType<typeof logger.child>,
+): Promise<void> {
+  const failedProjects = await prisma.researchProject.findMany({
+    where: { status: 'failed' },
+    select: { id: true, updatedAt: true, title: true },
+    orderBy: { updatedAt: 'desc' },
+    take: 50,
+  });
+
+  for (const project of failedProjects) {
+    if (loggedFailedPipelineIds.has(project.id)) continue;
+    loggedFailedPipelineIds.add(project.id);
+    metrics.increment('pipeline_watchdog_failed_observed_total');
+    jobLogger.warn('Watchdog observed failed pipeline', {
+      researchProjectId: project.id,
+      title: project.title,
+      updatedAt: project.updatedAt,
+    });
+  }
 }
 
 /**
@@ -886,6 +918,8 @@ export async function processWatchdog(job: Job): Promise<WatchdogResult> {
   if (FLAGS.RECONCILER_V2_DRYRUN) {
     await runReconcilerV2DryRun(result, jobLogger);
   }
+
+  await observeFailedPipelines(jobLogger);
 
   return result;
 }
