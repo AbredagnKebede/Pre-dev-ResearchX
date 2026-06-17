@@ -1,8 +1,8 @@
 const sendMock = jest.fn();
 const resolveS3BucketNameMock = jest.fn();
 import { mkdtemp, mkdir, writeFile } from 'fs/promises';
-import { join } from 'path';
 import { tmpdir } from 'os';
+import { join } from 'path';
 
 jest.mock('@workers/shared/s3', () => ({
   createS3Client: jest.fn(() => ({ send: sendMock })),
