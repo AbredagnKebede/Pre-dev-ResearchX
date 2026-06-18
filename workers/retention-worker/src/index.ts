@@ -1,6 +1,7 @@
 import { config } from 'dotenv';
+
 import { resolve } from 'path';
-import { Queue, Worker } from 'bullmq';
+
 
 config({ path: resolve(__dirname, '../../.env') });
 if (!process.env.DATABASE_URL) {
@@ -8,19 +9,25 @@ if (!process.env.DATABASE_URL) {
 }
 
 import {
-  disconnectWorkerDependencies,
-  getWorkerRedisConnection,
-} from '@workers/shared/dependencies';
-import { startWorkerHealthServer } from '@workers/shared/health-server';
-import { createLogger } from '@workers/shared/logger';
-import { metrics } from '@workers/shared/metrics';
-import { FLAGS } from '@workers/shared/feature-flags';
-import {
   DEAD_LETTER_QUEUE_NAME,
   maybeSendToDeadLetter,
 } from '@workers/shared/dead-letter';
+import {
+  disconnectWorkerDependencies,
+  getWorkerRedisConnection,
+} from '@workers/shared/dependencies';
+import { FLAGS } from '@workers/shared/feature-flags';
+import { startWorkerHealthServer } from '@workers/shared/health-server';
+import { createLogger } from '@workers/shared/logger';
+import { metrics } from '@workers/shared/metrics';
+import { Queue, Worker } from 'bullmq';
+
 import { QUEUE_NAMES } from '../../../backend/src/common/queues/queue-names';
-import { processRetentionCleanup } from './processors/retention.processor';
+
+import {
+  processRetentionCleanup,
+  closeRetentionResources,
+} from './processors/retention.processor';
 
 const connection = getWorkerRedisConnection();
 const logger = createLogger('retention-worker');
@@ -82,14 +89,29 @@ const healthServer = startWorkerHealthServer({
   logger,
 });
 
+let shuttingDown = false;
+
+// Guarded so a second signal cannot double-close. Closes the processor's own
+// Prisma client (created at module load, separate from the shared worker
+// dependencies) in addition to the shared Redis/Prisma, so nothing leaks.
 async function shutdown(signal: string): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
   logger.info('Graceful shutdown started', { signal });
-  await worker.close();
-  await deadLetterQueue.close();
-  await new Promise<void>((resolveServer) => healthServer.close(() => resolveServer()));
-  await disconnectWorkerDependencies();
-  logger.info('Graceful shutdown complete');
-  process.exit(0);
+  try {
+    await worker.close();
+    await deadLetterQueue.close();
+    await new Promise<void>((resolveServer) => healthServer.close(() => resolveServer()));
+    await closeRetentionResources();
+    await disconnectWorkerDependencies();
+    logger.info('Graceful shutdown complete');
+  } catch (error) {
+    logger.error('Error during retention worker shutdown', {
+      error: error instanceof Error ? error : new Error(String(error)),
+    });
+  } finally {
+    process.exit(0);
+  }
 }
 
 process.on('SIGTERM', () => void shutdown('SIGTERM'));
