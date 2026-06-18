@@ -15,6 +15,7 @@ const prismaMocks = {
     createMany: jest.fn().mockResolvedValue({ count: 0 }),
   },
   $transaction: jest.fn(async (fn: (tx: typeof txMocks) => Promise<void>) => fn(txMocks)),
+  $disconnect: jest.fn().mockResolvedValue(undefined),
 };
 
 jest.mock('@prisma/client', () => ({
@@ -29,6 +30,17 @@ jest.mock('path', () => ({
 
 jest.mock('@nestjs/config', () => ({
   ConfigService: jest.fn().mockImplementation(() => ({ get: jest.fn() })),
+}));
+
+// Mocked so module load does not open a real Redis connection for the key pool
+// and so closeEmbeddingsResources can be asserted without external infra.
+const redisServiceMock = {
+  onModuleInit: jest.fn().mockResolvedValue(undefined),
+  onModuleDestroy: jest.fn().mockResolvedValue(undefined),
+  getClient: jest.fn().mockReturnValue({}),
+};
+jest.mock('../../../../backend/src/common/redis/redis.service', () => ({
+  RedisService: jest.fn().mockImplementation(() => redisServiceMock),
 }));
 
 const pineconeServiceMock = {
@@ -79,7 +91,7 @@ jest.mock('@workers/shared/feature-flags', () => ({
   FLAGS: mockWorkflowFlags,
 }));
 
-import { processEmbeddings } from './embeddings.processor';
+import { processEmbeddings, closeEmbeddingsResources } from './embeddings.processor';
 
 // ── Helpers ──────────────────────────────────────────────────────────────
 
@@ -111,6 +123,13 @@ const MARKDOWN_TWO_SECTIONS = [
 describe('processEmbeddings', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    // Reset the embed implementation each test: clearAllMocks resets call records
+    // but NOT implementations, so a `mockResolvedValue` set by one test would
+    // otherwise leak into later tests (test-order coupling).
+    geminiEmbedMock.mockImplementation(async ({ input }: { input: string | string[] }) => {
+      const inputs = Array.isArray(input) ? input : [input];
+      return { embeddings: inputs.map(() => [0.1, 0.2, 0.3]) };
+    });
     prismaMocks.mrpChunk.findMany.mockResolvedValue([]);
     prismaMocks.mrpChunk.deleteMany.mockResolvedValue({ count: 0 });
     txMocks.mrpChunk.deleteMany.mockResolvedValue({ count: 0 });
@@ -444,6 +463,144 @@ describe('processEmbeddings', () => {
 
       expect(result.chunksCreated).toBe(0);
       expect(result.vectorsStored).toBe(0);
+    });
+
+    it('marks the workflow step failed on the final attempt when embedding throws', async () => {
+      prismaMocks.reportVersion.findUnique.mockResolvedValue({
+        id: VERSION_ID,
+        researchProjectId: PROJECT_ID,
+        markdownContent: MARKDOWN_TWO_SECTIONS,
+      });
+      pineconeServiceMock.upsertVectors.mockRejectedValueOnce(new Error('pinecone down'));
+
+      const job = makeJob();
+      job.attemptsMade = 2;
+      job.opts = { attempts: 3 };
+
+      await expect(
+        processEmbeddings(job, { pineconeService: pineconeServiceMock as any }),
+      ).rejects.toThrow('pinecone down');
+
+      expect(stateMachineMocks.transitionWorkflowStep).toHaveBeenCalledWith(
+        expect.anything(),
+        PROJECT_ID,
+        'embeddings',
+        VERSION_ID,
+        'processing',
+        'failed',
+        expect.objectContaining({ failureCode: 'embeddings_failed' }),
+      );
+    });
+
+    it('marks the workflow step pending on a non-final attempt when embedding throws', async () => {
+      prismaMocks.reportVersion.findUnique.mockResolvedValue({
+        id: VERSION_ID,
+        researchProjectId: PROJECT_ID,
+        markdownContent: MARKDOWN_TWO_SECTIONS,
+      });
+      pineconeServiceMock.upsertVectors.mockRejectedValueOnce(new Error('pinecone blip'));
+
+      const job = makeJob();
+      job.attemptsMade = 0;
+      job.opts = { attempts: 3 };
+
+      await expect(
+        processEmbeddings(job, { pineconeService: pineconeServiceMock as any }),
+      ).rejects.toThrow('pinecone blip');
+
+      expect(stateMachineMocks.transitionWorkflowStep).toHaveBeenCalledWith(
+        expect.anything(),
+        PROJECT_ID,
+        'embeddings',
+        VERSION_ID,
+        'processing',
+        'pending',
+        expect.objectContaining({ failureCode: 'embeddings_failed' }),
+      );
+    });
+  });
+
+  describe('Workflow disabled', () => {
+    it('skips all workflow-step bookkeeping when both flags are off', async () => {
+      mockWorkflowFlags.WORKFLOW_SHADOW = false;
+      mockWorkflowFlags.WORKFLOW_CUTOVER = false;
+      prismaMocks.reportVersion.findUnique.mockResolvedValue({
+        id: VERSION_ID,
+        researchProjectId: PROJECT_ID,
+        markdownContent: MARKDOWN_TWO_SECTIONS,
+      });
+
+      const result = await processEmbeddings(makeJob(), {
+        pineconeService: pineconeServiceMock as any,
+      });
+
+      expect(result.chunksCreated).toBe(2);
+      expect(stateMachineMocks.claimWorkflowStep).not.toHaveBeenCalled();
+      expect(stateMachineMocks.transitionWorkflowStep).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Empty section filtering', () => {
+    it('warns and proceeds when some sections are empty but others are valid', async () => {
+      prismaMocks.reportVersion.findUnique.mockResolvedValue({
+        id: VERSION_ID,
+        researchProjectId: PROJECT_ID,
+        markdownContent: [
+          '## Valid Section',
+          'This section has enough words to chunk properly.',
+          '',
+          '## Empty Section',
+          '',
+        ].join('\n'),
+      });
+
+      const result = await processEmbeddings(makeJob(), {
+        pineconeService: pineconeServiceMock as any,
+      });
+
+      expect(result.chunksCreated).toBe(1);
+    });
+  });
+
+  describe('Chunking', () => {
+    it('splits a long section into multiple overlapping chunks', async () => {
+      prismaMocks.reportVersion.findUnique.mockResolvedValue({
+        id: VERSION_ID,
+        researchProjectId: PROJECT_ID,
+        // > 1000 words forces approximateChunks past a single chunk and exercises
+        // the overlap step.
+        markdownContent: `## Big Section\n${'word '.repeat(1200)}`,
+      });
+
+      const result = await processEmbeddings(makeJob(), {
+        pineconeService: pineconeServiceMock as any,
+      });
+
+      expect(result.chunksCreated).toBeGreaterThan(1);
+    });
+  });
+
+  describe('Cutover mode', () => {
+    it('rethrows a claim failure in cutover mode instead of swallowing it', async () => {
+      mockWorkflowFlags.WORKFLOW_CUTOVER = true;
+      prismaMocks.reportVersion.findUnique.mockResolvedValue({
+        id: VERSION_ID,
+        researchProjectId: PROJECT_ID,
+        markdownContent: MARKDOWN_TWO_SECTIONS,
+      });
+      stateMachineMocks.claimWorkflowStep.mockRejectedValueOnce(new Error('claim db down'));
+
+      await expect(
+        processEmbeddings(makeJob(), { pineconeService: pineconeServiceMock as any }),
+      ).rejects.toThrow('claim db down');
+    });
+  });
+
+  describe('Resource cleanup', () => {
+    it('disconnects Prisma and the key-pool Redis service', async () => {
+      await expect(closeEmbeddingsResources()).resolves.toBeUndefined();
+      expect(prismaMocks.$disconnect).toHaveBeenCalled();
+      expect(redisServiceMock.onModuleDestroy).toHaveBeenCalled();
     });
   });
 });
