@@ -1,4 +1,5 @@
 import {
+  closeDefaultDeps,
   hashValue,
   newsArticleToAlert,
   processMonitoringScrapeWithDeps,
@@ -417,5 +418,11 @@ describe('processMonitoringScrapeWithDeps', () => {
       expect.any(Object),
       expect.objectContaining({ delay: 24 * 60 * 60 * 1000 }),
     );
+  });
+});
+
+describe('closeDefaultDeps', () => {
+  it('resolves without error when no default deps were ever created', async () => {
+    await expect(closeDefaultDeps()).resolves.toBeUndefined();
   });
 });
