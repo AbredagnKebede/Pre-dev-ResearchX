@@ -1,6 +1,7 @@
 // Load .env FIRST before any other imports that might need it
-import { config } from 'dotenv';
 import { resolve } from 'path';
+
+import { config } from 'dotenv';
 
 const rootEnv = resolve(process.cwd(), '../../.env');
 const localEnv = resolve(process.cwd(), '.env');
@@ -10,13 +11,17 @@ if (!process.env.DATABASE_URL) {
 }
 
 import { Job } from 'bullmq';
+
 import { createHash } from 'crypto';
+
 import { getWorkerPrisma } from '@workers/shared/dependencies';
 import { createLogger } from '@workers/shared/logger';
 import { metrics } from '@workers/shared/metrics';
 import { uploadBufferToS3 } from '@workers/shared/s3';
+
 import { QUEUE_NAMES } from '../../../../backend/src/common/queues/queue-names';
 import { PdfJobPayloadSchema } from '../../../shared/src/schemas/job-payload.schemas';
+
 import {
   claimWorkflowStep,
   ensureWorkflowStep,
@@ -26,7 +31,9 @@ import {
   WORKFLOW_STEP_TYPES,
 } from '@workers/shared/state-machine';
 import { FLAGS } from '@workers/shared/feature-flags';
+
 import { getPuppeteerBrowser } from '../services/browser-pool';
+
 import {
   buildQueueOutboxPayload,
   createQueueOutboxEvent,
@@ -123,13 +130,29 @@ async function transitionPdfStep(args: {
   }
 }
 
+/** Escape HTML-significant characters so untrusted text cannot inject markup. */
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 /**
- * Convert markdown to HTML
+ * Convert markdown to HTML.
+ *
+ * SECURITY: the markdown is AI/RAG-sourced and only semi-trusted, and the result
+ * is rendered by a headless Chrome (Puppeteer). The raw text is HTML-escaped
+ * FIRST so any embedded `<script>`/`<img onerror=…>` becomes inert text; the
+ * markdown transforms below then add only the small, fixed set of tags we
+ * intend. Without this, a prompt-injected report could execute JS or trigger
+ * outbound requests during PDF rendering. (Note: this is a deliberately minimal
+ * renderer — see README; the security property does not depend on its fidelity.)
  */
 function markdownToHtml(markdown: string): string {
-  // Simple markdown to HTML conversion
-  // In production, use a proper markdown parser like 'marked' or 'markdown-it'
-  let html = markdown
+  let html = escapeHtml(markdown)
     .replace(/^# (.*$)/gim, '<h1>$1</h1>')
     .replace(/^## (.*$)/gim, '<h2>$1</h2>')
     .replace(/^### (.*$)/gim, '<h3>$1</h3>')
@@ -146,15 +169,17 @@ function markdownToHtml(markdown: string): string {
 }
 
 /**
- * Generate HTML template for PDF
+ * Generate HTML template for PDF. `title` is user-controlled (project title) and
+ * is HTML-escaped before interpolation.
  */
 function generateHtmlTemplate(content: string, title: string): string {
+  const safeTitle = escapeHtml(title);
   return `
 <!DOCTYPE html>
 <html>
 <head>
   <meta charset="UTF-8">
-  <title>${title}</title>
+  <title>${safeTitle}</title>
   <style>
     body {
       font-family: 'Georgia', 'Times New Roman', serif;
@@ -324,6 +349,10 @@ export async function processPdfGeneration(job: Job) {
         const browser = await getPuppeteerBrowser();
         const page = await browser.newPage();
         try {
+          // Defense-in-depth: the report HTML is static (inline CSS only) and
+          // needs no scripting to render, so disabling JS neutralizes any
+          // residual injected handlers before content is loaded.
+          await page.setJavaScriptEnabled(false);
           await page.setContent(fullHtml, { waitUntil: 'networkidle0' });
 
           return await page.pdf({
@@ -540,7 +569,9 @@ export async function processPdfGeneration(job: Job) {
         error: updateError instanceof Error ? updateError : new Error(String(updateError)),
       });
     }
-    const finalAttempt = ((job.attemptsMade ?? 0) + 1) >= (job.opts?.attempts ?? 1);
+    // Default to 3 (the configured PDF job attempts) so a missing opts.attempts
+    // does not prematurely mark the step failed; matches the claim default.
+    const finalAttempt = ((job.attemptsMade ?? 0) + 1) >= (job.opts?.attempts ?? 3);
     await transitionPdfStep({
       researchProjectId: research_project_id,
       reportVersionId: report_version_id,
