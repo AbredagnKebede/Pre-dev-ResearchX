@@ -1,19 +1,22 @@
-import { Job, Queue } from 'bullmq';
+import * as crypto from 'crypto';
+
 import { Prisma, PrismaClient } from '@prisma/client';
-import { createConnection } from '../../../shared/src/redis';
+import { Job, Queue } from 'bullmq';
+
+import { QUEUE_NAMES } from '../../../../backend/src/common/queues/queue-names';
 import { createLogger } from '../../../shared/src/logger';
 import { metrics } from '../../../shared/src/metrics';
+import { createConnection } from '../../../shared/src/redis';
 import {
   EmailJobPayloadSchema,
   MonitoringScrapeJobPayloadSchema,
 } from '../../../shared/src/schemas/job-payload.schemas';
-import { QUEUE_NAMES } from '../../../../backend/src/common/queues/queue-names';
 import {
   NewsArticle,
   RegulatoryUpdate,
   ScraperService,
 } from '../services/scraper.service';
-import * as crypto from 'crypto';
+
 
 type AlertSeverity = 'low' | 'medium' | 'high' | 'critical';
 export type MonitoringTarget = {
@@ -89,6 +92,29 @@ function getDefaultDeps(): MonitoringProcessorDeps {
 /* istanbul ignore next -- thin BullMQ adapter around the injected processor. */
 export async function processMonitoringScrape(job: Job) {
   return processMonitoringScrapeWithDeps(job, getDefaultDeps());
+}
+
+/**
+ * Release the lazily-created default resources (Prisma + the email/monitoring
+ * queues) on shutdown so SIGTERM/SIGINT does not leak connections. Safe when no
+ * default deps were ever created (tests inject their own).
+ */
+export async function closeDefaultDeps(): Promise<void> {
+  const deps = defaultDeps;
+  if (!deps) return;
+  /* istanbul ignore next -- only the lazily-created production clients reach here. */
+  defaultDeps = null;
+  /* istanbul ignore next */
+  const closeQueue = (q: QueueLike): Promise<void> => {
+    const closable = q as Partial<Queue>;
+    return typeof closable.close === 'function' ? closable.close() : Promise.resolve();
+  };
+  /* istanbul ignore next */
+  await Promise.allSettled([
+    deps.prisma.$disconnect(),
+    closeQueue(deps.emailQueue),
+    closeQueue(deps.monitoringQueue),
+  ]);
 }
 
 export async function processMonitoringScrapeWithDeps(
@@ -235,11 +261,10 @@ export async function processMonitoringScrapeWithDeps(
     configData.frequency,
   );
 
-  metrics.increment('monitoring_scrape_completed_total', {
-    targetsAttempted,
-    targetsSucceeded,
-    targetsFailed,
-  });
+  // Per-job counts are reported via the per-target counters above; this counter
+  // tracks completed scrape runs only (numeric counts as labels would explode
+  // Prometheus cardinality).
+  metrics.increment('monitoring_scrape_completed_total');
 
   return {
     alertsGenerated,
