@@ -1,5 +1,6 @@
 import {
   buildProjectSummaries,
+  closeDefaultDeps,
   groupAlertsByOwner,
   processWeeklyDigestWithDeps,
 } from './digest.processor';
@@ -191,5 +192,110 @@ describe('processWeeklyDigestWithDeps', () => {
     ).resolves.toEqual({ usersProcessed: 0, emailsQueued: 0 });
 
     expect(deps.emailQueue.add).not.toHaveBeenCalled();
+  });
+
+  it('emits a truncation counter (not a silent drop) when the alert cap is hit', async () => {
+    const deps = makeDeps([
+      alert(),
+      alert({
+        id: 'alert-2',
+        researchProjectId: 'project-2',
+        researchProject: {
+          id: 'project-2',
+          title: 'Second Project',
+          ownerId: OWNER_TWO,
+          owner: { email: 'owner-two@example.com' },
+        },
+      }),
+    ]);
+    deps.maxAlerts = 1;
+
+    await processWeeklyDigestWithDeps({ data: { job_id: 'digest-all' } } as any, deps);
+
+    // take == maxAlerts is forwarded to Prisma, and the cap-hit metric fires.
+    expect(deps.prisma.monitoringAlert.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ take: 1 }),
+    );
+    expect(metrics.toPrometheus()).toContain('weekly_digest_alerts_truncated_total 1');
+  });
+
+  it('reads the alert cap from DIGEST_MAX_ALERTS when no override is provided', async () => {
+    const deps = makeDeps([alert()]);
+    const previous = process.env.DIGEST_MAX_ALERTS;
+    process.env.DIGEST_MAX_ALERTS = '250';
+
+    try {
+      await processWeeklyDigestWithDeps({ data: { job_id: 'digest-all' } } as any, deps);
+      expect(deps.prisma.monitoringAlert.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ take: 250 }),
+      );
+    } finally {
+      if (previous === undefined) delete process.env.DIGEST_MAX_ALERTS;
+      else process.env.DIGEST_MAX_ALERTS = previous;
+    }
+  });
+
+  it('skips an owner with an invalid email instead of failing the whole run', async () => {
+    const deps = makeDeps([
+      alert({
+        researchProject: {
+          ...alert().researchProject,
+          owner: { email: 'not-an-email' },
+        },
+      }),
+    ]);
+
+    const result = await processWeeklyDigestWithDeps(
+      { data: { job_id: 'digest-all' } } as any,
+      deps,
+    );
+
+    expect(result).toEqual({ usersProcessed: 0, emailsQueued: 0 });
+    expect(deps.emailQueue.add).not.toHaveBeenCalled();
+    expect(metrics.toPrometheus()).toContain('weekly_digest_owner_skipped_total 1');
+  });
+
+  it('isolates a transient enqueue failure to one owner and re-throws so the job retries', async () => {
+    const deps = makeDeps([
+      alert(),
+      alert({
+        id: 'alert-2',
+        researchProjectId: 'project-2',
+        researchProject: {
+          id: 'project-2',
+          title: 'Second Project',
+          ownerId: OWNER_TWO,
+          owner: { email: 'owner-two@example.com' },
+        },
+      }),
+    ]);
+    deps.emailQueue.add = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('redis unavailable'))
+      .mockResolvedValueOnce({ id: 'email-job' });
+
+    await expect(
+      processWeeklyDigestWithDeps({ data: { job_id: 'digest-all' } } as any, deps),
+    ).rejects.toThrow('transient enqueue failure');
+
+    // The second owner is still attempted despite the first owner's failure.
+    expect(deps.emailQueue.add).toHaveBeenCalledTimes(2);
+    expect(metrics.toPrometheus()).toContain('weekly_digest_email_failed_total 1');
+  });
+
+  it('treats a non-Error rejection as transient and re-throws', async () => {
+    const deps = makeDeps([alert()]);
+    deps.emailQueue.add = jest.fn().mockRejectedValue('socket hang up');
+
+    await expect(
+      processWeeklyDigestWithDeps({ data: { job_id: 'digest-all' } } as any, deps),
+    ).rejects.toThrow('transient enqueue failure');
+    expect(metrics.toPrometheus()).toContain('weekly_digest_email_failed_total 1');
+  });
+});
+
+describe('closeDefaultDeps', () => {
+  it('resolves without error when no default deps were ever created', async () => {
+    await expect(closeDefaultDeps()).resolves.toBeUndefined();
   });
 });
