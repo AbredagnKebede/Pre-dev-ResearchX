@@ -55,6 +55,20 @@ describe('processEmailJob', () => {
     expect(sendEmail).not.toHaveBeenCalled();
   });
 
+  it('surfaces a non-Error rejection as a thrown error for BullMQ handling', async () => {
+    (sendEmail as jest.Mock).mockRejectedValue('socket hang up');
+
+    await expect(
+      processEmailJob({
+        data: {
+          job_id: 'job-3',
+          type: 'payment_failed',
+          email: 'owner@example.com',
+        },
+      } as any),
+    ).rejects.toBeDefined();
+  });
+
   it('surfaces send failures for BullMQ retry/DLQ handling', async () => {
     (sendEmail as jest.Mock).mockRejectedValue(new Error('provider down'));
 
