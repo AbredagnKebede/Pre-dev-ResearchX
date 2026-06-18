@@ -44,6 +44,7 @@ jest.mock('crypto', () => ({
 
 const pageMock = {
   setContent: jest.fn().mockResolvedValue(undefined),
+  setJavaScriptEnabled: jest.fn().mockResolvedValue(undefined),
   pdf: jest.fn().mockResolvedValue(Buffer.from('fake-pdf-content')),
   close: jest.fn().mockResolvedValue(undefined),
 };
@@ -553,6 +554,109 @@ describe('processPdfGeneration', () => {
 
       // Primary error should still propagate, not the secondary one
       await expect(processPdfGeneration(makeJob())).rejects.toThrow(/not found/);
+    });
+  });
+
+  describe('HTML injection hardening', () => {
+    it('escapes untrusted markdown and title, and disables JS before rendering', async () => {
+      prismaMocks.reportVersion.findUnique.mockResolvedValue({
+        id: VERSION_ID,
+        versionNumber: 1,
+        status: 'generating',
+        mrpPdfAttachmentId: null,
+        markdownContent: '# Heading\n<script>fetch("https://evil.test")</script>',
+      });
+      prismaMocks.researchProject.findUnique.mockResolvedValue({
+        id: PROJECT_ID,
+        title: 'Project <img src=x onerror=alert(1)>',
+      });
+      prismaMocks.attachment.create.mockResolvedValue({ id: ATTACHMENT_ID });
+      prismaMocks.reportVersion.update.mockResolvedValue({});
+
+      await processPdfGeneration(makeJob());
+
+      const renderedHtml = pageMock.setContent.mock.calls[0][0] as string;
+      // The intended markdown heading still renders as a real tag...
+      expect(renderedHtml).toContain('<h1>Heading</h1>');
+      // ...but injected script/img markup is inert (escaped), and the title is escaped.
+      expect(renderedHtml).not.toContain('<script>');
+      expect(renderedHtml).toContain('&lt;script&gt;');
+      expect(renderedHtml).not.toContain('onerror=alert(1)>');
+      expect(renderedHtml).toContain('&lt;img src=x onerror=alert(1)&gt;');
+      // JS is disabled before content is set (defense in depth).
+      expect(pageMock.setJavaScriptEnabled).toHaveBeenCalledWith(false);
+    });
+  });
+
+  describe('Branch coverage', () => {
+    it('skips workflow-step bookkeeping when both flags are off', async () => {
+      mockWorkflowFlags.WORKFLOW_SHADOW = false;
+      mockWorkflowFlags.WORKFLOW_CUTOVER = false;
+      seedHappyPath();
+      prismaMocks.attachment.create.mockResolvedValue({ id: ATTACHMENT_ID });
+
+      const result = await processPdfGeneration(makeJob());
+
+      expect(result.status).toBe('completed');
+      expect(stateMachineMocks.claimWorkflowStep).not.toHaveBeenCalled();
+      expect(stateMachineMocks.transitionWorkflowStep).not.toHaveBeenCalled();
+    });
+
+    it('updates the existing attachment on a retry instead of creating a new one', async () => {
+      prismaMocks.reportVersion.findUnique.mockResolvedValue({
+        id: VERSION_ID,
+        versionNumber: 1,
+        status: 'generating',
+        mrpPdfAttachmentId: ATTACHMENT_ID,
+        markdownContent: '## Retry render',
+      });
+      prismaMocks.researchProject.findUnique.mockResolvedValue({ id: PROJECT_ID, title: 'T' });
+      prismaMocks.attachment.update.mockResolvedValue({ id: ATTACHMENT_ID });
+      prismaMocks.reportVersion.update.mockResolvedValue({});
+
+      await processPdfGeneration(makeJob());
+
+      expect(prismaMocks.attachment.update).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: ATTACHMENT_ID } }),
+      );
+      expect(prismaMocks.attachment.create).not.toHaveBeenCalled();
+    });
+
+    it('falls back to legacy state transitions when sub-state transitions do not apply', async () => {
+      seedHappyPath();
+      prismaMocks.attachment.create.mockResolvedValue({ id: ATTACHMENT_ID });
+      stateMachineMocks.transitionReportVersion
+        .mockResolvedValueOnce({ transitioned: false }) // pdf_pending -> ready
+        .mockResolvedValueOnce({ transitioned: true }); // generating -> ready (fallback)
+      stateMachineMocks.transitionProject
+        .mockResolvedValueOnce({ transitioned: false }) // rendering -> completed
+        .mockResolvedValueOnce({ transitioned: true }); // processing/refining -> completed (fallback)
+
+      const result = await processPdfGeneration(makeJob());
+
+      expect(result.status).toBe('completed');
+      expect(stateMachineMocks.transitionReportVersion).toHaveBeenCalledTimes(2);
+      expect(stateMachineMocks.transitionProject).toHaveBeenCalledTimes(2);
+    });
+
+    it('continues when the workflow completed-phase update fails in shadow mode', async () => {
+      seedHappyPath();
+      prismaMocks.attachment.create.mockResolvedValue({ id: ATTACHMENT_ID });
+      prismaMocks.researchWorkflow.updateMany.mockRejectedValue(new Error('wf down'));
+
+      const result = await processPdfGeneration(makeJob());
+
+      expect(result.status).toBe('completed');
+    });
+
+    it('still completes when closing the Puppeteer page fails', async () => {
+      seedHappyPath();
+      prismaMocks.attachment.create.mockResolvedValue({ id: ATTACHMENT_ID });
+      pageMock.close.mockRejectedValueOnce(new Error('page close failed'));
+
+      const result = await processPdfGeneration(makeJob());
+
+      expect(result.status).toBe('completed');
     });
   });
 });
