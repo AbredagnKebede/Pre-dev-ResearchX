@@ -1,4 +1,5 @@
-// Polyfill fetch for @google/generative-ai SDK before any other imports
+// Polyfill fetch (via undici) before any import whose transitive SDK expects a
+// global fetch on older Node runtimes. Must run before the provider imports.
 if (typeof globalThis.fetch === 'undefined') {
   const { fetch, Headers, Request, Response } = require('undici');
   globalThis.fetch = fetch;
@@ -8,8 +9,20 @@ if (typeof globalThis.fetch === 'undefined') {
 }
 
 // Load .env FIRST before any other imports that might need it
-import { config } from 'dotenv';
 import { resolve } from 'path';
+
+import { ConfigService } from '@nestjs/config';
+import { PrismaClient } from '@prisma/client';
+import { FLAGS } from '@workers/shared/feature-flags';
+import { createLogger } from '@workers/shared/logger';
+import {
+  claimWorkflowStep,
+  transitionWorkflowStep,
+  WORKFLOW_STEP_TYPES,
+} from '@workers/shared/state-machine';
+import { runWithWorkflowStepHeartbeat } from '@workers/shared/workflow-step-heartbeat';
+import { Job } from 'bullmq';
+import { config } from 'dotenv';
 
 const rootEnv = resolve(process.cwd(), '../../.env');
 const localEnv = resolve(process.cwd(), '.env');
@@ -19,22 +32,16 @@ if (!process.env.DATABASE_URL) {
   config({ path: localEnv });
 }
 
-import { Job } from 'bullmq';
-import { PrismaClient } from '@prisma/client';
-import { ConfigService } from '@nestjs/config';
+
 import { PineconeService } from '../../../../backend/src/common/pinecone/pinecone.service';
-import { GeminiProvider } from '../../../../backend/src/modules/ai/llm/providers/gemini.provider';
+import { RedisService } from '../../../../backend/src/common/redis/redis.service';
 import { KeyPoolConfigLoader } from '../../../../backend/src/modules/ai/llm/keypool/key-pool.config';
 import { LLMKeyPoolService } from '../../../../backend/src/modules/ai/llm/keypool/key-pool.service';
-import { RedisService } from '../../../../backend/src/common/redis/redis.service';
+import { GeminiProvider } from '../../../../backend/src/modules/ai/llm/providers/gemini.provider';
 import { EmbeddingsJobPayloadSchema } from '../../../shared/src/schemas/job-payload.schemas';
-import {
-  claimWorkflowStep,
-  transitionWorkflowStep,
-  WORKFLOW_STEP_TYPES,
-} from '@workers/shared/state-machine';
-import { FLAGS } from '@workers/shared/feature-flags';
-import { runWithWorkflowStepHeartbeat } from '@workers/shared/workflow-step-heartbeat';
+
+
+const logger = createLogger('embeddings-worker');
 
 // Reference-only payload — content is fetched from DB, not passed via Redis
 type EmbeddingsJobData = {
@@ -56,7 +63,13 @@ const defaultPineconeService = new PineconeService(configService);
 // is false (default), GeminiProvider falls back to the legacy single client.
 const _embeddingsKeyPoolConfig = KeyPoolConfigLoader.load(process.env);
 const _embeddingsRedisService = new RedisService();
-void _embeddingsRedisService.onModuleInit();
+// init failure must not crash module load or surface as an unhandled rejection;
+// the key pool degrades to the legacy single-client path if Redis is unavailable.
+void _embeddingsRedisService.onModuleInit().catch((error: unknown) => {
+  logger.warn('Key-pool Redis init failed; falling back to single-client embeds', {
+    error: error instanceof Error ? error.message : String(error),
+  });
+});
 const _embeddingsKeyPool = new LLMKeyPoolService({
   redis: _embeddingsRedisService.getClient(),
   config: _embeddingsKeyPoolConfig,
@@ -66,6 +79,19 @@ const geminiProvider = new GeminiProvider(
   _embeddingsKeyPool,
   _embeddingsKeyPoolConfig,
 );
+
+/**
+ * Release module-level resources (Prisma client + key-pool Redis connection) on
+ * shutdown. These are created at module load (not injected), so the worker's
+ * graceful-shutdown path must close them explicitly to avoid leaking connections
+ * on SIGTERM/SIGINT.
+ */
+export async function closeEmbeddingsResources(): Promise<void> {
+  await Promise.allSettled([
+    prisma.$disconnect(),
+    _embeddingsRedisService.onModuleDestroy(),
+  ]);
+}
 
 function workflowStepsEnabled(): boolean {
   return FLAGS.WORKFLOW_SHADOW || FLAGS.WORKFLOW_CUTOVER;
@@ -91,16 +117,23 @@ async function claimEmbeddingsStep(args: {
       phase: 'completed',
     });
     if (!claim.claimed && FLAGS.WORKFLOW_CUTOVER) {
-      console.warn(
-        `[Embeddings Processor] Skipping embeddings because workflow step is not claimable: ${claim.reason}`,
-      );
+      logger.warn('Skipping embeddings because workflow step is not claimable', {
+        researchProjectId: args.researchProjectId,
+        reportVersionId: args.reportVersionId,
+        reason: claim.reason,
+      });
       return false;
     }
   } catch (error) {
+    // In shadow mode the workflow table is best-effort: a claim failure must not
+    // block the real embeddings work. In cutover mode it is authoritative, so
+    // rethrow.
     if (FLAGS.WORKFLOW_CUTOVER) throw error;
-    console.warn(
-      `[Embeddings Processor] Workflow embeddings step shadow claim failed: ${error instanceof Error ? error.message : String(error)}`,
-    );
+    logger.warn('Workflow embeddings step shadow claim failed', {
+      researchProjectId: args.researchProjectId,
+      reportVersionId: args.reportVersionId,
+      error: error instanceof Error ? error.message : String(error),
+    });
   }
 
   return true;
@@ -134,9 +167,12 @@ async function transitionEmbeddingsStep(args: {
     );
   } catch (error) {
     if (FLAGS.WORKFLOW_CUTOVER) throw error;
-    console.warn(
-      `[Embeddings Processor] Workflow embeddings step shadow transition failed: ${error instanceof Error ? error.message : String(error)}`,
-    );
+    logger.warn('Workflow embeddings step shadow transition failed', {
+      researchProjectId: args.researchProjectId,
+      reportVersionId: args.reportVersionId,
+      toStatus: args.toStatus,
+      error: error instanceof Error ? error.message : String(error),
+    });
   }
 }
 
@@ -242,9 +278,10 @@ export async function processEmbeddings(
     }
 
     if (!reportVersion.markdownContent) {
-      console.warn(
-        `[Embeddings Processor] No markdown content for version ${reportVersionId}`,
-      );
+      logger.warn('No markdown content for report version; nothing to embed', {
+        researchProjectId,
+        reportVersionId,
+      });
       await transitionEmbeddingsStep({
         researchProjectId,
         reportVersionId,
@@ -257,9 +294,10 @@ export async function processEmbeddings(
     const sections = parseMarkdownSections(reportVersion.markdownContent);
 
     if (sections.length === 0) {
-      console.warn(
-        `[Embeddings Processor] No sections parsed for project ${researchProjectId}, version ${reportVersionId}`,
-      );
+      logger.warn('No sections parsed from markdown; nothing to embed', {
+        researchProjectId,
+        reportVersionId,
+      });
       await transitionEmbeddingsStep({
         researchProjectId,
         reportVersionId,
@@ -274,9 +312,10 @@ export async function processEmbeddings(
     );
 
     if (validSections.length === 0) {
-      console.warn(
-        `[Embeddings Processor] All sections have empty content for project ${researchProjectId}, version ${reportVersionId}`,
-      );
+      logger.warn('All parsed sections have empty content; nothing to embed', {
+        researchProjectId,
+        reportVersionId,
+      });
       await transitionEmbeddingsStep({
         researchProjectId,
         reportVersionId,
@@ -287,9 +326,11 @@ export async function processEmbeddings(
     }
 
     if (validSections.length < sections.length) {
-      console.warn(
-        `[Embeddings Processor] Filtered out ${sections.length - validSections.length} empty sections for project ${researchProjectId}, version ${reportVersionId}`,
-      );
+      logger.warn('Filtered out empty sections before embedding', {
+        researchProjectId,
+        reportVersionId,
+        filtered: sections.length - validSections.length,
+      });
     }
 
   const existingChunks = await prisma.mrpChunk.findMany({
@@ -362,7 +403,7 @@ export async function processEmbeddings(
     stepKey: reportVersionId,
     jobId: String(job.id ?? `embeddings-${researchProjectId}-v${reportVersionId}`),
     logger: {
-      warn: (message: string, meta?: Record<string, unknown>) => console.warn(message, meta),
+      warn: (message: string, meta?: Record<string, unknown>) => logger.warn(message, meta),
     },
     operation: async () => {
       for (let batchStart = 0; batchStart < pendingChunks.length; batchStart += EMBED_BATCH_SIZE) {
@@ -475,7 +516,10 @@ export async function processEmbeddings(
       vectorsStored: vectorPayloads.length,
     };
   } catch (error) {
-    const finalAttempt = ((job.attemptsMade ?? 0) + 1) >= (job.opts?.attempts ?? 1);
+    // Default to the queue's configured attempts (3) so a missing `opts.attempts`
+    // does not prematurely mark the workflow step `failed` while BullMQ would
+    // still retry. Matches the default used when claiming the step.
+    const finalAttempt = ((job.attemptsMade ?? 0) + 1) >= (job.opts?.attempts ?? 3);
     await transitionEmbeddingsStep({
       researchProjectId,
       reportVersionId,
