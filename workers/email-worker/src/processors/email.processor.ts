@@ -1,11 +1,16 @@
 import { Job } from 'bullmq';
-import { EmailJobPayloadSchema } from '../../../shared/src/schemas/job-payload.schemas';
+
+import { createLogger } from '../../../shared/src/logger';
 import { metrics } from '../../../shared/src/metrics';
+import { EmailJobPayloadSchema } from '../../../shared/src/schemas/job-payload.schemas';
 import { sendEmail } from '../services/email.service';
 import { generateEmailContent } from '../templates/email-templates';
 
+const logger = createLogger('email-worker');
+
 export async function processEmailJob(job: Job) {
-  const { type, userId: _userId, email, token, data } = EmailJobPayloadSchema.parse(job.data);
+  const { type, userId: _userId, email, token, correlation_id, data } =
+    EmailJobPayloadSchema.parse(job.data);
 
   try {
     const emailContent = generateEmailContent(type, {
@@ -22,7 +27,9 @@ export async function processEmailJob(job: Job) {
     });
 
     metrics.increment('email_sent_total', { type });
-    console.log(`[Email Processor] Email sent successfully - Type: ${type}, To: ${email}`);
+    // Recipient address is PII and is intentionally omitted from logs; the DLQ
+    // payload retains it for failure triage.
+    logger.info('Email sent', { type, correlationId: correlation_id });
 
     return {
       success: true,
@@ -32,7 +39,11 @@ export async function processEmailJob(job: Job) {
     };
   } catch (error) {
     metrics.increment('email_failed_total', { type });
-    console.error(`[Email Processor] Failed to send email - Type: ${type}, To: ${email}:`, error);
+    logger.error('Failed to send email', {
+      type,
+      correlationId: correlation_id,
+      error: error instanceof Error ? error.message : String(error),
+    });
     throw error;
   }
 }
