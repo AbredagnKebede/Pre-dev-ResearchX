@@ -8,10 +8,11 @@ if (typeof globalThis.fetch === 'undefined') {
 }
 
 import { config } from 'dotenv';
+
 import { resolve } from 'path';
-import { Queue, Worker } from 'bullmq';
+
 import { ConfigService } from '@nestjs/config';
-import { PineconeService } from '../../../backend/src/common/pinecone/pinecone.service';
+
 
 const rootEnv = resolve(process.cwd(), '../../.env');
 const localEnv = resolve(process.cwd(), '.env');
@@ -20,19 +21,26 @@ if (!process.env.DATABASE_URL) {
   config({ path: localEnv });
 }
 
-import { createConnection } from '@workers/shared/redis';
+import { DEAD_LETTER_QUEUE_NAME } from '@workers/shared/dead-letter';
 import { FLAGS } from '@workers/shared/feature-flags';
-import {
-  DEAD_LETTER_QUEUE_NAME,
-  maybeSendToDeadLetter,
-} from '@workers/shared/dead-letter';
-import { QUEUE_NAMES } from '../../../backend/src/common/queues/queue-names';
-import { processEmbeddings } from './processors/embeddings.processor';
+import { createLogger } from '@workers/shared/logger';
+import { createConnection } from '@workers/shared/redis';
+import { registerWorkerFailureListener } from '@workers/shared/worker-failure-listener';
+import { Queue, Worker } from 'bullmq';
 
+import { PineconeService } from '../../../backend/src/common/pinecone/pinecone.service';
+import { QUEUE_NAMES } from '../../../backend/src/common/queues/queue-names';
+
+import {
+  processEmbeddings,
+  closeEmbeddingsResources,
+} from './processors/embeddings.processor';
+
+const logger = createLogger('embeddings-worker');
 const connection = createConnection();
 const deadLetterQueue = new Queue(DEAD_LETTER_QUEUE_NAME, { connection });
 
-async function main() {
+async function main(): Promise<void> {
   const configService = new ConfigService();
   const pineconeService = new PineconeService(configService);
   await pineconeService.init();
@@ -40,49 +48,71 @@ async function main() {
   const worker = new Worker(
     QUEUE_NAMES.EMBEDDINGS_GENERATE,
     async (job) => {
-      console.log(`[Embeddings Worker] Processing job ${job.id}`);
-      return await processEmbeddings(job, { pineconeService });
+      logger.info('Processing embeddings job', { jobId: job.id });
+      return processEmbeddings(job, { pineconeService });
     },
     {
       connection,
       concurrency: 2,
+      // Embedding a full report can take minutes (batched Gemini calls); a long
+      // lock with periodic renewal prevents BullMQ from declaring the job stalled.
       lockDuration: 600000,
       lockRenewTime: 30000,
     },
   );
 
   worker.on('completed', (job) => {
-    console.log(`[Embeddings Worker] Job ${job.id} completed`);
+    logger.info('Embeddings job completed', { jobId: job.id });
   });
 
-  worker.on('failed', (job, err) => {
-    void maybeSendToDeadLetter({
-      enabled: FLAGS.DEAD_LETTER,
-      dlq: deadLetterQueue,
-      job,
-      error: err,
-      queueName: QUEUE_NAMES.EMBEDDINGS_GENERATE,
-    });
-    console.error(`[Embeddings Worker] Job ${job?.id} failed:`, err);
+  registerWorkerFailureListener({
+    worker,
+    enabled: FLAGS.DEAD_LETTER,
+    dlq: deadLetterQueue,
+    queueName: QUEUE_NAMES.EMBEDDINGS_GENERATE,
+    logFailure: (job, err) => {
+      logger.error('Embeddings job failed', { jobId: job?.id, error: err.message });
+    },
   });
 
   worker.on('error', (err) => {
-    console.error('[Embeddings Worker] Error:', err);
+    logger.error('Embeddings worker error', { error: err.message });
   });
 
-  console.log(`Embeddings worker started (${QUEUE_NAMES.EMBEDDINGS_GENERATE})`);
+  logger.info('Embeddings worker started', { queue: QUEUE_NAMES.EMBEDDINGS_GENERATE });
 
+  let shuttingDown = false;
+
+  // Guarded shutdown: drain the in-flight job, then release the worker lock,
+  // dead-letter queue, the worker's Redis connection, and the processor's
+  // module-level resources (Prisma + key-pool Redis) so nothing leaks.
   async function shutdown(signal: string): Promise<void> {
-    console.log(`[Embeddings Worker] Graceful shutdown started (${signal})`);
-    await worker.close();
-    await deadLetterQueue.close();
-    await connection.quit();
-    process.exit(0);
+    if (shuttingDown) return;
+    shuttingDown = true;
+    logger.info('Shutting down embeddings worker', { signal });
+
+    try {
+      await worker.close();
+      await closeEmbeddingsResources();
+      await deadLetterQueue.close();
+      await connection.quit();
+    } catch (error) {
+      logger.error('Error during embeddings worker shutdown', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      process.exit(0);
+    }
   }
 
   process.on('SIGTERM', () => void shutdown('SIGTERM'));
   process.on('SIGINT', () => void shutdown('SIGINT'));
 }
 
-main();
+main().catch((error) => {
+  logger.error('Embeddings worker failed to start', {
+    error: error instanceof Error ? error.message : String(error),
+  });
+  process.exit(1);
+});
 
