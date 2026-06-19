@@ -1,0 +1,5434 @@
+{
+  "app": "ResearchX - AI-Powered Research Platform",
+  "sourceOfTruth": {
+    "fetchedFrom": "http://localhost:3000/api/docs-json",
+    "fetchedAt": "2026-06-06T16:03:05.825Z",
+    "openapi": "3.0.0",
+    "apiTitle": "ResearchX API",
+    "apiVersion": "1.0",
+    "basePath": "/api/v1",
+    "frontendDefaultApiBaseUrl": "import.meta.env.VITE_API_BASE_URL ?? '/api/v1'"
+  },
+  "auth": {
+    "mechanism": "JWT Bearer access token with refresh token in httpOnly cookie",
+    "refreshFlow": "Axios response interceptor calls POST /api/v1/auth/refresh with credentials on 401.",
+    "oauthProviders": [
+      "google",
+      "github"
+    ],
+    "userTiers": [
+      "free",
+      "basic",
+      "premium",
+      "enterprise"
+    ],
+    "teamRoles": [
+      "owner",
+      "editor",
+      "viewer",
+      "commenter"
+    ]
+  },
+  "coverageSummary": {
+    "totalBackendOperations": 71,
+    "frontendIntegrated": 62,
+    "authInterceptorOnly": 1,
+    "backendWebhookOnly": 3,
+    "systemHealthOnly": 3,
+    "oauthProviderCallback": 2,
+    "notIntegrated": []
+  },
+  "screens": {
+    "landing": {
+      "route": "/",
+      "authRequired": false,
+      "endpoints": [],
+      "purpose": "Public marketing/product entry point with links to authentication."
+    },
+    "login": {
+      "route": "/login",
+      "authRequired": false,
+      "endpoints": [
+        "POST /api/v1/auth/login",
+        "GET /api/v1/auth/oauth/google",
+        "GET /api/v1/auth/oauth/github"
+      ]
+    },
+    "register": {
+      "route": "/register",
+      "authRequired": false,
+      "endpoints": [
+        "POST /api/v1/auth/register",
+        "GET /api/v1/auth/oauth/google",
+        "GET /api/v1/auth/oauth/github"
+      ]
+    },
+    "forgotPassword": {
+      "route": "/forgot-password",
+      "authRequired": false,
+      "endpoints": [
+        "POST /api/v1/auth/forgot-password"
+      ]
+    },
+    "resetPassword": {
+      "route": "/reset-password?token=:token",
+      "authRequired": false,
+      "endpoints": [
+        "POST /api/v1/auth/reset-password"
+      ]
+    },
+    "verifyEmail": {
+      "route": "/verify-email?token=:token",
+      "authRequired": false,
+      "endpoints": [
+        "POST /api/v1/auth/verify-email",
+        "POST /api/v1/auth/resend-verification"
+      ]
+    },
+    "dashboard": {
+      "route": "/dashboard",
+      "authRequired": true,
+      "endpoints": [
+        "GET /api/v1/auth/me",
+        "GET /api/v1/research/list",
+        "GET /api/v1/billing/subscription"
+      ]
+    },
+    "newResearch": {
+      "route": "/research/new",
+      "authRequired": true,
+      "endpoints": [
+        "POST /api/v1/research/submit"
+      ]
+    },
+    "researchDetailReport": {
+      "route": "/research/:id#report",
+      "authRequired": true,
+      "endpoints": [
+        "GET /api/v1/research/{id}",
+        "GET /api/v1/research/{id}/status",
+        "GET /api/v1/research/{id}/available-sections",
+        "GET /api/v1/research/{id}/versions",
+        "GET /api/v1/research/{id}/download",
+        "POST /api/v1/research/{id}/refine",
+        "POST /api/v1/research/{id}/rollback",
+        "POST /api/v1/research/{id}/retry-pdf",
+        "POST /api/v1/research/{id}/tasks/{taskRowId}/retry",
+        "POST /api/v1/research/{id}/export",
+        "GET /api/v1/research/{id}/exports/{exportId}/download",
+        "DELETE /api/v1/research/{id}",
+        "POST /api/v1/files/presign-upload",
+        "POST /api/v1/files/complete-upload",
+        "GET /api/v1/files/{attachmentId}"
+      ]
+    },
+    "researchTeam": {
+      "route": "/research/:id#team",
+      "authRequired": true,
+      "endpoints": [
+        "GET /api/v1/research/{id}/members",
+        "POST /api/v1/research/{id}/invite",
+        "GET /api/v1/research/{id}/invites",
+        "POST /api/v1/research/{id}/invites/{inviteId}/revoke",
+        "POST /api/v1/research/{id}/invites/{inviteId}/resend",
+        "PUT /api/v1/research/{id}/members/{userId}/role",
+        "DELETE /api/v1/research/{id}/members/{userId}"
+      ]
+    },
+    "acceptInvite": {
+      "route": "/invite/accept?token=:token&invite_id=:inviteId",
+      "authRequired": true,
+      "endpoints": [
+        "POST /api/v1/research/invites/accept"
+      ]
+    },
+    "researchComments": {
+      "route": "/research/:id#comments",
+      "authRequired": true,
+      "endpoints": [
+        "GET /api/v1/research/{id}/comments",
+        "POST /api/v1/research/{id}/comments",
+        "PUT /api/v1/research/{id}/comments/{commentId}",
+        "DELETE /api/v1/research/{id}/comments/{commentId}"
+      ]
+    },
+    "researchActivity": {
+      "route": "/research/:id#activity",
+      "authRequired": true,
+      "endpoints": [
+        "GET /api/v1/research/{id}/activity"
+      ]
+    },
+    "researchChat": {
+      "route": "/research/:id#chat",
+      "authRequired": true,
+      "endpoints": [
+        "POST /api/v1/research/{id}/chat",
+        "GET /api/v1/research/{id}/chat/history",
+        "DELETE /api/v1/research/{id}/chat/history"
+      ]
+    },
+    "researchMonitoring": {
+      "route": "/research/:id#monitoring",
+      "authRequired": true,
+      "endpoints": [
+        "GET /api/v1/research/{id}/monitoring/preferences",
+        "PUT /api/v1/research/{id}/monitoring/preferences",
+        "POST /api/v1/research/{id}/monitoring/enable",
+        "DELETE /api/v1/research/{id}/monitoring/disable",
+        "GET /api/v1/research/{id}/monitoring/alerts",
+        "PUT /api/v1/research/{id}/monitoring/alerts/{alertId}/read"
+      ]
+    },
+    "accountSettings": {
+      "route": "/settings/account",
+      "authRequired": true,
+      "endpoints": [
+        "GET /api/v1/auth/me",
+        "PUT /api/v1/auth/password",
+        "POST /api/v1/auth/logout",
+        "POST /api/v1/auth/resend-verification",
+        "DELETE /api/v1/users/me"
+      ]
+    },
+    "billingSettings": {
+      "route": "/settings/billing",
+      "authRequired": true,
+      "endpoints": [
+        "GET /api/v1/billing/subscription",
+        "GET /api/v1/billing/invoices",
+        "POST /api/v1/billing/subscribe",
+        "PUT /api/v1/billing/update",
+        "POST /api/v1/billing/cancel"
+      ]
+    },
+    "adminDeadLetter": {
+      "route": "/admin/dead-letter",
+      "authRequired": true,
+      "adminOnly": true,
+      "endpoints": [
+        "GET /api/v1/admin/dead-letter",
+        "GET /api/v1/admin/dead-letter/{id}",
+        "POST /api/v1/admin/dead-letter/{id}/replay"
+      ]
+    },
+    "adminLlmKeys": {
+      "route": "/admin/llm-keys",
+      "authRequired": true,
+      "adminOnly": true,
+      "endpoints": [
+        "GET /api/v1/admin/llm/keys",
+        "GET /api/v1/admin/llm/keys/{provider}",
+        "POST /api/v1/admin/llm/keys/{provider}/{keyId}/restore"
+      ]
+    }
+  },
+  "operations": [
+    {
+      "method": "GET",
+      "path": "/api/v1",
+      "frontendPath": "/",
+      "operationId": "AppController_getHello",
+      "summary": "",
+      "tags": [],
+      "authRequired": false,
+      "parameters": [],
+      "requestSchema": null,
+      "responses": {
+        "200": {
+          "description": "",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/health",
+      "frontendPath": "/health",
+      "operationId": "HealthController_health",
+      "summary": "Health check endpoint",
+      "tags": [
+        "Health"
+      ],
+      "authRequired": false,
+      "parameters": [],
+      "requestSchema": null,
+      "responses": {
+        "200": {
+          "description": "Service is healthy",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/health/ready",
+      "frontendPath": "/health/ready",
+      "operationId": "HealthController_ready",
+      "summary": "Readiness check endpoint",
+      "tags": [
+        "Health"
+      ],
+      "authRequired": false,
+      "parameters": [],
+      "requestSchema": null,
+      "responses": {
+        "200": {
+          "description": "Service is ready",
+          "schema": null
+        },
+        "503": {
+          "description": "Service is not ready",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/register",
+      "frontendPath": "/auth/register",
+      "operationId": "AuthController_register",
+      "summary": "Register a new user",
+      "tags": [
+        "Authentication"
+      ],
+      "authRequired": false,
+      "parameters": [],
+      "requestSchema": "RegisterDto",
+      "responses": {
+        "201": {
+          "description": "User successfully registered",
+          "schema": "AuthResponseDto"
+        },
+        "400": {
+          "description": "Validation error",
+          "schema": null
+        },
+        "409": {
+          "description": "User already exists",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/login",
+      "frontendPath": "/auth/login",
+      "operationId": "AuthController_login",
+      "summary": "Login user",
+      "tags": [
+        "Authentication"
+      ],
+      "authRequired": false,
+      "parameters": [],
+      "requestSchema": "LoginDto",
+      "responses": {
+        "200": {
+          "description": "User successfully logged in",
+          "schema": "AuthResponseDto"
+        },
+        "400": {
+          "description": "Validation error",
+          "schema": null
+        },
+        "401": {
+          "description": "Invalid credentials",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/refresh",
+      "frontendPath": "/auth/refresh",
+      "operationId": "AuthController_refresh",
+      "summary": "Refresh access token",
+      "tags": [
+        "Authentication"
+      ],
+      "authRequired": false,
+      "parameters": [],
+      "requestSchema": null,
+      "responses": {
+        "200": {
+          "description": "Token successfully refreshed",
+          "schema": "RefreshResponseDto"
+        },
+        "401": {
+          "description": "Invalid or expired refresh token",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/logout",
+      "frontendPath": "/auth/logout",
+      "operationId": "AuthController_logout",
+      "summary": "Logout and clear refresh token session",
+      "tags": [
+        "Authentication"
+      ],
+      "authRequired": false,
+      "parameters": [],
+      "requestSchema": null,
+      "responses": {
+        "200": {
+          "description": "Session ended and refresh cookie cleared",
+          "schema": "LogoutResponseDto"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/auth/me",
+      "frontendPath": "/auth/me",
+      "operationId": "AuthController_getCurrentUser",
+      "summary": "Get current user information",
+      "tags": [
+        "Authentication"
+      ],
+      "authRequired": true,
+      "parameters": [],
+      "requestSchema": null,
+      "responses": {
+        "200": {
+          "description": "Current user information",
+          "schema": null
+        },
+        "401": {
+          "description": "Unauthorized",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/auth/oauth/google",
+      "frontendPath": "/auth/oauth/google",
+      "operationId": "AuthController_googleLogin",
+      "summary": "Initiate Google OAuth login",
+      "tags": [
+        "Authentication"
+      ],
+      "authRequired": false,
+      "parameters": [],
+      "requestSchema": null,
+      "responses": {
+        "302": {
+          "description": "Redirects to Google OAuth",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/auth/oauth/google/callback",
+      "frontendPath": "/auth/oauth/google/callback",
+      "operationId": "AuthController_googleCallback",
+      "summary": "Google OAuth callback handler",
+      "tags": [
+        "Authentication"
+      ],
+      "authRequired": false,
+      "parameters": [],
+      "requestSchema": null,
+      "responses": {
+        "200": {
+          "description": "Google OAuth login successful",
+          "schema": "AuthResponseDto"
+        },
+        "401": {
+          "description": "OAuth authentication failed",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/auth/oauth/github",
+      "frontendPath": "/auth/oauth/github",
+      "operationId": "AuthController_githubLogin",
+      "summary": "Initiate GitHub OAuth login",
+      "tags": [
+        "Authentication"
+      ],
+      "authRequired": false,
+      "parameters": [],
+      "requestSchema": null,
+      "responses": {
+        "302": {
+          "description": "Redirects to GitHub OAuth",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/auth/oauth/github/callback",
+      "frontendPath": "/auth/oauth/github/callback",
+      "operationId": "AuthController_githubCallback",
+      "summary": "GitHub OAuth callback handler",
+      "tags": [
+        "Authentication"
+      ],
+      "authRequired": false,
+      "parameters": [],
+      "requestSchema": null,
+      "responses": {
+        "200": {
+          "description": "GitHub OAuth login successful",
+          "schema": "AuthResponseDto"
+        },
+        "401": {
+          "description": "OAuth authentication failed",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/forgot-password",
+      "frontendPath": "/auth/forgot-password",
+      "operationId": "AuthController_forgotPassword",
+      "summary": "Request password reset",
+      "tags": [
+        "Authentication"
+      ],
+      "authRequired": false,
+      "parameters": [],
+      "requestSchema": "ForgotPasswordDto",
+      "responses": {
+        "200": {
+          "description": "Password reset email sent (if email exists)",
+          "schema": null
+        },
+        "429": {
+          "description": "Too many requests",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/reset-password",
+      "frontendPath": "/auth/reset-password",
+      "operationId": "AuthController_resetPassword",
+      "summary": "Reset password using token",
+      "tags": [
+        "Authentication"
+      ],
+      "authRequired": false,
+      "parameters": [],
+      "requestSchema": "ResetPasswordDto",
+      "responses": {
+        "200": {
+          "description": "Password reset successfully",
+          "schema": null
+        },
+        "400": {
+          "description": "Invalid or expired token",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/verify-email",
+      "frontendPath": "/auth/verify-email",
+      "operationId": "AuthController_verifyEmail",
+      "summary": "Verify email using token",
+      "tags": [
+        "Authentication"
+      ],
+      "authRequired": false,
+      "parameters": [],
+      "requestSchema": "VerifyEmailDto",
+      "responses": {
+        "200": {
+          "description": "Email verified successfully",
+          "schema": null
+        },
+        "400": {
+          "description": "Invalid or expired token",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/resend-verification",
+      "frontendPath": "/auth/resend-verification",
+      "operationId": "AuthController_resendVerification",
+      "summary": "Resend email verification",
+      "tags": [
+        "Authentication"
+      ],
+      "authRequired": false,
+      "parameters": [],
+      "requestSchema": "ResendVerificationDto",
+      "responses": {
+        "200": {
+          "description": "Verification email sent (if email exists and not verified)",
+          "schema": null
+        },
+        "429": {
+          "description": "Too many requests",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/auth/password",
+      "frontendPath": "/auth/password",
+      "operationId": "AuthController_changePassword",
+      "summary": "Change password",
+      "tags": [
+        "Authentication"
+      ],
+      "authRequired": true,
+      "parameters": [],
+      "requestSchema": "ChangePasswordDto",
+      "responses": {
+        "200": {
+          "description": "Password changed successfully",
+          "schema": null
+        },
+        "400": {
+          "description": "Validation error",
+          "schema": null
+        },
+        "401": {
+          "description": "Unauthorized or incorrect current password",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/research/submit",
+      "frontendPath": "/research/submit",
+      "operationId": "ResearchController_submitResearch",
+      "summary": "Submit a new research project",
+      "tags": [
+        "Research"
+      ],
+      "authRequired": true,
+      "parameters": [],
+      "requestSchema": "SubmitResearchDto",
+      "responses": {
+        "201": {
+          "description": "Research project submitted successfully",
+          "schema": "ResearchProjectResponseDto"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/research/list",
+      "frontendPath": "/research/list",
+      "operationId": "ResearchController_listResearch",
+      "summary": "Get list of research projects for current user",
+      "tags": [
+        "Research"
+      ],
+      "authRequired": true,
+      "parameters": [],
+      "requestSchema": null,
+      "responses": {
+        "200": {
+          "description": "List of research projects",
+          "schema": "ResearchListResponseDto"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/research/{id}",
+      "frontendPath": "/research/:id",
+      "operationId": "ResearchController_getResearch",
+      "summary": "Get research project details",
+      "tags": [
+        "Research"
+      ],
+      "authRequired": true,
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "requestSchema": null,
+      "responses": {
+        "200": {
+          "description": "Research project details",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/research/{id}",
+      "frontendPath": "/research/:id",
+      "operationId": "ResearchController_deleteResearch",
+      "summary": "Delete a research project",
+      "tags": [
+        "Research"
+      ],
+      "authRequired": true,
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "requestSchema": null,
+      "responses": {
+        "202": {
+          "description": "Research project deletion queued successfully",
+          "schema": "DeleteResearchResponseDto"
+        },
+        "403": {
+          "description": "Only project owners can delete projects",
+          "schema": null
+        },
+        "404": {
+          "description": "Research project not found",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/research/{id}/status",
+      "frontendPath": "/research/:id/status",
+      "operationId": "ResearchController_getResearchStatus",
+      "summary": "Get research project status",
+      "tags": [
+        "Research"
+      ],
+      "authRequired": true,
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "requestSchema": null,
+      "responses": {
+        "200": {
+          "description": "Research project status",
+          "schema": "ResearchStatusResponseDto"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/research/{id}/download",
+      "frontendPath": "/research/:id/download",
+      "operationId": "ResearchController_downloadResearch",
+      "summary": "Get download URL for research report PDF",
+      "tags": [
+        "Research"
+      ],
+      "authRequired": true,
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "requestSchema": null,
+      "responses": {
+        "200": {
+          "description": "Presigned download URL",
+          "schema": "ResearchDownloadResponseDto"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/research/{id}/available-sections",
+      "frontendPath": "/research/:id/available-sections",
+      "operationId": "ResearchController_getAvailableSections",
+      "summary": "Get available sections/tasks that can be refined",
+      "tags": [
+        "Research"
+      ],
+      "authRequired": true,
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "requestSchema": null,
+      "responses": {
+        "200": {
+          "description": "List of available sections for refinement",
+          "schema": "AvailableSectionsResponseDto"
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/research/{id}/refine",
+      "frontendPath": "/research/:id/refine",
+      "operationId": "ResearchController_refineResearch",
+      "summary": "Refine specific sections of a research report",
+      "tags": [
+        "Research"
+      ],
+      "authRequired": true,
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "requestSchema": "RefineResearchDto",
+      "responses": {
+        "202": {
+          "description": "Refinement request queued successfully",
+          "schema": "RefineResearchResponseDto"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/research/{id}/versions",
+      "frontendPath": "/research/:id/versions",
+      "operationId": "ResearchController_getVersionHistory",
+      "summary": "Get version history for a research project",
+      "tags": [
+        "Research"
+      ],
+      "authRequired": true,
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "page",
+          "in": "query",
+          "required": false,
+          "description": "Page number (1-indexed, default: 1)",
+          "schema": {
+            "example": 1,
+            "type": "number"
+          }
+        },
+        {
+          "name": "limit",
+          "in": "query",
+          "required": false,
+          "description": "Items per page (default: 20, max: 100)",
+          "schema": {
+            "example": 20,
+            "type": "number"
+          }
+        }
+      ],
+      "requestSchema": null,
+      "responses": {
+        "200": {
+          "description": "List of report versions with pagination",
+          "schema": "VersionHistoryResponseDto"
+        },
+        "400": {
+          "description": "Invalid pagination parameters",
+          "schema": null
+        },
+        "403": {
+          "description": "User does not have access to this research project",
+          "schema": null
+        },
+        "404": {
+          "description": "Research project not found",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/research/{id}/rollback",
+      "frontendPath": "/research/:id/rollback",
+      "operationId": "ResearchController_rollbackResearch",
+      "summary": "Rollback to a previous report version",
+      "tags": [
+        "Research"
+      ],
+      "authRequired": true,
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "requestSchema": "RollbackResearchDto",
+      "responses": {
+        "202": {
+          "description": "Rollback completed successfully - new version created",
+          "schema": "RollbackResponseDto"
+        },
+        "400": {
+          "description": "Invalid request - missing version identifier, invalid target version, or trying to rollback to current version",
+          "schema": null
+        },
+        "403": {
+          "description": "User is not a project owner - only owners can perform rollback",
+          "schema": null
+        },
+        "404": {
+          "description": "Research project or target version not found",
+          "schema": null
+        },
+        "500": {
+          "description": "Internal server error - S3 file retrieval or database operation failed",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/research/{id}/tasks/{taskRowId}/retry",
+      "frontendPath": "/research/:id/tasks/:taskRowId/retry",
+      "operationId": "ResearchController_retrySingleTask",
+      "summary": "Retry a single failed research task (per-section retry)",
+      "tags": [
+        "Research"
+      ],
+      "authRequired": true,
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "taskRowId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "requestSchema": null,
+      "responses": {
+        "202": {
+          "description": "Retry job queued successfully",
+          "schema": "RetryTaskResponseDto"
+        },
+        "400": {
+          "description": "Task not eligible for retry (wrong status, attempts exhausted, or budget exceeded)",
+          "schema": null
+        },
+        "403": {
+          "description": "User does not have access to this research project",
+          "schema": null
+        },
+        "404": {
+          "description": "Research project or task not found",
+          "schema": null
+        },
+        "409": {
+          "description": "Task state changed concurrently",
+          "schema": null
+        },
+        "429": {
+          "description": "Retry rate limit hit — see retry_after_seconds in response body",
+          "schema": null
+        },
+        "501": {
+          "description": "Per-section retry feature flag is OFF",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/research/{id}/retry-pdf",
+      "frontendPath": "/research/:id/retry-pdf",
+      "operationId": "ResearchController_retryPdfGeneration",
+      "summary": "Retry PDF generation for a failed report version",
+      "tags": [
+        "Research"
+      ],
+      "authRequired": true,
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "requestSchema": "RetryPdfGenerationDto",
+      "responses": {
+        "202": {
+          "description": "PDF retry queued successfully",
+          "schema": "RetryPdfGenerationResponseDto"
+        },
+        "400": {
+          "description": "Version is not eligible for PDF retry",
+          "schema": null
+        },
+        "403": {
+          "description": "User does not have access to this research project",
+          "schema": null
+        },
+        "404": {
+          "description": "Research project or failed version not found",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/research/{id}/export",
+      "frontendPath": "/research/:id/export",
+      "operationId": "ResearchController_requestExport",
+      "summary": "Request export generation for a research report",
+      "tags": [
+        "Research"
+      ],
+      "authRequired": true,
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "requestSchema": "ExportResearchDto",
+      "responses": {
+        "202": {
+          "description": "Export generation queued successfully",
+          "schema": "ExportResponseDto"
+        },
+        "400": {
+          "description": "Invalid format or version not ready for export",
+          "schema": null
+        },
+        "403": {
+          "description": "User does not have access to this research project",
+          "schema": null
+        },
+        "404": {
+          "description": "Research project or version not found",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/research/{id}/exports/{exportId}/download",
+      "frontendPath": "/research/:id/exports/:exportId/download",
+      "operationId": "ResearchController_downloadExport",
+      "summary": "Get presigned download URL for an export",
+      "tags": [
+        "Research"
+      ],
+      "authRequired": true,
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "exportId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "requestSchema": null,
+      "responses": {
+        "200": {
+          "description": "Presigned download URL",
+          "schema": "ExportDownloadResponseDto"
+        },
+        "403": {
+          "description": "User does not have access to this research project",
+          "schema": null
+        },
+        "404": {
+          "description": "Export not found",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/billing/subscribe",
+      "frontendPath": "/billing/subscribe",
+      "operationId": "BillingController_subscribe",
+      "summary": "Create a new subscription",
+      "tags": [
+        "billing"
+      ],
+      "authRequired": true,
+      "parameters": [],
+      "requestSchema": "SubscribeDto",
+      "responses": {
+        "201": {
+          "description": "Subscription created",
+          "schema": "SubscribeResponseDto"
+        },
+        "400": {
+          "description": "Invalid tier",
+          "schema": null
+        },
+        "401": {
+          "description": "Unauthorized",
+          "schema": null
+        },
+        "409": {
+          "description": "Already subscribed",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/billing/update",
+      "frontendPath": "/billing/update",
+      "operationId": "BillingController_updateSubscription",
+      "summary": "Update subscription tier",
+      "tags": [
+        "billing"
+      ],
+      "authRequired": true,
+      "parameters": [],
+      "requestSchema": "UpdateSubscriptionDto",
+      "responses": {
+        "200": {
+          "description": "Subscription updated",
+          "schema": "UpdateSubscriptionResponseDto"
+        },
+        "400": {
+          "description": "Invalid tier or same tier",
+          "schema": null
+        },
+        "401": {
+          "description": "Unauthorized",
+          "schema": null
+        },
+        "404": {
+          "description": "No active subscription",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/billing/cancel",
+      "frontendPath": "/billing/cancel",
+      "operationId": "BillingController_cancelSubscription",
+      "summary": "Cancel subscription at period end",
+      "tags": [
+        "billing"
+      ],
+      "authRequired": true,
+      "parameters": [],
+      "requestSchema": null,
+      "responses": {
+        "200": {
+          "description": "Cancellation scheduled",
+          "schema": "CancelSubscriptionResponseDto"
+        },
+        "401": {
+          "description": "Unauthorized",
+          "schema": null
+        },
+        "404": {
+          "description": "No active subscription",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/billing/subscription",
+      "frontendPath": "/billing/subscription",
+      "operationId": "BillingController_getSubscription",
+      "summary": "Get current subscription details",
+      "tags": [
+        "billing"
+      ],
+      "authRequired": true,
+      "parameters": [],
+      "requestSchema": null,
+      "responses": {
+        "200": {
+          "description": "Subscription details",
+          "schema": "SubscriptionResponseDto"
+        },
+        "401": {
+          "description": "Unauthorized",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/billing/invoices",
+      "frontendPath": "/billing/invoices",
+      "operationId": "BillingController_getInvoices",
+      "summary": "Get invoice history",
+      "tags": [
+        "billing"
+      ],
+      "authRequired": true,
+      "parameters": [
+        {
+          "name": "limit",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "number"
+          }
+        }
+      ],
+      "requestSchema": null,
+      "responses": {
+        "200": {
+          "description": "Invoice list",
+          "schema": "InvoicesListResponseDto"
+        },
+        "401": {
+          "description": "Unauthorized",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/billing/webhooks/stripe",
+      "frontendPath": "/billing/webhooks/stripe",
+      "operationId": "BillingController_stripeWebhook",
+      "summary": "Stripe webhook handler",
+      "tags": [
+        "billing"
+      ],
+      "authRequired": false,
+      "parameters": [
+        {
+          "name": "stripe-signature",
+          "in": "header",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "requestSchema": null,
+      "responses": {
+        "200": {
+          "description": "Webhook processed",
+          "schema": null
+        },
+        "400": {
+          "description": "Invalid signature",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/billing/webhooks/stripe/replay",
+      "frontendPath": "/billing/webhooks/stripe/replay",
+      "operationId": "BillingController_replayStripeWebhook",
+      "summary": "Replay a failed Stripe webhook event",
+      "tags": [
+        "billing"
+      ],
+      "authRequired": true,
+      "parameters": [],
+      "requestSchema": null,
+      "responses": {
+        "200": {
+          "description": "",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/billing/webhooks/simulate",
+      "frontendPath": "/billing/webhooks/simulate",
+      "operationId": "BillingController_simulateWebhook",
+      "summary": "Simulate a webhook event (development only)",
+      "tags": [
+        "billing"
+      ],
+      "authRequired": false,
+      "parameters": [],
+      "requestSchema": "SimulateWebhookDto",
+      "responses": {
+        "200": {
+          "description": "Simulated event processed",
+          "schema": null
+        },
+        "403": {
+          "description": "Not available in production",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/users/me",
+      "frontendPath": "/users/me",
+      "operationId": "UsersController_deleteAccount",
+      "summary": "Delete current user account",
+      "tags": [
+        "Users"
+      ],
+      "authRequired": true,
+      "parameters": [],
+      "requestSchema": null,
+      "responses": {
+        "202": {
+          "description": "Account deletion queued successfully",
+          "schema": "DeleteAccountResponseDto"
+        },
+        "401": {
+          "description": "Unauthorized",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/files/presign-upload",
+      "frontendPath": "/files/presign-upload",
+      "operationId": "FilesController_presignUpload",
+      "summary": "Generate presigned URL for file upload",
+      "tags": [
+        "Files"
+      ],
+      "authRequired": true,
+      "parameters": [],
+      "requestSchema": "PresignUploadRequestDto",
+      "responses": {
+        "201": {
+          "description": "Presigned upload URL generated successfully",
+          "schema": "PresignUploadResponseDto"
+        },
+        "400": {
+          "description": "Invalid request - invalid content type, file too large, or validation error",
+          "schema": null
+        },
+        "401": {
+          "description": "Unauthorized - missing or invalid JWT token",
+          "schema": null
+        },
+        "403": {
+          "description": "Forbidden - user does not have access to the research project",
+          "schema": null
+        },
+        "404": {
+          "description": "Research project not found",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/files/complete-upload",
+      "frontendPath": "/files/complete-upload",
+      "operationId": "FilesController_completeUpload",
+      "summary": "Complete file upload and finalize attachment metadata",
+      "tags": [
+        "Files"
+      ],
+      "authRequired": true,
+      "parameters": [],
+      "requestSchema": "CompleteUploadRequestDto",
+      "responses": {
+        "200": {
+          "description": "Upload completed successfully",
+          "schema": "CompleteUploadResponseDto"
+        },
+        "400": {
+          "description": "Invalid request - missing attachment_id or validation error",
+          "schema": null
+        },
+        "401": {
+          "description": "Unauthorized - missing or invalid JWT token",
+          "schema": null
+        },
+        "403": {
+          "description": "Forbidden - user does not have access to the research project",
+          "schema": null
+        },
+        "404": {
+          "description": "Attachment not found",
+          "schema": null
+        },
+        "409": {
+          "description": "Conflict - attachment is in a terminal state incompatible with completion",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/files/{attachmentId}",
+      "frontendPath": "/files/:attachmentId",
+      "operationId": "FilesController_getAttachment",
+      "summary": "Get attachment metadata and optionally a presigned download URL",
+      "tags": [
+        "Files"
+      ],
+      "authRequired": true,
+      "parameters": [
+        {
+          "name": "attachmentId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "include_download_url",
+          "in": "query",
+          "required": false,
+          "description": "Whether to include presigned download URL (only if status is completed)",
+          "schema": {
+            "example": false,
+            "type": "boolean"
+          }
+        }
+      ],
+      "requestSchema": null,
+      "responses": {
+        "200": {
+          "description": "Attachment metadata retrieved successfully",
+          "schema": "AttachmentMetadataResponseDto"
+        },
+        "401": {
+          "description": "Unauthorized - missing or invalid JWT token",
+          "schema": null
+        },
+        "403": {
+          "description": "Forbidden - user does not have access to the research project",
+          "schema": null
+        },
+        "404": {
+          "description": "Attachment not found",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/research/{id}/invite",
+      "frontendPath": "/research/:id/invite",
+      "operationId": "TeamManagementController_createInvite",
+      "summary": "Invite a user to collaborate on a research project",
+      "tags": [
+        "Team Management"
+      ],
+      "authRequired": true,
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "Research project ID",
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "requestSchema": "CreateInviteDto",
+      "responses": {
+        "201": {
+          "description": "Invite created",
+          "schema": "InviteResponseDto"
+        },
+        "400": {
+          "description": "Invalid request",
+          "schema": null
+        },
+        "403": {
+          "description": "Forbidden",
+          "schema": null
+        },
+        "404": {
+          "description": "Research project not found",
+          "schema": null
+        },
+        "409": {
+          "description": "User already member or invite exists",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/research/invites/accept",
+      "frontendPath": "/research/invites/accept",
+      "operationId": "TeamManagementController_acceptInvite",
+      "summary": "Accept a team invite",
+      "tags": [
+        "Team Management"
+      ],
+      "authRequired": true,
+      "parameters": [],
+      "requestSchema": "AcceptInviteDto",
+      "responses": {
+        "200": {
+          "description": "Invite accepted",
+          "schema": null
+        },
+        "400": {
+          "description": "Invalid token or invite",
+          "schema": null
+        },
+        "404": {
+          "description": "Invite not found",
+          "schema": null
+        },
+        "409": {
+          "description": "User already team member",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/research/{id}/invites",
+      "frontendPath": "/research/:id/invites",
+      "operationId": "TeamManagementController_listInvites",
+      "summary": "List project invites (owner only)",
+      "tags": [
+        "Team Management"
+      ],
+      "authRequired": true,
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "Research project ID",
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "page",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "minimum": 1,
+            "example": 1,
+            "type": "number"
+          }
+        },
+        {
+          "name": "limit",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "minimum": 1,
+            "maximum": 100,
+            "example": 20,
+            "type": "number"
+          }
+        },
+        {
+          "name": "status",
+          "in": "query",
+          "required": false,
+          "description": "Filter invites by status",
+          "schema": {
+            "enum": [
+              "pending",
+              "accepted",
+              "revoked",
+              "expired"
+            ],
+            "type": "string"
+          }
+        }
+      ],
+      "requestSchema": null,
+      "responses": {
+        "200": {
+          "description": "Paginated invite list",
+          "schema": "PaginatedInvitesResponseDto"
+        },
+        "403": {
+          "description": "Forbidden",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/research/{id}/invites/{inviteId}/revoke",
+      "frontendPath": "/research/:id/invites/:inviteId/revoke",
+      "operationId": "TeamManagementController_revokeInvite",
+      "summary": "Revoke a pending invite (owner only)",
+      "tags": [
+        "Team Management"
+      ],
+      "authRequired": true,
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "Research project ID",
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "inviteId",
+          "in": "path",
+          "required": true,
+          "description": "Invite ID",
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "requestSchema": null,
+      "responses": {
+        "200": {
+          "description": "Invite revoked",
+          "schema": null
+        },
+        "400": {
+          "description": "Invalid request",
+          "schema": null
+        },
+        "403": {
+          "description": "Forbidden",
+          "schema": null
+        },
+        "404": {
+          "description": "Invite not found",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/research/{id}/invites/{inviteId}/resend",
+      "frontendPath": "/research/:id/invites/:inviteId/resend",
+      "operationId": "TeamManagementController_resendInvite",
+      "summary": "Resend a pending invite (owner only)",
+      "tags": [
+        "Team Management"
+      ],
+      "authRequired": true,
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "Research project ID",
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "inviteId",
+          "in": "path",
+          "required": true,
+          "description": "Invite ID",
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "requestSchema": null,
+      "responses": {
+        "200": {
+          "description": "Invite resent",
+          "schema": null
+        },
+        "400": {
+          "description": "Invalid request",
+          "schema": null
+        },
+        "403": {
+          "description": "Forbidden",
+          "schema": null
+        },
+        "404": {
+          "description": "Invite not found",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/research/{id}/members",
+      "frontendPath": "/research/:id/members",
+      "operationId": "TeamManagementController_getMembers",
+      "summary": "Get list of team members",
+      "tags": [
+        "Team Management"
+      ],
+      "authRequired": true,
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "Research project ID",
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "page",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "minimum": 1,
+            "example": 1,
+            "type": "number"
+          }
+        },
+        {
+          "name": "limit",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "minimum": 1,
+            "maximum": 100,
+            "example": 20,
+            "type": "number"
+          }
+        }
+      ],
+      "requestSchema": null,
+      "responses": {
+        "200": {
+          "description": "List of team members",
+          "schema": "PaginatedMembersResponseDto"
+        },
+        "403": {
+          "description": "Forbidden",
+          "schema": null
+        },
+        "404": {
+          "description": "Research project not found",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/research/{id}/members/{userId}/role",
+      "frontendPath": "/research/:id/members/:userId/role",
+      "operationId": "TeamManagementController_updateMemberRole",
+      "summary": "Update team member role (owner only)",
+      "tags": [
+        "Team Management"
+      ],
+      "authRequired": true,
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "Research project ID",
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "userId",
+          "in": "path",
+          "required": true,
+          "description": "User ID",
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "requestSchema": "UpdateMemberRoleDto",
+      "responses": {
+        "200": {
+          "description": "Role updated",
+          "schema": null
+        },
+        "400": {
+          "description": "Invalid request",
+          "schema": null
+        },
+        "403": {
+          "description": "Forbidden",
+          "schema": null
+        },
+        "404": {
+          "description": "Member not found",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/research/{id}/members/{userId}",
+      "frontendPath": "/research/:id/members/:userId",
+      "operationId": "TeamManagementController_removeMember",
+      "summary": "Remove team member (owner only)",
+      "tags": [
+        "Team Management"
+      ],
+      "authRequired": true,
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "Research project ID",
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "userId",
+          "in": "path",
+          "required": true,
+          "description": "User ID",
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "requestSchema": null,
+      "responses": {
+        "200": {
+          "description": "Member removed",
+          "schema": null
+        },
+        "400": {
+          "description": "Invalid request",
+          "schema": null
+        },
+        "403": {
+          "description": "Forbidden",
+          "schema": null
+        },
+        "404": {
+          "description": "Member not found",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/research/{id}/comments",
+      "frontendPath": "/research/:id/comments",
+      "operationId": "CommentsController_createComment",
+      "summary": "Create a new comment",
+      "tags": [
+        "Comments"
+      ],
+      "authRequired": true,
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "Research project ID",
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "requestSchema": "CreateCommentDto",
+      "responses": {
+        "201": {
+          "description": "Comment created",
+          "schema": "CommentResponseDto"
+        },
+        "400": {
+          "description": "Invalid request",
+          "schema": null
+        },
+        "403": {
+          "description": "Forbidden",
+          "schema": null
+        },
+        "404": {
+          "description": "Research project or parent comment not found",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/research/{id}/comments",
+      "frontendPath": "/research/:id/comments",
+      "operationId": "CommentsController_getComments",
+      "summary": "Get comments with threading",
+      "tags": [
+        "Comments"
+      ],
+      "authRequired": true,
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "Research project ID",
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "page",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "minimum": 1,
+            "example": 1,
+            "type": "number"
+          }
+        },
+        {
+          "name": "limit",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "minimum": 1,
+            "maximum": 100,
+            "example": 50,
+            "type": "number"
+          }
+        },
+        {
+          "name": "section_name",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "example": "Market Analysis",
+            "type": "string"
+          }
+        }
+      ],
+      "requestSchema": null,
+      "responses": {
+        "200": {
+          "description": "List of comments",
+          "schema": "PaginatedCommentsResponseDto"
+        },
+        "403": {
+          "description": "Forbidden",
+          "schema": null
+        },
+        "404": {
+          "description": "Research project not found",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/research/{id}/comments/{commentId}",
+      "frontendPath": "/research/:id/comments/:commentId",
+      "operationId": "CommentsController_updateComment",
+      "summary": "Update a comment",
+      "tags": [
+        "Comments"
+      ],
+      "authRequired": true,
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "Research project ID",
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "commentId",
+          "in": "path",
+          "required": true,
+          "description": "Comment ID",
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "requestSchema": "UpdateCommentDto",
+      "responses": {
+        "200": {
+          "description": "Comment updated",
+          "schema": "CommentResponseDto"
+        },
+        "400": {
+          "description": "Invalid request",
+          "schema": null
+        },
+        "403": {
+          "description": "Forbidden",
+          "schema": null
+        },
+        "404": {
+          "description": "Comment not found",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/research/{id}/comments/{commentId}",
+      "frontendPath": "/research/:id/comments/:commentId",
+      "operationId": "CommentsController_deleteComment",
+      "summary": "Delete a comment (soft delete)",
+      "tags": [
+        "Comments"
+      ],
+      "authRequired": true,
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "Research project ID",
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "commentId",
+          "in": "path",
+          "required": true,
+          "description": "Comment ID",
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "requestSchema": null,
+      "responses": {
+        "200": {
+          "description": "Comment deleted",
+          "schema": null
+        },
+        "403": {
+          "description": "Forbidden",
+          "schema": null
+        },
+        "404": {
+          "description": "Comment not found",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/research/{id}/activity",
+      "frontendPath": "/research/:id/activity",
+      "operationId": "ActivityController_getActivity",
+      "summary": "Get activity feed for a research project",
+      "tags": [
+        "Activity"
+      ],
+      "authRequired": true,
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "Research project ID",
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "page",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "minimum": 1,
+            "example": 1,
+            "type": "number"
+          }
+        },
+        {
+          "name": "limit",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "minimum": 1,
+            "maximum": 100,
+            "example": 50,
+            "type": "number"
+          }
+        },
+        {
+          "name": "action",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "example": "commented",
+            "type": "string"
+          }
+        }
+      ],
+      "requestSchema": null,
+      "responses": {
+        "200": {
+          "description": "Activity feed",
+          "schema": "PaginatedActivityResponseDto"
+        },
+        "403": {
+          "description": "Forbidden",
+          "schema": null
+        },
+        "404": {
+          "description": "Research project not found",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/research/{id}/chat",
+      "frontendPath": "/research/:id/chat",
+      "operationId": "ChatController_sendMessage",
+      "summary": "Send a RAG-grounded chat message",
+      "tags": [
+        "Chat (RAG)"
+      ],
+      "authRequired": true,
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "Research project ID",
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "requestSchema": "SendChatMessageDto",
+      "responses": {
+        "200": {
+          "description": "",
+          "schema": "ChatResponseDto"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/research/{id}/chat/history",
+      "frontendPath": "/research/:id/chat/history",
+      "operationId": "ChatController_getChatHistory",
+      "summary": "Get paginated chat history for the current user",
+      "tags": [
+        "Chat (RAG)"
+      ],
+      "authRequired": true,
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "Research project ID",
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "requestSchema": null,
+      "responses": {
+        "200": {
+          "description": "",
+          "schema": "PaginatedChatHistoryDto"
+        }
+      }
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/research/{id}/chat/history",
+      "frontendPath": "/research/:id/chat/history",
+      "operationId": "ChatController_clearChatHistory",
+      "summary": "Clear chat history for the current user",
+      "tags": [
+        "Chat (RAG)"
+      ],
+      "authRequired": true,
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "Research project ID",
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "requestSchema": null,
+      "responses": {
+        "200": {
+          "description": "",
+          "schema": {
+            "example": {
+              "success": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/research/{id}/monitoring/preferences",
+      "frontendPath": "/research/:id/monitoring/preferences",
+      "operationId": "MonitoringController_getPreferences",
+      "summary": "Get saved monitoring configuration for a project",
+      "tags": [
+        "Monitoring"
+      ],
+      "authRequired": true,
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "Research project ID",
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "requestSchema": null,
+      "responses": {
+        "200": {
+          "description": "Monitoring configuration",
+          "schema": "MonitoringConfigResponseDto"
+        },
+        "404": {
+          "description": "Monitoring not enabled for this project",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/research/{id}/monitoring/preferences",
+      "frontendPath": "/research/:id/monitoring/preferences",
+      "operationId": "MonitoringController_updatePreferences",
+      "summary": "Update monitoring preferences",
+      "tags": [
+        "Monitoring"
+      ],
+      "authRequired": true,
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "Research project ID",
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "requestSchema": "UpdateMonitoringPreferencesDto",
+      "responses": {
+        "200": {
+          "description": "Monitoring preferences updated",
+          "schema": "MonitoringConfigResponseDto"
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/research/{id}/monitoring/enable",
+      "frontendPath": "/research/:id/monitoring/enable",
+      "operationId": "MonitoringController_enableMonitoring",
+      "summary": "Enable monitoring for a research project",
+      "tags": [
+        "Monitoring"
+      ],
+      "authRequired": true,
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "Research project ID",
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "requestSchema": "MonitoringConfigDto",
+      "responses": {
+        "200": {
+          "description": "Monitoring enabled",
+          "schema": "MonitoringConfigResponseDto"
+        }
+      }
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/v1/research/{id}/monitoring/disable",
+      "frontendPath": "/research/:id/monitoring/disable",
+      "operationId": "MonitoringController_disableMonitoring",
+      "summary": "Disable monitoring for a research project",
+      "tags": [
+        "Monitoring"
+      ],
+      "authRequired": true,
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "Research project ID",
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "requestSchema": null,
+      "responses": {
+        "200": {
+          "description": "",
+          "schema": "MonitoringSuccessResponseDto"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/research/{id}/monitoring/alerts",
+      "frontendPath": "/research/:id/monitoring/alerts",
+      "operationId": "MonitoringController_getAlerts",
+      "summary": "List monitoring alerts for a research project",
+      "tags": [
+        "Monitoring"
+      ],
+      "authRequired": true,
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "Research project ID",
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "requestSchema": null,
+      "responses": {
+        "200": {
+          "description": "",
+          "schema": "PaginatedAlertsDto"
+        }
+      }
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/research/{id}/monitoring/alerts/{alertId}/read",
+      "frontendPath": "/research/:id/monitoring/alerts/:alertId/read",
+      "operationId": "MonitoringController_markAlertAsRead",
+      "summary": "Mark a monitoring alert as read",
+      "tags": [
+        "Monitoring"
+      ],
+      "authRequired": true,
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "Research project ID",
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "alertId",
+          "in": "path",
+          "required": true,
+          "description": "Monitoring alert ID",
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "requestSchema": null,
+      "responses": {
+        "200": {
+          "description": "",
+          "schema": "MonitoringSuccessResponseDto"
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/admin/dead-letter",
+      "frontendPath": "/admin/dead-letter",
+      "operationId": "DeadLetterController_list",
+      "summary": "List dead-letter entries (newest first)",
+      "tags": [
+        "Admin — Dead Letter"
+      ],
+      "authRequired": true,
+      "parameters": [
+        {
+          "name": "offset",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "number"
+          }
+        },
+        {
+          "name": "limit",
+          "in": "query",
+          "required": false,
+          "schema": {
+            "type": "number"
+          }
+        }
+      ],
+      "requestSchema": null,
+      "responses": {
+        "200": {
+          "description": "Paginated list of dead-letter entries",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/admin/dead-letter/{id}",
+      "frontendPath": "/admin/dead-letter/:id",
+      "operationId": "DeadLetterController_inspect",
+      "summary": "Inspect a single dead-letter entry with full payload and error",
+      "tags": [
+        "Admin — Dead Letter"
+      ],
+      "authRequired": true,
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "requestSchema": null,
+      "responses": {
+        "200": {
+          "description": "Dead-letter entry detail",
+          "schema": null
+        },
+        "404": {
+          "description": "Entry not found",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/admin/dead-letter/{id}/replay",
+      "frontendPath": "/admin/dead-letter/:id/replay",
+      "operationId": "DeadLetterController_replay",
+      "summary": "Replay a dead-letter entry to its source queue",
+      "tags": [
+        "Admin — Dead Letter"
+      ],
+      "authRequired": true,
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "requestSchema": null,
+      "responses": {
+        "200": {
+          "description": "Job re-enqueued",
+          "schema": null
+        },
+        "404": {
+          "description": "Entry not found",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/admin/llm/keys",
+      "frontendPath": "/admin/llm/keys",
+      "operationId": "KeyPoolAdminController_listAll",
+      "summary": "List pool state for every provider (snapshot + per-key detail)",
+      "tags": [
+        "Admin — LLM Key Pool"
+      ],
+      "authRequired": true,
+      "parameters": [],
+      "requestSchema": null,
+      "responses": {
+        "200": {
+          "description": "Aggregate runbook view across providers",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/admin/llm/keys/{provider}",
+      "frontendPath": "/admin/llm/keys/:provider",
+      "operationId": "KeyPoolAdminController_listOne",
+      "summary": "Pool state for a single provider",
+      "tags": [
+        "Admin — LLM Key Pool"
+      ],
+      "authRequired": true,
+      "parameters": [
+        {
+          "name": "provider",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "requestSchema": null,
+      "responses": {
+        "200": {
+          "description": "Snapshot + per-key detail",
+          "schema": null
+        },
+        "400": {
+          "description": "Unknown provider",
+          "schema": null
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/admin/llm/keys/{provider}/{keyId}/restore",
+      "frontendPath": "/admin/llm/keys/:provider/:keyId/restore",
+      "operationId": "KeyPoolAdminController_restore",
+      "summary": "Force a key back to `available`, clearing all counters",
+      "tags": [
+        "Admin — LLM Key Pool"
+      ],
+      "authRequired": true,
+      "parameters": [
+        {
+          "name": "provider",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "keyId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "requestSchema": null,
+      "responses": {
+        "200": {
+          "description": "Key restored",
+          "schema": null
+        },
+        "400": {
+          "description": "Unknown provider",
+          "schema": null
+        },
+        "404": {
+          "description": "Unknown key_id for this provider",
+          "schema": null
+        }
+      }
+    }
+  ],
+  "integrationMatrix": [
+    {
+      "endpoint": "GET /api/v1",
+      "classification": "system-health-only",
+      "screens": [],
+      "note": "System status endpoint, not a product screen dependency."
+    },
+    {
+      "endpoint": "GET /api/v1/health",
+      "classification": "system-health-only",
+      "screens": [],
+      "note": "System status endpoint, not a product screen dependency."
+    },
+    {
+      "endpoint": "GET /api/v1/health/ready",
+      "classification": "system-health-only",
+      "screens": [],
+      "note": "System status endpoint, not a product screen dependency."
+    },
+    {
+      "endpoint": "POST /api/v1/auth/register",
+      "classification": "frontend-integrated",
+      "screens": [
+        "register"
+      ],
+      "note": "Used by register."
+    },
+    {
+      "endpoint": "POST /api/v1/auth/login",
+      "classification": "frontend-integrated",
+      "screens": [
+        "login"
+      ],
+      "note": "Used by login."
+    },
+    {
+      "endpoint": "POST /api/v1/auth/refresh",
+      "classification": "auth-interceptor-only",
+      "screens": [],
+      "note": "Called by axios refresh interceptor, not by a visible screen."
+    },
+    {
+      "endpoint": "POST /api/v1/auth/logout",
+      "classification": "frontend-integrated",
+      "screens": [
+        "accountSettings"
+      ],
+      "note": "Used by accountSettings."
+    },
+    {
+      "endpoint": "GET /api/v1/auth/me",
+      "classification": "frontend-integrated",
+      "screens": [
+        "dashboard",
+        "accountSettings"
+      ],
+      "note": "Used by dashboard, accountSettings."
+    },
+    {
+      "endpoint": "GET /api/v1/auth/oauth/google",
+      "classification": "frontend-integrated",
+      "screens": [
+        "login",
+        "register"
+      ],
+      "note": "Used by login, register."
+    },
+    {
+      "endpoint": "GET /api/v1/auth/oauth/google/callback",
+      "classification": "oauth-provider-callback",
+      "screens": [],
+      "note": "Browser is redirected here by OAuth provider; frontend initiates OAuth but does not call callback via XHR."
+    },
+    {
+      "endpoint": "GET /api/v1/auth/oauth/github",
+      "classification": "frontend-integrated",
+      "screens": [
+        "login",
+        "register"
+      ],
+      "note": "Used by login, register."
+    },
+    {
+      "endpoint": "GET /api/v1/auth/oauth/github/callback",
+      "classification": "oauth-provider-callback",
+      "screens": [],
+      "note": "Browser is redirected here by OAuth provider; frontend initiates OAuth but does not call callback via XHR."
+    },
+    {
+      "endpoint": "POST /api/v1/auth/forgot-password",
+      "classification": "frontend-integrated",
+      "screens": [
+        "forgotPassword"
+      ],
+      "note": "Used by forgotPassword."
+    },
+    {
+      "endpoint": "POST /api/v1/auth/reset-password",
+      "classification": "frontend-integrated",
+      "screens": [
+        "resetPassword"
+      ],
+      "note": "Used by resetPassword."
+    },
+    {
+      "endpoint": "POST /api/v1/auth/verify-email",
+      "classification": "frontend-integrated",
+      "screens": [
+        "verifyEmail"
+      ],
+      "note": "Used by verifyEmail."
+    },
+    {
+      "endpoint": "POST /api/v1/auth/resend-verification",
+      "classification": "frontend-integrated",
+      "screens": [
+        "verifyEmail",
+        "accountSettings"
+      ],
+      "note": "Used by verifyEmail, accountSettings."
+    },
+    {
+      "endpoint": "PUT /api/v1/auth/password",
+      "classification": "frontend-integrated",
+      "screens": [
+        "accountSettings"
+      ],
+      "note": "Used by accountSettings."
+    },
+    {
+      "endpoint": "POST /api/v1/research/submit",
+      "classification": "frontend-integrated",
+      "screens": [
+        "newResearch"
+      ],
+      "note": "Used by newResearch."
+    },
+    {
+      "endpoint": "GET /api/v1/research/list",
+      "classification": "frontend-integrated",
+      "screens": [
+        "dashboard"
+      ],
+      "note": "Used by dashboard."
+    },
+    {
+      "endpoint": "GET /api/v1/research/{id}",
+      "classification": "frontend-integrated",
+      "screens": [
+        "researchDetailReport"
+      ],
+      "note": "Used by researchDetailReport."
+    },
+    {
+      "endpoint": "DELETE /api/v1/research/{id}",
+      "classification": "frontend-integrated",
+      "screens": [
+        "researchDetailReport"
+      ],
+      "note": "Used by researchDetailReport."
+    },
+    {
+      "endpoint": "GET /api/v1/research/{id}/status",
+      "classification": "frontend-integrated",
+      "screens": [
+        "researchDetailReport"
+      ],
+      "note": "Used by researchDetailReport."
+    },
+    {
+      "endpoint": "GET /api/v1/research/{id}/download",
+      "classification": "frontend-integrated",
+      "screens": [
+        "researchDetailReport"
+      ],
+      "note": "Used by researchDetailReport."
+    },
+    {
+      "endpoint": "GET /api/v1/research/{id}/available-sections",
+      "classification": "frontend-integrated",
+      "screens": [
+        "researchDetailReport"
+      ],
+      "note": "Used by researchDetailReport."
+    },
+    {
+      "endpoint": "POST /api/v1/research/{id}/refine",
+      "classification": "frontend-integrated",
+      "screens": [
+        "researchDetailReport"
+      ],
+      "note": "Used by researchDetailReport."
+    },
+    {
+      "endpoint": "GET /api/v1/research/{id}/versions",
+      "classification": "frontend-integrated",
+      "screens": [
+        "researchDetailReport"
+      ],
+      "note": "Used by researchDetailReport."
+    },
+    {
+      "endpoint": "POST /api/v1/research/{id}/rollback",
+      "classification": "frontend-integrated",
+      "screens": [
+        "researchDetailReport"
+      ],
+      "note": "Used by researchDetailReport."
+    },
+    {
+      "endpoint": "POST /api/v1/research/{id}/tasks/{taskRowId}/retry",
+      "classification": "frontend-integrated",
+      "screens": [
+        "researchDetailReport"
+      ],
+      "note": "Used by researchDetailReport."
+    },
+    {
+      "endpoint": "POST /api/v1/research/{id}/retry-pdf",
+      "classification": "frontend-integrated",
+      "screens": [
+        "researchDetailReport"
+      ],
+      "note": "Used by researchDetailReport."
+    },
+    {
+      "endpoint": "POST /api/v1/research/{id}/export",
+      "classification": "frontend-integrated",
+      "screens": [
+        "researchDetailReport"
+      ],
+      "note": "Used by researchDetailReport."
+    },
+    {
+      "endpoint": "GET /api/v1/research/{id}/exports/{exportId}/download",
+      "classification": "frontend-integrated",
+      "screens": [
+        "researchDetailReport"
+      ],
+      "note": "Used by researchDetailReport."
+    },
+    {
+      "endpoint": "POST /api/v1/billing/subscribe",
+      "classification": "frontend-integrated",
+      "screens": [
+        "billingSettings"
+      ],
+      "note": "Used by billingSettings."
+    },
+    {
+      "endpoint": "PUT /api/v1/billing/update",
+      "classification": "frontend-integrated",
+      "screens": [
+        "billingSettings"
+      ],
+      "note": "Used by billingSettings."
+    },
+    {
+      "endpoint": "POST /api/v1/billing/cancel",
+      "classification": "frontend-integrated",
+      "screens": [
+        "billingSettings"
+      ],
+      "note": "Used by billingSettings."
+    },
+    {
+      "endpoint": "GET /api/v1/billing/subscription",
+      "classification": "frontend-integrated",
+      "screens": [
+        "dashboard",
+        "billingSettings"
+      ],
+      "note": "Used by dashboard, billingSettings."
+    },
+    {
+      "endpoint": "GET /api/v1/billing/invoices",
+      "classification": "frontend-integrated",
+      "screens": [
+        "billingSettings"
+      ],
+      "note": "Used by billingSettings."
+    },
+    {
+      "endpoint": "POST /api/v1/billing/webhooks/stripe",
+      "classification": "backend-webhook-only",
+      "screens": [],
+      "note": "Stripe/provider webhook endpoint. Do not call from browser UI except backend-owned simulation tooling."
+    },
+    {
+      "endpoint": "POST /api/v1/billing/webhooks/stripe/replay",
+      "classification": "backend-webhook-only",
+      "screens": [],
+      "note": "Stripe/provider webhook endpoint. Do not call from browser UI except backend-owned simulation tooling."
+    },
+    {
+      "endpoint": "POST /api/v1/billing/webhooks/simulate",
+      "classification": "backend-webhook-only",
+      "screens": [],
+      "note": "Stripe/provider webhook endpoint. Do not call from browser UI except backend-owned simulation tooling."
+    },
+    {
+      "endpoint": "DELETE /api/v1/users/me",
+      "classification": "frontend-integrated",
+      "screens": [
+        "accountSettings"
+      ],
+      "note": "Used by accountSettings."
+    },
+    {
+      "endpoint": "POST /api/v1/files/presign-upload",
+      "classification": "frontend-integrated",
+      "screens": [
+        "researchDetailReport"
+      ],
+      "note": "Used by researchDetailReport."
+    },
+    {
+      "endpoint": "POST /api/v1/files/complete-upload",
+      "classification": "frontend-integrated",
+      "screens": [
+        "researchDetailReport"
+      ],
+      "note": "Used by researchDetailReport."
+    },
+    {
+      "endpoint": "GET /api/v1/files/{attachmentId}",
+      "classification": "frontend-integrated",
+      "screens": [
+        "researchDetailReport"
+      ],
+      "note": "Used by researchDetailReport."
+    },
+    {
+      "endpoint": "POST /api/v1/research/{id}/invite",
+      "classification": "frontend-integrated",
+      "screens": [
+        "researchTeam"
+      ],
+      "note": "Used by researchTeam."
+    },
+    {
+      "endpoint": "POST /api/v1/research/invites/accept",
+      "classification": "frontend-integrated",
+      "screens": [
+        "acceptInvite"
+      ],
+      "note": "Used by acceptInvite."
+    },
+    {
+      "endpoint": "GET /api/v1/research/{id}/invites",
+      "classification": "frontend-integrated",
+      "screens": [
+        "researchTeam"
+      ],
+      "note": "Used by researchTeam."
+    },
+    {
+      "endpoint": "POST /api/v1/research/{id}/invites/{inviteId}/revoke",
+      "classification": "frontend-integrated",
+      "screens": [
+        "researchTeam"
+      ],
+      "note": "Used by researchTeam."
+    },
+    {
+      "endpoint": "POST /api/v1/research/{id}/invites/{inviteId}/resend",
+      "classification": "frontend-integrated",
+      "screens": [
+        "researchTeam"
+      ],
+      "note": "Used by researchTeam."
+    },
+    {
+      "endpoint": "GET /api/v1/research/{id}/members",
+      "classification": "frontend-integrated",
+      "screens": [
+        "researchTeam"
+      ],
+      "note": "Used by researchTeam."
+    },
+    {
+      "endpoint": "PUT /api/v1/research/{id}/members/{userId}/role",
+      "classification": "frontend-integrated",
+      "screens": [
+        "researchTeam"
+      ],
+      "note": "Used by researchTeam."
+    },
+    {
+      "endpoint": "DELETE /api/v1/research/{id}/members/{userId}",
+      "classification": "frontend-integrated",
+      "screens": [
+        "researchTeam"
+      ],
+      "note": "Used by researchTeam."
+    },
+    {
+      "endpoint": "POST /api/v1/research/{id}/comments",
+      "classification": "frontend-integrated",
+      "screens": [
+        "researchComments"
+      ],
+      "note": "Used by researchComments."
+    },
+    {
+      "endpoint": "GET /api/v1/research/{id}/comments",
+      "classification": "frontend-integrated",
+      "screens": [
+        "researchComments"
+      ],
+      "note": "Used by researchComments."
+    },
+    {
+      "endpoint": "PUT /api/v1/research/{id}/comments/{commentId}",
+      "classification": "frontend-integrated",
+      "screens": [
+        "researchComments"
+      ],
+      "note": "Used by researchComments."
+    },
+    {
+      "endpoint": "DELETE /api/v1/research/{id}/comments/{commentId}",
+      "classification": "frontend-integrated",
+      "screens": [
+        "researchComments"
+      ],
+      "note": "Used by researchComments."
+    },
+    {
+      "endpoint": "GET /api/v1/research/{id}/activity",
+      "classification": "frontend-integrated",
+      "screens": [
+        "researchActivity"
+      ],
+      "note": "Used by researchActivity."
+    },
+    {
+      "endpoint": "POST /api/v1/research/{id}/chat",
+      "classification": "frontend-integrated",
+      "screens": [
+        "researchChat"
+      ],
+      "note": "Used by researchChat."
+    },
+    {
+      "endpoint": "GET /api/v1/research/{id}/chat/history",
+      "classification": "frontend-integrated",
+      "screens": [
+        "researchChat"
+      ],
+      "note": "Used by researchChat."
+    },
+    {
+      "endpoint": "DELETE /api/v1/research/{id}/chat/history",
+      "classification": "frontend-integrated",
+      "screens": [
+        "researchChat"
+      ],
+      "note": "Used by researchChat."
+    },
+    {
+      "endpoint": "GET /api/v1/research/{id}/monitoring/preferences",
+      "classification": "frontend-integrated",
+      "screens": [
+        "researchMonitoring"
+      ],
+      "note": "Used by researchMonitoring."
+    },
+    {
+      "endpoint": "PUT /api/v1/research/{id}/monitoring/preferences",
+      "classification": "frontend-integrated",
+      "screens": [
+        "researchMonitoring"
+      ],
+      "note": "Used by researchMonitoring."
+    },
+    {
+      "endpoint": "POST /api/v1/research/{id}/monitoring/enable",
+      "classification": "frontend-integrated",
+      "screens": [
+        "researchMonitoring"
+      ],
+      "note": "Used by researchMonitoring."
+    },
+    {
+      "endpoint": "DELETE /api/v1/research/{id}/monitoring/disable",
+      "classification": "frontend-integrated",
+      "screens": [
+        "researchMonitoring"
+      ],
+      "note": "Used by researchMonitoring."
+    },
+    {
+      "endpoint": "GET /api/v1/research/{id}/monitoring/alerts",
+      "classification": "frontend-integrated",
+      "screens": [
+        "researchMonitoring"
+      ],
+      "note": "Used by researchMonitoring."
+    },
+    {
+      "endpoint": "PUT /api/v1/research/{id}/monitoring/alerts/{alertId}/read",
+      "classification": "frontend-integrated",
+      "screens": [
+        "researchMonitoring"
+      ],
+      "note": "Used by researchMonitoring."
+    },
+    {
+      "endpoint": "GET /api/v1/admin/dead-letter",
+      "classification": "frontend-integrated",
+      "screens": [
+        "adminDeadLetter"
+      ],
+      "note": "Used by adminDeadLetter."
+    },
+    {
+      "endpoint": "GET /api/v1/admin/dead-letter/{id}",
+      "classification": "frontend-integrated",
+      "screens": [
+        "adminDeadLetter"
+      ],
+      "note": "Used by adminDeadLetter."
+    },
+    {
+      "endpoint": "POST /api/v1/admin/dead-letter/{id}/replay",
+      "classification": "frontend-integrated",
+      "screens": [
+        "adminDeadLetter"
+      ],
+      "note": "Used by adminDeadLetter."
+    },
+    {
+      "endpoint": "GET /api/v1/admin/llm/keys",
+      "classification": "frontend-integrated",
+      "screens": [
+        "adminLlmKeys"
+      ],
+      "note": "Used by adminLlmKeys."
+    },
+    {
+      "endpoint": "GET /api/v1/admin/llm/keys/{provider}",
+      "classification": "frontend-integrated",
+      "screens": [
+        "adminLlmKeys"
+      ],
+      "note": "Used by adminLlmKeys."
+    },
+    {
+      "endpoint": "POST /api/v1/admin/llm/keys/{provider}/{keyId}/restore",
+      "classification": "frontend-integrated",
+      "screens": [
+        "adminLlmKeys"
+      ],
+      "note": "Used by adminLlmKeys."
+    }
+  ],
+  "schemas": {
+    "RegisterDto": {
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "description": "User email address",
+          "example": "user@example.com"
+        },
+        "password": {
+          "type": "string",
+          "description": "User password (minimum 12 characters)",
+          "example": "SecurePassword123!",
+          "minLength": 12
+        },
+        "firstName": {
+          "type": "string",
+          "description": "User first name",
+          "example": "Abredagn"
+        },
+        "lastName": {
+          "type": "string",
+          "description": "User last name",
+          "example": "Kebede"
+        }
+      },
+      "required": [
+        "email",
+        "password"
+      ]
+    },
+    "UserResponseDto": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "example": "uuid"
+        },
+        "email": {
+          "type": "string",
+          "example": "user@example.com"
+        },
+        "tier": {
+          "type": "string",
+          "example": "free",
+          "enum": [
+            "free",
+            "basic",
+            "premium",
+            "enterprise"
+          ]
+        },
+        "firstName": {
+          "type": "string",
+          "example": "John"
+        },
+        "lastName": {
+          "type": "string",
+          "example": "Doe"
+        },
+        "emailVerified": {
+          "type": "boolean",
+          "example": false
+        }
+      },
+      "required": [
+        "id",
+        "email",
+        "tier",
+        "emailVerified"
+      ]
+    },
+    "AuthResponseDto": {
+      "type": "object",
+      "properties": {
+        "user": {
+          "$ref": "#/components/schemas/UserResponseDto"
+        },
+        "access_token": {
+          "type": "string",
+          "example": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+        }
+      },
+      "required": [
+        "user",
+        "access_token"
+      ]
+    },
+    "LoginDto": {
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "description": "User email address",
+          "example": "user@example.com"
+        },
+        "password": {
+          "type": "string",
+          "description": "User password",
+          "example": "SecurePassword123!"
+        }
+      },
+      "required": [
+        "email",
+        "password"
+      ]
+    },
+    "RefreshResponseDto": {
+      "type": "object",
+      "properties": {
+        "access_token": {
+          "type": "string",
+          "example": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+        }
+      },
+      "required": [
+        "access_token"
+      ]
+    },
+    "LogoutResponseDto": {
+      "type": "object",
+      "properties": {
+        "message": {
+          "type": "string",
+          "example": "Logged out successfully"
+        }
+      },
+      "required": [
+        "message"
+      ]
+    },
+    "ForgotPasswordDto": {
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "description": "User email address",
+          "example": "user@example.com"
+        }
+      },
+      "required": [
+        "email"
+      ]
+    },
+    "ResetPasswordDto": {
+      "type": "object",
+      "properties": {
+        "token": {
+          "type": "string",
+          "description": "Password reset token",
+          "example": "abc123..."
+        },
+        "new_password": {
+          "type": "string",
+          "description": "New password (minimum 12 characters)",
+          "example": "NewSecurePassword123!",
+          "minLength": 12
+        }
+      },
+      "required": [
+        "token",
+        "new_password"
+      ]
+    },
+    "VerifyEmailDto": {
+      "type": "object",
+      "properties": {
+        "token": {
+          "type": "string",
+          "description": "Email verification token",
+          "example": "abc123..."
+        }
+      },
+      "required": [
+        "token"
+      ]
+    },
+    "ResendVerificationDto": {
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "description": "User email address",
+          "example": "user@example.com"
+        }
+      },
+      "required": [
+        "email"
+      ]
+    },
+    "ChangePasswordDto": {
+      "type": "object",
+      "properties": {
+        "current_password": {
+          "type": "string",
+          "description": "Current password",
+          "example": "CurrentPassword123!"
+        },
+        "new_password": {
+          "type": "string",
+          "description": "New password (minimum 12 characters, must be different from current)",
+          "example": "NewSecurePassword123!",
+          "minLength": 12
+        }
+      },
+      "required": [
+        "current_password",
+        "new_password"
+      ]
+    },
+    "SubmitResearchDto": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Research project title",
+          "example": "AI-Powered Personal Stylist App",
+          "maxLength": 500
+        },
+        "description": {
+          "type": "string",
+          "description": "Detailed description of the research project",
+          "example": "An app that uses AI to provide personalized fashion recommendations based on user preferences and body type."
+        },
+        "industry": {
+          "type": "string",
+          "description": "Industry sector",
+          "example": "SaaS",
+          "maxLength": 100
+        },
+        "target_locations": {
+          "description": "Target locations",
+          "example": [
+            "USA",
+            "UK"
+          ],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "implementation_intent": {
+          "type": "string",
+          "description": "Implementation intent",
+          "example": "start_business",
+          "maxLength": 50
+        },
+        "budget_range": {
+          "type": "string",
+          "description": "Budget range",
+          "example": "50000-100000",
+          "maxLength": 50
+        },
+        "timeline_goal": {
+          "type": "string",
+          "description": "Timeline goal",
+          "example": "6_months",
+          "maxLength": 50
+        },
+        "constraints": {
+          "description": "Constraints or limitations",
+          "example": [
+            "No technical background",
+            "Limited to $50K"
+          ],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "title",
+        "description"
+      ]
+    },
+    "ResearchProjectResponseDto": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Research project ID"
+        },
+        "title": {
+          "type": "string",
+          "description": "Project title"
+        },
+        "status": {
+          "type": "string",
+          "description": "Project status"
+        },
+        "created_at": {
+          "format": "date-time",
+          "type": "string",
+          "description": "Created timestamp"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "status",
+        "created_at"
+      ]
+    },
+    "ResearchListResponseDto": {
+      "type": "object",
+      "properties": {
+        "projects": {
+          "description": "List of research projects",
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/ResearchProjectResponseDto"
+          }
+        }
+      },
+      "required": [
+        "projects"
+      ]
+    },
+    "ResearchStatusResponseDto": {
+      "type": "object",
+      "properties": {
+        "research_id": {
+          "type": "string",
+          "description": "Research project ID"
+        },
+        "status": {
+          "type": "string",
+          "description": "Current status"
+        },
+        "progress": {
+          "type": "number",
+          "description": "Progress percentage"
+        },
+        "current_stage": {
+          "type": "string",
+          "description": "Current stage"
+        }
+      },
+      "required": [
+        "research_id",
+        "status"
+      ]
+    },
+    "DeleteResearchResponseDto": {
+      "type": "object",
+      "properties": {
+        "deletion_id": {
+          "type": "string",
+          "description": "Deletion request ID"
+        },
+        "status": {
+          "type": "string",
+          "description": "Deletion job status",
+          "enum": [
+            "queued"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "description": "Deletion queue acknowledgement message"
+        }
+      },
+      "required": [
+        "deletion_id",
+        "status",
+        "message"
+      ]
+    },
+    "ResearchDownloadResponseDto": {
+      "type": "object",
+      "properties": {
+        "download_url": {
+          "type": "string",
+          "description": "Presigned download URL"
+        },
+        "expires_in": {
+          "type": "number",
+          "description": "URL expiration time in seconds"
+        },
+        "file_name": {
+          "type": "string",
+          "description": "Downloaded report file name"
+        },
+        "report_version_id": {
+          "type": "string",
+          "description": "Report version ID used for the download"
+        },
+        "version_number": {
+          "type": "number",
+          "description": "Report version number used for the download"
+        },
+        "report_status": {
+          "type": "string",
+          "description": "Report generation status for the downloaded PDF",
+          "enum": [
+            "ready",
+            "degraded"
+          ]
+        },
+        "synthesis_quality": {
+          "type": "object",
+          "description": "Synthesis quality metadata, present when the report was degraded",
+          "nullable": true
+        }
+      },
+      "required": [
+        "download_url",
+        "expires_in",
+        "file_name",
+        "report_version_id",
+        "version_number",
+        "report_status"
+      ]
+    },
+    "AvailableSectionDto": {
+      "type": "object",
+      "properties": {
+        "section_name": {
+          "type": "string",
+          "description": "Section name (task name)"
+        },
+        "task_id": {
+          "type": "string",
+          "description": "Task ID (e.g., ST-001)"
+        },
+        "assigned_agent": {
+          "type": "string",
+          "description": "Assigned agent for this section"
+        },
+        "completed_at": {
+          "type": "object",
+          "description": "Completion timestamp"
+        }
+      },
+      "required": [
+        "section_name",
+        "task_id",
+        "assigned_agent"
+      ]
+    },
+    "AvailableSectionsResponseDto": {
+      "type": "object",
+      "properties": {
+        "research_project_id": {
+          "type": "string",
+          "description": "Research project ID"
+        },
+        "available_sections": {
+          "description": "List of available sections for refinement",
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/AvailableSectionDto"
+          }
+        },
+        "total_available": {
+          "type": "number",
+          "description": "Total number of available sections"
+        }
+      },
+      "required": [
+        "research_project_id",
+        "available_sections",
+        "total_available"
+      ]
+    },
+    "RefineResearchDto": {
+      "type": "object",
+      "properties": {
+        "sections": {
+          "description": "Section names to refine",
+          "example": [
+            "Market Analysis",
+            "Financial Projections"
+          ],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "instructions": {
+          "type": "string",
+          "description": "User instructions for refinement",
+          "example": "Add more detail on competitor pricing and include Series A funding benchmarks",
+          "maxLength": 2000
+        },
+        "base_version_number": {
+          "type": "number",
+          "description": "Base version number to refine from (defaults to latest)",
+          "example": 1,
+          "minimum": 1
+        }
+      },
+      "required": [
+        "sections",
+        "instructions"
+      ]
+    },
+    "RefineResearchResponseDto": {
+      "type": "object",
+      "properties": {
+        "refinement_id": {
+          "type": "string",
+          "description": "Refinement job ID",
+          "example": "uuid"
+        },
+        "research_project_id": {
+          "type": "string",
+          "description": "Research project ID",
+          "example": "uuid"
+        },
+        "status": {
+          "type": "string",
+          "description": "Refinement status",
+          "enum": [
+            "queued",
+            "processing",
+            "completed",
+            "failed"
+          ],
+          "example": "queued"
+        },
+        "new_version_number": {
+          "type": "number",
+          "description": "New version number that will be created",
+          "example": 2
+        },
+        "affected_sections": {
+          "description": "Sections that will be refined",
+          "example": [
+            "Market Analysis",
+            "Financial Projections"
+          ],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "estimated_completion_seconds": {
+          "type": "number",
+          "description": "Estimated completion time in seconds",
+          "example": 180
+        }
+      },
+      "required": [
+        "refinement_id",
+        "research_project_id",
+        "status",
+        "new_version_number",
+        "affected_sections"
+      ]
+    },
+    "VersionHistoryItemDto": {
+      "type": "object",
+      "properties": {
+        "version_id": {
+          "type": "string",
+          "description": "Version ID (UUID)"
+        },
+        "version_number": {
+          "type": "number",
+          "description": "Version number"
+        },
+        "status": {
+          "type": "string",
+          "description": "Version status",
+          "enum": [
+            "generating",
+            "ready",
+            "failed"
+          ]
+        },
+        "created_at": {
+          "format": "date-time",
+          "type": "string",
+          "description": "Creation timestamp"
+        },
+        "created_by": {
+          "type": "object",
+          "description": "User ID who created this version",
+          "nullable": true
+        },
+        "parent_report_version_id": {
+          "type": "object",
+          "description": "Parent version ID (null for root version)",
+          "nullable": true
+        },
+        "notes": {
+          "type": "object",
+          "description": "Version notes/description",
+          "nullable": true
+        },
+        "page_count": {
+          "type": "object",
+          "description": "Number of pages in the report",
+          "nullable": true
+        },
+        "file_size_bytes": {
+          "type": "object",
+          "description": "File size in bytes",
+          "nullable": true
+        }
+      },
+      "required": [
+        "version_id",
+        "version_number",
+        "status",
+        "created_at"
+      ]
+    },
+    "PaginationMetaDto": {
+      "type": "object",
+      "properties": {
+        "page": {
+          "type": "number",
+          "description": "Current page number"
+        },
+        "limit": {
+          "type": "number",
+          "description": "Number of items per page"
+        },
+        "total_count": {
+          "type": "number",
+          "description": "Total number of items"
+        },
+        "total_pages": {
+          "type": "number",
+          "description": "Total number of pages"
+        }
+      },
+      "required": [
+        "page",
+        "limit",
+        "total_count",
+        "total_pages"
+      ]
+    },
+    "VersionHistoryResponseDto": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "description": "List of report versions",
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/VersionHistoryItemDto"
+          }
+        },
+        "pagination": {
+          "description": "Pagination metadata",
+          "allOf": [
+            {
+              "$ref": "#/components/schemas/PaginationMetaDto"
+            }
+          ]
+        }
+      },
+      "required": [
+        "data",
+        "pagination"
+      ]
+    },
+    "RollbackResearchDto": {
+      "type": "object",
+      "properties": {
+        "target_version_number": {
+          "type": "number",
+          "description": "Target version number to rollback to",
+          "example": 2
+        },
+        "target_version_id": {
+          "type": "string",
+          "description": "Target version ID (UUID) to rollback to",
+          "example": "550e8400-e29b-41d4-a716-446655440000"
+        }
+      }
+    },
+    "RollbackResponseDto": {
+      "type": "object",
+      "properties": {
+        "version_id": {
+          "type": "string",
+          "description": "New version ID created from rollback"
+        },
+        "version_number": {
+          "type": "number",
+          "description": "New version number"
+        },
+        "status": {
+          "type": "string",
+          "description": "Version status",
+          "enum": [
+            "generating",
+            "ready",
+            "failed"
+          ]
+        },
+        "created_at": {
+          "format": "date-time",
+          "type": "string",
+          "description": "Creation timestamp"
+        },
+        "parent_report_version_id": {
+          "type": "string",
+          "description": "Parent version ID (the version rolled back to)"
+        },
+        "research_project_id": {
+          "type": "string",
+          "description": "Research project ID"
+        }
+      },
+      "required": [
+        "version_id",
+        "version_number",
+        "status",
+        "created_at",
+        "parent_report_version_id",
+        "research_project_id"
+      ]
+    },
+    "RetryTaskResponseDto": {
+      "type": "object",
+      "properties": {
+        "research_project_id": {
+          "type": "string",
+          "description": "Research project the task belongs to"
+        },
+        "task_row_id": {
+          "type": "string",
+          "description": "Internal task row ID (research_tasks.id)"
+        },
+        "task_name": {
+          "type": "string",
+          "description": "Task name forwarded to the agent (research_tasks.task_name)"
+        },
+        "assigned_agent": {
+          "type": "string",
+          "description": "Agent that will execute the retry"
+        },
+        "job_id": {
+          "type": "string",
+          "description": "BullMQ job ID — globally unique, includes attempt number",
+          "example": "task-uuid-retry-3-1715000000000"
+        },
+        "status": {
+          "type": "string",
+          "description": "'queued' once the job is enqueued"
+        },
+        "attempt_number": {
+          "type": "number",
+          "description": "Attempt number this retry will execute (1-indexed)"
+        }
+      },
+      "required": [
+        "research_project_id",
+        "task_row_id",
+        "task_name",
+        "assigned_agent",
+        "job_id",
+        "status",
+        "attempt_number"
+      ]
+    },
+    "RetryPdfGenerationDto": {
+      "type": "object",
+      "properties": {
+        "version_number": {
+          "type": "number",
+          "description": "Specific report version number to retry (defaults to latest failed version)",
+          "example": 1,
+          "minimum": 1
+        }
+      }
+    },
+    "RetryPdfGenerationResponseDto": {
+      "type": "object",
+      "properties": {
+        "research_project_id": {
+          "type": "string",
+          "description": "Research project ID"
+        },
+        "report_version_id": {
+          "type": "string",
+          "description": "Report version ID being retried"
+        },
+        "version_number": {
+          "type": "number",
+          "description": "Report version number being retried"
+        },
+        "job_id": {
+          "type": "string",
+          "description": "Retry queue job ID"
+        },
+        "status": {
+          "type": "string",
+          "description": "Retry queue status",
+          "enum": [
+            "queued"
+          ]
+        },
+        "estimated_completion_seconds": {
+          "type": "number",
+          "description": "Estimated completion time in seconds"
+        }
+      },
+      "required": [
+        "research_project_id",
+        "report_version_id",
+        "version_number",
+        "job_id",
+        "status",
+        "estimated_completion_seconds"
+      ]
+    },
+    "ExportResearchDto": {
+      "type": "object",
+      "properties": {
+        "format": {
+          "type": "string",
+          "description": "Export format",
+          "enum": [
+            "docx",
+            "md",
+            "html"
+          ],
+          "example": "docx"
+        },
+        "version_number": {
+          "type": "number",
+          "description": "Version number to export (defaults to latest if not specified)",
+          "example": 1,
+          "minimum": 1
+        }
+      },
+      "required": [
+        "format"
+      ]
+    },
+    "ExportResponseDto": {
+      "type": "object",
+      "properties": {
+        "export_id": {
+          "type": "string",
+          "description": "Export job ID (attachment ID after completion)"
+        },
+        "status": {
+          "type": "string",
+          "description": "Export status",
+          "enum": [
+            "queued"
+          ]
+        },
+        "estimated_completion_seconds": {
+          "type": "number",
+          "description": "Estimated completion time in seconds"
+        }
+      },
+      "required": [
+        "export_id",
+        "status",
+        "estimated_completion_seconds"
+      ]
+    },
+    "ExportDownloadResponseDto": {
+      "type": "object",
+      "properties": {
+        "download_url": {
+          "type": "string",
+          "description": "Presigned download URL"
+        },
+        "expires_in": {
+          "type": "number",
+          "description": "URL expiration time in seconds"
+        }
+      },
+      "required": [
+        "download_url",
+        "expires_in"
+      ]
+    },
+    "SubscribeDto": {
+      "type": "object",
+      "properties": {
+        "tier": {
+          "type": "string",
+          "description": "Subscription tier to subscribe to",
+          "enum": [
+            "basic",
+            "premium",
+            "enterprise"
+          ],
+          "example": "basic"
+        }
+      },
+      "required": [
+        "tier"
+      ]
+    },
+    "SubscribeResponseDto": {
+      "type": "object",
+      "properties": {
+        "requires_confirmation": {
+          "type": "boolean",
+          "example": false
+        },
+        "subscription_id": {
+          "type": "string",
+          "example": "uuid"
+        },
+        "checkout_session_id": {
+          "type": "string",
+          "example": "cs_test_123"
+        },
+        "checkout_url": {
+          "type": "string",
+          "example": "https://checkout.stripe.com/..."
+        },
+        "tier_pending": {
+          "type": "string",
+          "example": "premium"
+        },
+        "tier": {
+          "type": "string",
+          "example": "premium"
+        },
+        "status": {
+          "type": "string",
+          "example": "active"
+        },
+        "message": {
+          "type": "string",
+          "example": "Complete the Stripe checkout session to activate your subscription and tier access."
+        }
+      }
+    },
+    "UpdateSubscriptionDto": {
+      "type": "object",
+      "properties": {
+        "tier": {
+          "type": "string",
+          "description": "New subscription tier",
+          "enum": [
+            "basic",
+            "premium",
+            "enterprise"
+          ],
+          "example": "premium"
+        }
+      },
+      "required": [
+        "tier"
+      ]
+    },
+    "UpdateSubscriptionResponseDto": {
+      "type": "object",
+      "properties": {
+        "requires_confirmation": {
+          "type": "boolean",
+          "example": true
+        },
+        "current_tier": {
+          "type": "string",
+          "example": "basic"
+        },
+        "requested_tier": {
+          "type": "string",
+          "example": "premium"
+        },
+        "status": {
+          "type": "string",
+          "example": "active"
+        },
+        "subscription_id": {
+          "type": "string",
+          "example": "uuid"
+        },
+        "tier": {
+          "type": "string",
+          "example": "premium"
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    },
+    "CancelSubscriptionResponseDto": {
+      "type": "object",
+      "properties": {
+        "success": {
+          "type": "boolean",
+          "example": true
+        },
+        "cancel_at_period_end": {
+          "type": "boolean",
+          "example": true
+        },
+        "effective_date": {
+          "type": "object",
+          "example": "2024-02-01T00:00:00Z"
+        }
+      },
+      "required": [
+        "success",
+        "cancel_at_period_end"
+      ]
+    },
+    "TierLimitsDto": {
+      "type": "object",
+      "properties": {
+        "researches_per_month": {
+          "type": "number",
+          "example": 5
+        },
+        "chat_messages_per_project": {
+          "type": "number",
+          "example": 500
+        },
+        "retention_days": {
+          "type": "number",
+          "example": 180
+        },
+        "collaboration": {
+          "type": "boolean",
+          "example": false
+        },
+        "monitoring": {
+          "type": "boolean",
+          "example": false
+        }
+      },
+      "required": [
+        "researches_per_month",
+        "chat_messages_per_project",
+        "retention_days",
+        "collaboration",
+        "monitoring"
+      ]
+    },
+    "SubscriptionResponseDto": {
+      "type": "object",
+      "properties": {
+        "subscription_id": {
+          "type": "string",
+          "example": "uuid"
+        },
+        "tier": {
+          "type": "string",
+          "example": "premium"
+        },
+        "status": {
+          "type": "string",
+          "example": "active"
+        },
+        "current_period_start": {
+          "type": "object",
+          "example": "2024-01-01T00:00:00Z"
+        },
+        "current_period_end": {
+          "type": "object",
+          "example": "2024-02-01T00:00:00Z"
+        },
+        "cancel_at_period_end": {
+          "type": "boolean",
+          "example": false
+        },
+        "limits": {
+          "$ref": "#/components/schemas/TierLimitsDto"
+        }
+      },
+      "required": [
+        "tier",
+        "status",
+        "cancel_at_period_end",
+        "limits"
+      ]
+    },
+    "InvoiceResponseDto": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "example": "inv_123"
+        },
+        "amount": {
+          "type": "number",
+          "example": 2900
+        },
+        "currency": {
+          "type": "string",
+          "example": "usd"
+        },
+        "status": {
+          "type": "string",
+          "example": "paid"
+        },
+        "createdAt": {
+          "type": "string",
+          "example": "2024-01-15T10:30:00Z"
+        },
+        "pdfUrl": {
+          "type": "string",
+          "example": "https://billing.example/invoice.pdf"
+        }
+      },
+      "required": [
+        "id",
+        "amount",
+        "currency",
+        "status",
+        "createdAt"
+      ]
+    },
+    "InvoicesListResponseDto": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/InvoiceResponseDto"
+          }
+        },
+        "total": {
+          "type": "number",
+          "example": 1
+        }
+      },
+      "required": [
+        "data",
+        "total"
+      ]
+    },
+    "SimulateWebhookDto": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "description": "Webhook event type to simulate",
+          "example": "customer.subscription.updated"
+        },
+        "data": {
+          "type": "object",
+          "description": "Event data payload",
+          "example": {
+            "subscription_id": "fake_sub_123",
+            "tier": "premium",
+            "status": "active"
+          }
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ]
+    },
+    "DeleteAccountResponseDto": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "description": "Account deletion job status",
+          "enum": [
+            "queued",
+            "already_deleted"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "description": "Account deletion acknowledgement message"
+        },
+        "hard_delete_after_days": {
+          "type": "number",
+          "description": "Permanent deletion delay in days"
+        }
+      },
+      "required": [
+        "status",
+        "message"
+      ]
+    },
+    "PresignUploadRequestDto": {
+      "type": "object",
+      "properties": {
+        "research_project_id": {
+          "type": "string",
+          "description": "Research project ID to attach the file to",
+          "example": "123e4567-e89b-12d3-a456-426614174000"
+        },
+        "file_name": {
+          "type": "string",
+          "description": "Original file name",
+          "example": "document.pdf",
+          "maxLength": 500
+        },
+        "content_type": {
+          "type": "string",
+          "description": "MIME content type of the file",
+          "example": "application/pdf"
+        },
+        "size_bytes": {
+          "type": "number",
+          "description": "File size in bytes",
+          "example": 1048576,
+          "minimum": 1,
+          "maximum": 20971520
+        }
+      },
+      "required": [
+        "research_project_id",
+        "file_name",
+        "content_type",
+        "size_bytes"
+      ]
+    },
+    "PresignUploadResponseDto": {
+      "type": "object",
+      "properties": {
+        "attachment_id": {
+          "type": "string",
+          "description": "Attachment ID for tracking the upload",
+          "example": "123e4567-e89b-12d3-a456-426614174000"
+        },
+        "upload_method": {
+          "type": "string",
+          "description": "HTTP method the client must use for the direct S3 upload",
+          "example": "POST",
+          "enum": [
+            "POST"
+          ]
+        },
+        "upload_url": {
+          "type": "string",
+          "description": "Presigned S3 POST URL for uploading the file",
+          "example": "https://s3.amazonaws.com/bucket/key?X-Amz-Signature=..."
+        },
+        "upload_fields": {
+          "type": "object",
+          "description": "Multipart form fields to include when uploading to S3",
+          "example": {
+            "key": "attachments/123e4567-e89b-12d3-a456-426614174000/file.pdf",
+            "Content-Type": "application/pdf",
+            "policy": "...",
+            "x-amz-signature": "..."
+          }
+        },
+        "expires_in": {
+          "type": "number",
+          "description": "URL expiration time in seconds",
+          "example": 900
+        }
+      },
+      "required": [
+        "attachment_id",
+        "upload_method",
+        "upload_url",
+        "upload_fields",
+        "expires_in"
+      ]
+    },
+    "CompleteUploadRequestDto": {
+      "type": "object",
+      "properties": {
+        "attachment_id": {
+          "type": "string",
+          "description": "Attachment ID from presign-upload response",
+          "example": "123e4567-e89b-12d3-a456-426614174000"
+        },
+        "checksum": {
+          "type": "string",
+          "description": "SHA-256 checksum of the uploaded file (optional)",
+          "example": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "attachment_id"
+      ]
+    },
+    "CompleteUploadResponseDto": {
+      "type": "object",
+      "properties": {
+        "attachment_id": {
+          "type": "string",
+          "description": "Attachment ID",
+          "example": "123e4567-e89b-12d3-a456-426614174000"
+        },
+        "status": {
+          "type": "string",
+          "description": "Upload status",
+          "example": "completed",
+          "enum": [
+            "completed"
+          ]
+        }
+      },
+      "required": [
+        "attachment_id",
+        "status"
+      ]
+    },
+    "AttachmentMetadataResponseDto": {
+      "type": "object",
+      "properties": {
+        "attachment_id": {
+          "type": "string",
+          "description": "Attachment ID",
+          "example": "123e4567-e89b-12d3-a456-426614174000"
+        },
+        "research_project_id": {
+          "type": "string",
+          "description": "Research project ID",
+          "example": "123e4567-e89b-12d3-a456-426614174000"
+        },
+        "kind": {
+          "type": "string",
+          "description": "Attachment kind",
+          "example": "user_upload",
+          "enum": [
+            "user_upload",
+            "export",
+            "generated_report"
+          ]
+        },
+        "status": {
+          "type": "string",
+          "description": "Attachment status",
+          "example": "completed",
+          "enum": [
+            "pending",
+            "completed",
+            "failed"
+          ]
+        },
+        "file_name": {
+          "type": "string",
+          "description": "Original file name",
+          "example": "document.pdf"
+        },
+        "content_type": {
+          "type": "object",
+          "description": "MIME content type",
+          "example": "application/pdf",
+          "nullable": true
+        },
+        "size_bytes": {
+          "type": "object",
+          "description": "File size in bytes",
+          "example": 1048576,
+          "nullable": true
+        },
+        "checksum": {
+          "type": "object",
+          "description": "SHA-256 checksum",
+          "example": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "nullable": true
+        },
+        "created_by": {
+          "type": "object",
+          "description": "User ID who created the attachment",
+          "example": "123e4567-e89b-12d3-a456-426614174000",
+          "nullable": true
+        },
+        "created_at": {
+          "type": "string",
+          "description": "Creation timestamp",
+          "example": "2024-01-15T10:30:00Z"
+        },
+        "download_url": {
+          "type": "string",
+          "description": "Presigned download URL (only if include_download_url=true and status=completed)",
+          "example": "https://s3.amazonaws.com/bucket/key?X-Amz-Signature=..."
+        },
+        "download_expires_in": {
+          "type": "number",
+          "description": "Download URL expiration time in seconds (only if download_url is present)",
+          "example": 3600
+        }
+      },
+      "required": [
+        "attachment_id",
+        "research_project_id",
+        "kind",
+        "status",
+        "file_name",
+        "content_type",
+        "size_bytes",
+        "checksum",
+        "created_by",
+        "created_at"
+      ]
+    },
+    "CreateInviteDto": {
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "description": "Email address of the user to invite",
+          "example": "user@example.com"
+        },
+        "role": {
+          "type": "string",
+          "description": "Role to assign to the invited user",
+          "enum": [
+            "editor",
+            "viewer",
+            "commenter"
+          ],
+          "example": "editor"
+        }
+      },
+      "required": [
+        "email",
+        "role"
+      ]
+    },
+    "InviteResponseDto": {
+      "type": "object",
+      "properties": {
+        "invite_id": {
+          "type": "string",
+          "example": "uuid"
+        },
+        "email": {
+          "type": "string",
+          "example": "user@example.com"
+        },
+        "role": {
+          "type": "string",
+          "example": "editor"
+        },
+        "expires_at": {
+          "type": "string",
+          "example": "2024-01-15T10:30:00Z"
+        }
+      },
+      "required": [
+        "invite_id",
+        "email",
+        "role",
+        "expires_at"
+      ]
+    },
+    "AcceptInviteDto": {
+      "type": "object",
+      "properties": {
+        "token": {
+          "type": "string",
+          "description": "Invite token from email link",
+          "example": "abc123..."
+        },
+        "invite_id": {
+          "type": "string",
+          "description": "Invite ID from email link",
+          "example": "uuid"
+        }
+      },
+      "required": [
+        "token",
+        "invite_id"
+      ]
+    },
+    "InvitedByUserDto": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "example": "uuid"
+        },
+        "email": {
+          "type": "string",
+          "example": "owner@example.com"
+        },
+        "first_name": {
+          "type": "string",
+          "example": "Ada"
+        },
+        "last_name": {
+          "type": "string",
+          "example": "Lovelace"
+        }
+      },
+      "required": [
+        "id",
+        "email"
+      ]
+    },
+    "InviteListItemDto": {
+      "type": "object",
+      "properties": {
+        "invite_id": {
+          "type": "string",
+          "example": "uuid"
+        },
+        "email": {
+          "type": "string",
+          "example": "user@example.com"
+        },
+        "role": {
+          "type": "string",
+          "example": "editor"
+        },
+        "expires_at": {
+          "type": "string",
+          "example": "2024-01-15T10:30:00Z"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "pending",
+            "accepted",
+            "revoked",
+            "expired"
+          ],
+          "example": "pending"
+        },
+        "created_at": {
+          "type": "string",
+          "example": "2024-01-08T10:30:00Z"
+        },
+        "invited_by": {
+          "$ref": "#/components/schemas/InvitedByUserDto"
+        }
+      },
+      "required": [
+        "invite_id",
+        "email",
+        "role",
+        "expires_at",
+        "status",
+        "created_at"
+      ]
+    },
+    "PaginatedInvitesResponseDto": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/InviteListItemDto"
+          }
+        },
+        "pagination": {
+          "type": "object",
+          "properties": {
+            "page": {
+              "type": "number",
+              "example": 1
+            },
+            "limit": {
+              "type": "number",
+              "example": 20
+            },
+            "total": {
+              "type": "number",
+              "example": 3
+            },
+            "total_pages": {
+              "type": "number",
+              "example": 1
+            }
+          }
+        }
+      },
+      "required": [
+        "data",
+        "pagination"
+      ]
+    },
+    "MemberResponseDto": {
+      "type": "object",
+      "properties": {
+        "user_id": {
+          "type": "string",
+          "example": "uuid"
+        },
+        "email": {
+          "type": "string",
+          "example": "user@example.com"
+        },
+        "name": {
+          "type": "object",
+          "example": "John Doe",
+          "nullable": true
+        },
+        "role": {
+          "type": "string",
+          "example": "editor"
+        },
+        "joined_at": {
+          "type": "string",
+          "example": "2024-01-15T10:30:00Z"
+        },
+        "invited_by": {
+          "type": "object",
+          "example": "uuid",
+          "nullable": true
+        }
+      },
+      "required": [
+        "user_id",
+        "email",
+        "name",
+        "role",
+        "joined_at",
+        "invited_by"
+      ]
+    },
+    "PaginatedMembersResponseDto": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/MemberResponseDto"
+          }
+        },
+        "pagination": {
+          "type": "object",
+          "properties": {
+            "page": {
+              "type": "number",
+              "example": 1
+            },
+            "limit": {
+              "type": "number",
+              "example": 20
+            },
+            "total": {
+              "type": "number",
+              "example": 5
+            }
+          }
+        }
+      },
+      "required": [
+        "data",
+        "pagination"
+      ]
+    },
+    "UpdateMemberRoleDto": {
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string",
+          "description": "New role for the team member",
+          "enum": [
+            "editor",
+            "viewer",
+            "commenter"
+          ],
+          "example": "editor"
+        }
+      },
+      "required": [
+        "role"
+      ]
+    },
+    "CreateCommentDto": {
+      "type": "object",
+      "properties": {
+        "content": {
+          "type": "string",
+          "description": "Comment content",
+          "example": "This section needs more detail on market size."
+        },
+        "section_name": {
+          "type": "object",
+          "description": "Section name (optional)",
+          "example": "Market Analysis",
+          "nullable": true
+        },
+        "parent_comment_id": {
+          "type": "object",
+          "description": "Parent comment ID for threading (optional)",
+          "example": "uuid",
+          "nullable": true
+        }
+      },
+      "required": [
+        "content"
+      ]
+    },
+    "CommentUserDto": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "example": "uuid"
+        },
+        "name": {
+          "type": "object",
+          "example": "John Doe",
+          "nullable": true
+        },
+        "email": {
+          "type": "string",
+          "example": "user@example.com"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "email"
+      ]
+    },
+    "CommentResponseDto": {
+      "type": "object",
+      "properties": {
+        "comment_id": {
+          "type": "string",
+          "example": "uuid"
+        },
+        "content": {
+          "type": "string",
+          "example": "This section needs more detail."
+        },
+        "section_name": {
+          "type": "object",
+          "example": "Market Analysis",
+          "nullable": true
+        },
+        "is_resolved": {
+          "type": "boolean",
+          "example": false
+        },
+        "created_at": {
+          "type": "string",
+          "example": "2024-01-15T10:30:00Z"
+        },
+        "updated_at": {
+          "type": "string",
+          "example": "2024-01-15T10:30:00Z"
+        },
+        "user": {
+          "$ref": "#/components/schemas/CommentUserDto"
+        },
+        "childComments": {
+          "description": "Nested child comments",
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/CommentResponseDto"
+          }
+        }
+      },
+      "required": [
+        "comment_id",
+        "content",
+        "section_name",
+        "is_resolved",
+        "created_at",
+        "updated_at",
+        "user",
+        "childComments"
+      ]
+    },
+    "PaginatedCommentsResponseDto": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/CommentResponseDto"
+          }
+        },
+        "pagination": {
+          "type": "object",
+          "properties": {
+            "page": {
+              "type": "number",
+              "example": 1
+            },
+            "limit": {
+              "type": "number",
+              "example": 50
+            },
+            "total": {
+              "type": "number",
+              "example": 10
+            }
+          }
+        }
+      },
+      "required": [
+        "data",
+        "pagination"
+      ]
+    },
+    "UpdateCommentDto": {
+      "type": "object",
+      "properties": {
+        "content": {
+          "type": "string",
+          "description": "Updated comment content",
+          "example": "Updated comment text"
+        },
+        "is_resolved": {
+          "type": "boolean",
+          "description": "Resolve status",
+          "example": true
+        }
+      }
+    },
+    "ActivityUserDto": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "example": "uuid"
+        },
+        "name": {
+          "type": "object",
+          "example": "John Doe",
+          "nullable": true
+        },
+        "email": {
+          "type": "string",
+          "example": "user@example.com"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "email"
+      ]
+    },
+    "ActivityResponseDto": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "example": "uuid"
+        },
+        "action": {
+          "type": "string",
+          "example": "commented"
+        },
+        "details": {
+          "type": "object",
+          "example": {
+            "comment_id": "uuid"
+          }
+        },
+        "created_at": {
+          "type": "string",
+          "example": "2024-01-15T10:30:00Z"
+        },
+        "user": {
+          "nullable": true,
+          "allOf": [
+            {
+              "$ref": "#/components/schemas/ActivityUserDto"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "action",
+        "details",
+        "created_at",
+        "user"
+      ]
+    },
+    "PaginatedActivityResponseDto": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/ActivityResponseDto"
+          }
+        },
+        "pagination": {
+          "type": "object",
+          "properties": {
+            "page": {
+              "type": "number",
+              "example": 1
+            },
+            "limit": {
+              "type": "number",
+              "example": 50
+            },
+            "total": {
+              "type": "number",
+              "example": 100
+            }
+          }
+        }
+      },
+      "required": [
+        "data",
+        "pagination"
+      ]
+    },
+    "SendChatMessageDto": {
+      "type": "object",
+      "properties": {
+        "message": {
+          "type": "string",
+          "description": "User question for RAG (answered from report context)",
+          "example": "What are the main industry trends in this report?",
+          "maxLength": 4000
+        }
+      },
+      "required": [
+        "message"
+      ]
+    },
+    "ChatCitationDto": {
+      "type": "object",
+      "properties": {
+        "section_name": {
+          "type": "string",
+          "description": "Section name (unique key, e.g. Executive Summary__0)"
+        },
+        "chunk_index": {
+          "type": "number",
+          "description": "Chunk index within the section"
+        }
+      },
+      "required": [
+        "section_name",
+        "chunk_index"
+      ]
+    },
+    "ChatSourceDto": {
+      "type": "object",
+      "properties": {
+        "section_name": {
+          "type": "string",
+          "description": "Section name used as deterministic RAG source"
+        },
+        "chunk_index": {
+          "type": "number",
+          "description": "Chunk index within the report version"
+        },
+        "report_version_id": {
+          "type": "string",
+          "description": "Report version ID for this source"
+        },
+        "score": {
+          "type": "number",
+          "description": "Pinecone similarity score"
+        },
+        "preview": {
+          "type": "string",
+          "description": "Short source preview"
+        }
+      },
+      "required": [
+        "section_name",
+        "chunk_index",
+        "report_version_id",
+        "preview"
+      ]
+    },
+    "ChatResponseDto": {
+      "type": "object",
+      "properties": {
+        "message": {
+          "type": "string",
+          "description": "Assistant reply grounded in the report"
+        },
+        "citations": {
+          "description": "Sections used as context for the answer",
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/ChatCitationDto"
+          }
+        },
+        "sources": {
+          "description": "Deterministic retrieved sources",
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/ChatSourceDto"
+          }
+        },
+        "reportVersionId": {
+          "type": "string",
+          "description": "Report version used for retrieval"
+        }
+      },
+      "required": [
+        "message",
+        "citations",
+        "sources",
+        "reportVersionId"
+      ]
+    },
+    "ChatMessageDto": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string",
+          "enum": [
+            "user",
+            "assistant"
+          ]
+        },
+        "content": {
+          "type": "string"
+        },
+        "tokensUsed": {
+          "type": "number"
+        },
+        "createdAt": {
+          "format": "date-time",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "role",
+        "content",
+        "createdAt"
+      ]
+    },
+    "PaginatedChatHistoryDto": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/ChatMessageDto"
+          }
+        },
+        "pagination": {
+          "type": "object",
+          "description": "Pagination metadata",
+          "example": {
+            "page": 1,
+            "limit": 50,
+            "total": 10,
+            "totalPages": 1
+          }
+        }
+      },
+      "required": [
+        "data",
+        "pagination"
+      ]
+    },
+    "MonitoringAlertThresholdsDto": {
+      "type": "object",
+      "properties": {}
+    },
+    "MonitoringConfigPayloadDto": {
+      "type": "object",
+      "properties": {
+        "competitors": {
+          "example": [
+            "https://competitor.example.com"
+          ],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "keywords": {
+          "example": [
+            "AI compliance"
+          ],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "regulatory_jurisdictions": {
+          "example": [
+            "EU"
+          ],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "alert_thresholds": {
+          "$ref": "#/components/schemas/MonitoringAlertThresholdsDto"
+        },
+        "frequency": {
+          "type": "string",
+          "enum": [
+            "daily",
+            "weekly",
+            "monthly"
+          ],
+          "example": "daily"
+        },
+        "last_scrape_at": {
+          "type": "object",
+          "example": "2024-01-15T10:30:00Z"
+        }
+      },
+      "required": [
+        "competitors",
+        "keywords",
+        "regulatory_jurisdictions",
+        "alert_thresholds",
+        "frequency"
+      ]
+    },
+    "MonitoringConfigResponseDto": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "example": "uuid"
+        },
+        "researchProjectId": {
+          "type": "string",
+          "example": "uuid"
+        },
+        "enabled": {
+          "type": "boolean",
+          "example": true
+        },
+        "config": {
+          "$ref": "#/components/schemas/MonitoringConfigPayloadDto"
+        },
+        "createdAt": {
+          "format": "date-time",
+          "type": "string",
+          "example": "2024-01-01T00:00:00Z"
+        },
+        "updatedAt": {
+          "format": "date-time",
+          "type": "string",
+          "example": "2024-01-15T10:30:00Z"
+        }
+      },
+      "required": [
+        "id",
+        "researchProjectId",
+        "enabled",
+        "config",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MonitoringConfigDto": {
+      "type": "object",
+      "properties": {}
+    },
+    "UpdateMonitoringPreferencesDto": {
+      "type": "object",
+      "properties": {}
+    },
+    "MonitoringSuccessResponseDto": {
+      "type": "object",
+      "properties": {
+        "success": {
+          "type": "boolean",
+          "example": true
+        }
+      },
+      "required": [
+        "success"
+      ]
+    },
+    "MonitoringAlertDto": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "example": "uuid"
+        },
+        "alertType": {
+          "type": "string",
+          "example": "competitor_change"
+        },
+        "title": {
+          "type": "string",
+          "example": "Competitor pricing update detected"
+        },
+        "description": {
+          "type": "string",
+          "example": "Details about the detected change"
+        },
+        "sourceUrl": {
+          "type": "string",
+          "example": "https://example.com/news"
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "critical"
+          ],
+          "example": "medium"
+        },
+        "fingerprint": {
+          "type": "string",
+          "example": "fingerprint-hash"
+        },
+        "isRead": {
+          "type": "boolean",
+          "example": false
+        },
+        "createdAt": {
+          "format": "date-time",
+          "type": "string",
+          "example": "2024-01-15T10:30:00Z"
+        }
+      },
+      "required": [
+        "id",
+        "alertType",
+        "title",
+        "severity",
+        "isRead",
+        "createdAt"
+      ]
+    },
+    "PaginatedAlertsDto": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/MonitoringAlertDto"
+          }
+        },
+        "pagination": {
+          "type": "object",
+          "properties": {
+            "page": {
+              "type": "number",
+              "example": 1
+            },
+            "limit": {
+              "type": "number",
+              "example": 20
+            },
+            "total": {
+              "type": "number",
+              "example": 5
+            },
+            "totalPages": {
+              "type": "number",
+              "example": 1
+            }
+          }
+        }
+      },
+      "required": [
+        "data",
+        "pagination"
+      ]
+    }
+  }
+}
