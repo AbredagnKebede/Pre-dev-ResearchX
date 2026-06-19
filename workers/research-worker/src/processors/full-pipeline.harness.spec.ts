@@ -184,6 +184,7 @@ const stateMachineMocks = {
 jest.mock('@workers/shared/state-machine', () => stateMachineMocks);
 
 import { getLLMResponseFixture } from '@workers/shared/testing/llm-response-fixtures';
+
 import { processSubmission } from './submission.processor';
 import { processSynthesis } from './synthesis.processor';
 import { processTask } from './task.processor';
