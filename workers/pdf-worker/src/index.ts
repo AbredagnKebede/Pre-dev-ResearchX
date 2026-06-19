@@ -1,21 +1,26 @@
 import { config } from 'dotenv';
+
 import { resolve } from 'path';
+
 import { Queue, Worker } from 'bullmq';
 
 // Load .env from root directory (two levels up from workers/pdf-worker/src)
 config({ path: resolve(__dirname, '../../.env') });
 import {
-  disconnectWorkerDependencies,
-  getWorkerRedisConnection,
-} from '@workers/shared/dependencies';
-import { startWorkerHealthServer } from '@workers/shared/health-server';
-import { createLogger } from '@workers/shared/logger';
-import { metrics } from '@workers/shared/metrics';
-import { FLAGS } from '@workers/shared/feature-flags';
-import {
   DEAD_LETTER_QUEUE_NAME,
   maybeSendToDeadLetter,
 } from '@workers/shared/dead-letter';
+import {
+  disconnectWorkerDependencies,
+  getWorkerRedisConnection,
+} from '@workers/shared/dependencies';
+import { FLAGS } from '@workers/shared/feature-flags';
+import { startWorkerHealthServer } from '@workers/shared/health-server';
+import { createLogger } from '@workers/shared/logger';
+import { metrics } from '@workers/shared/metrics';
+
+import { QUEUE_NAMES } from '../../../backend/src/common/queues/queue-names';
+
 import { processPdfGeneration } from './processors/pdf-generation.processor';
 import { closePuppeteerBrowser } from './services/browser-pool';
 
@@ -24,7 +29,7 @@ const logger = createLogger('pdf-worker');
 const deadLetterQueue = new Queue(DEAD_LETTER_QUEUE_NAME, { connection });
 
 const worker = new Worker(
-  'pdf-generation',
+  QUEUE_NAMES.PDF_GENERATION,
   async (job) => {
     logger.child({
       correlationId: job.data?.correlation_id,
@@ -59,7 +64,7 @@ worker.on('failed', (job, err) => {
     dlq: deadLetterQueue,
     job,
     error: err,
-    queueName: 'pdf-generation',
+    queueName: QUEUE_NAMES.PDF_GENERATION,
   });
   logger.error('PDF job failed', {
     jobId: String(job?.id ?? ''),
@@ -74,18 +79,31 @@ const healthServer = startWorkerHealthServer({
   logger,
 });
 
+let shuttingDown = false;
+
+// Guarded so a second signal cannot double-close. Each resource close is awaited;
+// the Puppeteer browser MUST be closed or a zombie Chrome process leaks.
 async function shutdown(signal: string): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
   logger.info('Graceful shutdown started', { signal });
-  await worker.close();
-  await deadLetterQueue.close();
-  await closePuppeteerBrowser();
-  await new Promise<void>((resolveServer) => healthServer.close(() => resolveServer()));
-  await disconnectWorkerDependencies();
-  logger.info('Graceful shutdown complete');
-  process.exit(0);
+  try {
+    await worker.close();
+    await deadLetterQueue.close();
+    await closePuppeteerBrowser();
+    await new Promise<void>((resolveServer) => healthServer.close(() => resolveServer()));
+    await disconnectWorkerDependencies();
+    logger.info('Graceful shutdown complete');
+  } catch (error) {
+    logger.error('Error during PDF worker shutdown', {
+      error: error instanceof Error ? error : new Error(String(error)),
+    });
+  } finally {
+    process.exit(0);
+  }
 }
 
-process.on('SIGTERM', () => shutdown('SIGTERM'));
-process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => void shutdown('SIGTERM'));
+process.on('SIGINT', () => void shutdown('SIGINT'));
 
-logger.info('PDF worker started', { queueName: 'pdf-generation' });
+logger.info('PDF worker started', { queueName: QUEUE_NAMES.PDF_GENERATION });
