@@ -44,6 +44,11 @@ describe('browser pool', () => {
     expect(launchMock).toHaveBeenCalledTimes(2);
   });
 
+  it('is a no-op when closing with no pooled browser', async () => {
+    await expect(closePuppeteerBrowser()).resolves.toBeUndefined();
+    expect(browserMock.close).not.toHaveBeenCalled();
+  });
+
   it('clears failed launches so a later call can retry', async () => {
     launchMock
       .mockRejectedValueOnce(new Error('chrome unavailable'))
