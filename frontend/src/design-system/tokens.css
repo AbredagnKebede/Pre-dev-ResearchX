@@ -1,0 +1,290 @@
+/* ============================================================
+   ResearchX Design System — tokens.css
+   Dark-first. Bloomberg × Linear.
+   ============================================================ */
+
+@import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@300;400;500;600;700&family=Space+Mono:ital,wght@0,400;0,700;1,400&family=Syne:wght@400;500;600;700;800&display=swap');
+
+/* ── Root (dark-first) ─────────────────────────────────────── */
+:root {
+  color-scheme: dark;
+
+  /* ── Backgrounds (5-level scale) ──────────────────────────── */
+  --bg-base:        #080B11;   /* deepest — page canvas          */
+  --bg-subtle:      #0D1117;   /* sidebar, panels                */
+  --bg-muted:       #131920;   /* cards, inputs                  */
+  --bg-elevated:    #1A2230;   /* modals, popovers               */
+  --bg-overlay:     #212D3D;   /* hover states, selected rows    */
+
+  /* ── Surface ──────────────────────────────────────────────── */
+  --surface-1:      var(--bg-muted);
+  --surface-2:      var(--bg-elevated);
+  --surface-3:      var(--bg-overlay);
+
+  /* ── Borders ──────────────────────────────────────────────── */
+  --border-subtle:  rgba(255, 255, 255, 0.05);
+  --border-default: rgba(255, 255, 255, 0.09);
+  --border-strong:  rgba(255, 255, 255, 0.16);
+  --border-focus:   var(--brand-accent);
+
+  /* ── Text ─────────────────────────────────────────────────── */
+  --text-primary:   #F0F4FF;
+  --text-secondary: #8B9BB4;
+  --text-muted:     #4E5F78;
+  --text-inverted:  #080B11;
+
+  /* ── Brand Accent ─────────────────────────────────────────── */
+  --brand-accent:         #4D8EFF;   /* primary CTA blue          */
+  --brand-accent-hover:   #6AA1FF;
+  --brand-accent-subtle:  rgba(77, 142, 255, 0.12);
+  --brand-accent-border:  rgba(77, 142, 255, 0.35);
+
+  /* ── Status Colors ────────────────────────────────────────── */
+  --status-success:        #2DD68B;
+  --status-success-subtle: rgba(45, 214, 139, 0.10);
+  --status-success-border: rgba(45, 214, 139, 0.28);
+
+  --status-warning:        #F5A623;
+  --status-warning-subtle: rgba(245, 166, 35, 0.10);
+  --status-warning-border: rgba(245, 166, 35, 0.28);
+
+  --status-error:          #FF4D6A;
+  --status-error-subtle:   rgba(255, 77, 106, 0.10);
+  --status-error-border:   rgba(255, 77, 106, 0.28);
+
+  --status-info:           #2DC4F5;
+  --status-info-subtle:    rgba(45, 196, 245, 0.10);
+  --status-info-border:    rgba(45, 196, 245, 0.28);
+
+  /* ── Tier Colors ──────────────────────────────────────────── */
+  --tier-free:              #4E5F78;
+  --tier-free-subtle:       rgba(78, 95, 120, 0.15);
+  --tier-free-border:       rgba(78, 95, 120, 0.35);
+  --tier-free-text:         #8B9BB4;
+
+  --tier-basic:             #2DC4F5;
+  --tier-basic-subtle:      rgba(45, 196, 245, 0.10);
+  --tier-basic-border:      rgba(45, 196, 245, 0.28);
+  --tier-basic-text:        #2DC4F5;
+
+  --tier-premium:           #A78BFA;
+  --tier-premium-subtle:    rgba(167, 139, 250, 0.10);
+  --tier-premium-border:    rgba(167, 139, 250, 0.28);
+  --tier-premium-text:      #C4B5FD;
+
+  --tier-enterprise:        #F5A623;
+  --tier-enterprise-subtle: rgba(245, 166, 35, 0.10);
+  --tier-enterprise-border: rgba(245, 166, 35, 0.28);
+  --tier-enterprise-text:   #F5A623;
+
+  /* ── Typography ───────────────────────────────────────────── */
+  --font-display:  'Syne', system-ui, sans-serif;       /* Hero headings  */
+  --font-sans:     'Space Grotesk', system-ui, sans-serif; /* UI + body   */
+  --font-mono:     'Space Mono', 'Fira Code', monospace; /* IDs / code    */
+
+  /* Scale */
+  --text-xs:    0.6875rem;  /* 11px */
+  --text-sm:    0.8125rem;  /* 13px */
+  --text-base:  0.9375rem;  /* 15px */
+  --text-md:    1rem;       /* 16px */
+  --text-lg:    1.125rem;   /* 18px */
+  --text-xl:    1.25rem;    /* 20px */
+  --text-2xl:   1.5rem;     /* 24px */
+  --text-3xl:   1.875rem;   /* 30px */
+  --text-4xl:   2.25rem;    /* 36px */
+  --text-5xl:   3rem;       /* 48px */
+  --text-6xl:   3.75rem;    /* 60px */
+  --text-7xl:   4.5rem;     /* 72px */
+
+  /* Roles */
+  --display-size:    var(--text-6xl);
+  --display-weight:  800;
+  --display-leading: 1.05;
+  --display-tracking: -0.03em;
+
+  --h1-size:    var(--text-4xl);
+  --h1-weight:  700;
+  --h1-leading: 1.1;
+  --h1-tracking:-0.025em;
+
+  --h2-size:    var(--text-3xl);
+  --h2-weight:  600;
+  --h2-leading: 1.15;
+  --h2-tracking:-0.02em;
+
+  --h3-size:    var(--text-xl);
+  --h3-weight:  600;
+  --h3-leading: 1.25;
+  --h3-tracking:-0.01em;
+
+  --h4-size:    var(--text-lg);
+  --h4-weight:  500;
+  --h4-leading: 1.3;
+  --h4-tracking: 0;
+
+  --body-size:    var(--text-base);
+  --body-weight:  400;
+  --body-leading: 1.65;
+
+  --caption-size:    var(--text-sm);
+  --caption-weight:  400;
+  --caption-leading: 1.5;
+
+  --mono-size:    var(--text-sm);
+  --mono-weight:  400;
+  --mono-leading: 1.6;
+
+  /* ── Spacing (4px base) ───────────────────────────────────── */
+  --space-0:  0;
+  --space-px: 1px;
+  --space-0h: 2px;
+  --space-1:  4px;
+  --space-2:  8px;
+  --space-3:  12px;
+  --space-4:  16px;
+  --space-5:  20px;
+  --space-6:  24px;
+  --space-7:  28px;
+  --space-8:  32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-14: 56px;
+  --space-16: 64px;
+  --space-20: 80px;
+
+  /* ── Border Radius ────────────────────────────────────────── */
+  --radius-sharp: 2px;
+  --radius-soft:  6px;
+  --radius-md:    8px;
+  --radius-lg:    12px;
+  --radius-xl:    16px;
+  --radius-round: 9999px;
+
+  /* ── Shadows (dark-mode safe, rgba only) ──────────────────── */
+  --shadow-xs:      0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-sm:      0 2px 6px rgba(0, 0, 0, 0.45);
+  --shadow-md:      0 4px 16px rgba(0, 0, 0, 0.55);
+  --shadow-lg:      0 8px 32px rgba(0, 0, 0, 0.65);
+  --shadow-xl:      0 16px 56px rgba(0, 0, 0, 0.75);
+  --shadow-accent:  0 4px 24px rgba(77, 142, 255, 0.25);
+  --shadow-glow:    0 0 0 1px var(--brand-accent-border),
+                    0 4px 24px rgba(77, 142, 255, 0.20);
+
+  /* ── Motion ───────────────────────────────────────────────── */
+  --duration-fast:   100ms;
+  --duration-normal: 200ms;
+  --duration-slow:   400ms;
+
+  --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
+  --ease-bounce:   cubic-bezier(0.34, 1.56, 0.64, 1);
+  --ease-in:       cubic-bezier(0.4, 0, 1, 1);
+  --ease-out:      cubic-bezier(0, 0, 0.2, 1);
+
+  /* Shorthand */
+  --transition-fast:   var(--duration-fast)   var(--ease-standard);
+  --transition-normal: var(--duration-normal)  var(--ease-standard);
+  --transition-slow:   var(--duration-slow)   var(--ease-standard);
+
+  /* ── Z-index ──────────────────────────────────────────────── */
+  --z-base:     0;
+  --z-raised:   10;
+  --z-dropdown: 100;
+  --z-sticky:   200;
+  --z-modal:    400;
+  --z-toast:    600;
+  --z-tooltip:  800;
+}
+
+/* ── Light mode overrides ─────────────────────────────────── */
+[data-theme="light"] {
+  color-scheme: light;
+
+  --bg-base:        #F8FAFD;
+  --bg-subtle:      #EFF2F7;
+  --bg-muted:       #FFFFFF;
+  --bg-elevated:    #FFFFFF;
+  --bg-overlay:     #E8EDF5;
+
+  --border-subtle:  rgba(0, 0, 0, 0.05);
+  --border-default: rgba(0, 0, 0, 0.09);
+  --border-strong:  rgba(0, 0, 0, 0.16);
+
+  --text-primary:   #0D1117;
+  --text-secondary: #4E5F78;
+  --text-muted:     #8B9BB4;
+  --text-inverted:  #F0F4FF;
+
+  --shadow-xs:  0 1px 2px rgba(0, 0, 0, 0.06);
+  --shadow-sm:  0 2px 6px rgba(0, 0, 0, 0.08);
+  --shadow-md:  0 4px 16px rgba(0, 0, 0, 0.10);
+  --shadow-lg:  0 8px 32px rgba(0, 0, 0, 0.12);
+  --shadow-xl:  0 16px 56px rgba(0, 0, 0, 0.14);
+}
+
+/* ── Base resets ──────────────────────────────────────────── */
+*, *::before, *::after { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background-color: var(--bg-base);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: var(--body-size);
+  font-weight: var(--body-weight);
+  line-height: var(--body-leading);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* ── Typography helpers ───────────────────────────────────── */
+.display {
+  font-family: var(--font-display);
+  font-size: var(--display-size);
+  font-weight: var(--display-weight);
+  line-height: var(--display-leading);
+  letter-spacing: var(--display-tracking);
+  color: var(--text-primary);
+}
+h1, .h1 {
+  font-family: var(--font-display);
+  font-size: var(--h1-size);
+  font-weight: var(--h1-weight);
+  line-height: var(--h1-leading);
+  letter-spacing: var(--h1-tracking);
+  margin: 0;
+}
+h2, .h2 {
+  font-family: var(--font-display);
+  font-size: var(--h2-size);
+  font-weight: var(--h2-weight);
+  line-height: var(--h2-leading);
+  letter-spacing: var(--h2-tracking);
+  margin: 0;
+}
+h3, .h3 {
+  font-family: var(--font-sans);
+  font-size: var(--h3-size);
+  font-weight: var(--h3-weight);
+  line-height: var(--h3-leading);
+  letter-spacing: var(--h3-tracking);
+  margin: 0;
+}
+h4, .h4 {
+  font-family: var(--font-sans);
+  font-size: var(--h4-size);
+  font-weight: var(--h4-weight);
+  line-height: var(--h4-leading);
+  margin: 0;
+}
+.caption {
+  font-size: var(--caption-size);
+  font-weight: var(--caption-weight);
+  line-height: var(--caption-leading);
+  color: var(--text-secondary);
+}
+.mono {
+  font-family: var(--font-mono);
+  font-size: var(--mono-size);
+  font-weight: var(--mono-weight);
+  line-height: var(--mono-leading);
+}
