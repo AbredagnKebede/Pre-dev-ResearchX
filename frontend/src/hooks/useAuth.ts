@@ -1,72 +1,156 @@
-import { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
-import api from '../utils/api';
-import { authStorage } from '../utils/auth';
-import { AuthResponse, LoginDto, RegisterDto, User } from '../utils/types';
+import { zodResolver } from '@hookform/resolvers/zod';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useForm } from 'react-hook-form';
+import * as authApi from '../api/auth';
+import { getAccessTokenFromAuthResponse } from '../api/client';
+import {
+  changePasswordSchema,
+  forgotPasswordSchema,
+  loginSchema,
+  registerSchema,
+  resetPasswordSchema,
+  verifyEmailSchema,
+  type ChangePasswordDto,
+  type ForgotPasswordDto,
+  type LoginDto,
+  type RegisterDto,
+  type ResetPasswordDto,
+  type VerifyEmailDto,
+} from '../schemas/auth';
+import { useAuthStore } from '../store/authStore';
+import type { AuthResponseDto, MessageResponseDto } from '../types';
 
-interface UseAuthReturn {
-  user: User | null;
-  isLoading: boolean;
-  isAuthenticated: boolean;
-  login: (credentials: LoginDto, redirectTo?: string) => Promise<void>;
-  register: (data: RegisterDto, redirectTo?: string) => Promise<void>;
-  logout: () => void;
-}
+const authKeys = {
+  me: ['auth', 'me'] as const,
+};
 
-export function useAuth(): UseAuthReturn {
-  const [user, setUser] = useState<User | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
-  const navigate = useNavigate();
+export const useMe = () => {
+  const token = useAuthStore((state) => state.accessToken);
 
-  // Check if user is authenticated on mount
-  useEffect(() => {
-    const checkAuth = async () => {
-      if (!authStorage.hasToken()) {
-        setIsLoading(false);
-        return;
+  return useQuery({
+    queryKey: authKeys.me,
+    queryFn: authApi.getMe,
+    enabled: Boolean(token),
+  });
+};
+
+export const useLoginForm = () =>
+  useForm<LoginDto>({
+    resolver: zodResolver(loginSchema),
+    defaultValues: { email: '', password: '' },
+  });
+
+export const useRegisterForm = () =>
+  useForm<RegisterDto>({
+    resolver: zodResolver(registerSchema),
+    defaultValues: { firstName: '', lastName: '', email: '', password: '' },
+  });
+
+export const useForgotPasswordForm = () =>
+  useForm<ForgotPasswordDto>({
+    resolver: zodResolver(forgotPasswordSchema),
+    defaultValues: { email: '' },
+  });
+
+export const useResetPasswordForm = (token = '') =>
+  useForm<ResetPasswordDto>({
+    resolver: zodResolver(resetPasswordSchema),
+    defaultValues: { token, newPassword: '' },
+  });
+
+export const useVerifyEmailForm = (token = '') =>
+  useForm<VerifyEmailDto>({
+    resolver: zodResolver(verifyEmailSchema),
+    defaultValues: { token },
+  });
+
+export const useChangePasswordForm = () =>
+  useForm<ChangePasswordDto>({
+    resolver: zodResolver(changePasswordSchema),
+    defaultValues: { currentPassword: '', newPassword: '' },
+  });
+
+export const useLogin = () => {
+  const queryClient = useQueryClient();
+  const setSession = useAuthStore((state) => state.setSession);
+
+  return useMutation<AuthResponseDto, Error, LoginDto>({
+    mutationFn: authApi.login,
+    onSuccess: (data) => {
+      const accessToken = getAccessTokenFromAuthResponse(data);
+      if (!accessToken) {
+        throw new Error('Login response did not include an access token.');
       }
+      setSession(accessToken, data.user);
+      queryClient.setQueryData(authKeys.me, data.user);
+    },
+  });
+};
 
-      try {
-        const response = await api.get<User>('/auth/me');
-        setUser(response.data);
-      } catch (error) {
-        // Token invalid or expired
-        authStorage.removeToken();
-      } finally {
-        setIsLoading(false);
+export const useRegister = () => {
+  const queryClient = useQueryClient();
+  const setSession = useAuthStore((state) => state.setSession);
+
+  return useMutation<AuthResponseDto, Error, RegisterDto>({
+    mutationFn: authApi.register,
+    onSuccess: (data) => {
+      const accessToken = getAccessTokenFromAuthResponse(data);
+      if (!accessToken) {
+        throw new Error('Registration response did not include an access token.');
       }
-    };
+      setSession(accessToken, data.user);
+      queryClient.setQueryData(authKeys.me, data.user);
+    },
+  });
+};
 
-    checkAuth();
-  }, []);
+export const useLogout = () => {
+  const queryClient = useQueryClient();
+  const clearSession = useAuthStore((state) => state.logout);
 
-  const login = async (credentials: LoginDto, redirectTo: string = '/dashboard') => {
-    const response = await api.post<AuthResponse>('/auth/login', credentials);
-    authStorage.setToken(response.data.access_token);
-    setUser(response.data.user);
-    navigate(redirectTo);
-  };
+  return useMutation({
+    mutationFn: authApi.logout,
+    onSettled: () => {
+      clearSession();
+      queryClient.clear();
+    },
+  });
+};
 
-  const register = async (data: RegisterDto, redirectTo: string = '/dashboard') => {
-    const response = await api.post<AuthResponse>('/auth/register', data);
-    authStorage.setToken(response.data.access_token);
-    setUser(response.data.user);
-    navigate(redirectTo);
-  };
+export const useForgotPassword = () =>
+  useMutation<MessageResponseDto, Error, ForgotPasswordDto>({
+    mutationFn: authApi.forgotPassword,
+  });
 
-  const logout = () => {
-    authStorage.removeToken();
-    setUser(null);
-    navigate('/login');
-  };
+export const useResetPassword = () =>
+  useMutation<MessageResponseDto, Error, ResetPasswordDto>({
+    mutationFn: authApi.resetPassword,
+  });
 
-  return {
-    user,
-    isLoading,
-    isAuthenticated: !!user,
-    login,
-    register,
-    logout,
-  };
-}
+export const useVerifyEmail = () =>
+  useMutation<MessageResponseDto, Error, VerifyEmailDto>({
+    mutationFn: authApi.verifyEmail,
+  });
 
+export const useChangePassword = () =>
+  useMutation<MessageResponseDto, Error, ChangePasswordDto>({
+    mutationFn: authApi.changePassword,
+  });
+
+export const useResendVerification = () =>
+  useMutation<MessageResponseDto, Error, string>({
+    mutationFn: authApi.resendVerification,
+  });
+
+export const useDeleteAccount = () => {
+  const queryClient = useQueryClient();
+  const clearSession = useAuthStore((state) => state.logout);
+
+  return useMutation({
+    mutationFn: authApi.deleteAccount,
+    onSuccess: () => {
+      clearSession();
+      queryClient.clear();
+    },
+  });
+};
