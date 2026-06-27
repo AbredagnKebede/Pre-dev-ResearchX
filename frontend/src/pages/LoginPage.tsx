@@ -1,162 +1,78 @@
-import { useState, FormEvent } from 'react';
-import { useSearchParams } from 'react-router-dom';
-import { useAuth } from '../hooks/useAuth';
-import { ErrorMessage } from '../components/ErrorMessage';
-import { LoginDto, RegisterDto } from '../utils/types';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { getOAuthUrl } from '../api/auth';
+import { useLogin, useLoginForm } from '../hooks/useAuth';
 
-export function LoginPage() {
-  const [isLogin, setIsLogin] = useState(true);
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [firstName, setFirstName] = useState('');
-  const [lastName, setLastName] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [searchParams] = useSearchParams();
-
-  const { login, register } = useAuth();
-  const redirectTo = searchParams.get('redirect') || '/dashboard';
-
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setIsSubmitting(true);
-
-    try {
-      if (isLogin) {
-        const credentials: LoginDto = { email, password };
-        await login(credentials, redirectTo);
-      } else {
-        const data: RegisterDto = {
-          email,
-          password,
-          firstName: firstName || undefined,
-          lastName: lastName || undefined,
-        };
-        await register(data, redirectTo);
-      }
-    } catch (err: any) {
-      const errorMessage =
-        err.response?.data?.message ||
-        err.response?.data?.error ||
-        err.message ||
-        'An error occurred. Please try again.';
-      setError(errorMessage);
-    } finally {
-      setIsSubmitting(false);
-    }
+interface RedirectState {
+  from?: {
+    pathname?: string;
+    search?: string;
+    hash?: string;
   };
+}
+
+export default function LoginPage() {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const form = useLoginForm();
+  const login = useLogin();
+  const from = (location.state as RedirectState | null)?.from;
+  const redirectTo = from?.pathname ? `${from.pathname}${from.search ?? ''}${from.hash ?? ''}` : '/dashboard';
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gray-50 py-12 px-4 sm:px-6 lg:px-8">
-      <div className="max-w-md w-full space-y-8">
-        <div>
-          <h2 className="mt-6 text-center text-3xl font-extrabold text-gray-900">
-            {isLogin ? 'Sign in to ResearchX' : 'Create your account'}
-          </h2>
+    <div className="auth-page">
+      <header className="auth-header">
+        <p className="page-kicker">Welcome back</p>
+        <h1 className="auth-title">Sign in to ResearchX</h1>
+        <p className="auth-copy">Continue building research reports with AI-assisted synthesis and export-ready outputs.</p>
+      </header>
+
+      <form
+        className="form-stack"
+        onSubmit={form.handleSubmit((values) => {
+          login.mutate(values, {
+            onSuccess: () => navigate(redirectTo, { replace: true }),
+          });
+        })}
+      >
+        <label className="field">
+          <span className="field-label">Email</span>
+          <input className="input" type="email" autoComplete="email" {...form.register('email')} />
+          {form.formState.errors.email ? <span className="field-error-msg">{form.formState.errors.email.message}</span> : null}
+        </label>
+
+        <label className="field">
+          <span className="field-label">Password</span>
+          <input className="input" type="password" autoComplete="current-password" {...form.register('password')} />
+          {form.formState.errors.password ? <span className="field-error-msg">{form.formState.errors.password.message}</span> : null}
+        </label>
+
+        {login.isError ? <div className="status-message status-message-error">{login.error.message}</div> : null}
+
+        <div className="oauth-grid" aria-label="OAuth sign in">
+          <a className="btn btn-md btn-secondary" href={getOAuthUrl('google')}>
+            Google
+          </a>
+          <a className="btn btn-md btn-secondary" href={getOAuthUrl('github')}>
+            GitHub
+          </a>
         </div>
-        <form className="mt-8 space-y-6" onSubmit={handleSubmit}>
-          {error && <ErrorMessage message={error} onDismiss={() => setError(null)} />}
 
-          <div className="rounded-md shadow-sm -space-y-px">
-            {!isLogin && (
-              <>
-                <div>
-                  <label htmlFor="firstName" className="sr-only">
-                    First Name
-                  </label>
-                  <input
-                    id="firstName"
-                    name="firstName"
-                    type="text"
-                    value={firstName}
-                    onChange={(e) => setFirstName(e.target.value)}
-                    className="appearance-none rounded-none relative block w-full px-3 py-2 border border-gray-300 placeholder-gray-500 text-gray-900 rounded-t-md focus:outline-none focus:ring-indigo-500 focus:border-indigo-500 focus:z-10 sm:text-sm"
-                    placeholder="First Name (optional)"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="lastName" className="sr-only">
-                    Last Name
-                  </label>
-                  <input
-                    id="lastName"
-                    name="lastName"
-                    type="text"
-                    value={lastName}
-                    onChange={(e) => setLastName(e.target.value)}
-                    className="appearance-none rounded-none relative block w-full px-3 py-2 border border-gray-300 placeholder-gray-500 text-gray-900 focus:outline-none focus:ring-indigo-500 focus:border-indigo-500 focus:z-10 sm:text-sm"
-                    placeholder="Last Name (optional)"
-                  />
-                </div>
-              </>
-            )}
-            <div>
-              <label htmlFor="email" className="sr-only">
-                Email address
-              </label>
-              <input
-                id="email"
-                name="email"
-                type="email"
-                autoComplete="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                className={`appearance-none rounded-none relative block w-full px-3 py-2 border border-gray-300 placeholder-gray-500 text-gray-900 ${
-                  !isLogin ? '' : 'rounded-t-md'
-                } focus:outline-none focus:ring-indigo-500 focus:border-indigo-500 focus:z-10 sm:text-sm`}
-                placeholder="Email address"
-              />
-            </div>
-            <div>
-              <label htmlFor="password" className="sr-only">
-                Password
-              </label>
-              <input
-                id="password"
-                name="password"
-                type="password"
-                autoComplete={isLogin ? 'current-password' : 'new-password'}
-                required
-                minLength={isLogin ? 1 : 12}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="appearance-none rounded-none relative block w-full px-3 py-2 border border-gray-300 placeholder-gray-500 text-gray-900 rounded-b-md focus:outline-none focus:ring-indigo-500 focus:border-indigo-500 focus:z-10 sm:text-sm"
-                placeholder={isLogin ? 'Password' : 'Password (min 12 characters)'}
-              />
-            </div>
-          </div>
+        <div className="form-actions">
+          <Link to="/forgot-password" className="form-link">
+            Forgot password?
+          </Link>
+          <button type="submit" className="btn btn-md btn-primary" disabled={login.isPending}>
+            {login.isPending ? 'Signing in...' : 'Sign in'}
+          </button>
+        </div>
+      </form>
 
-          <div>
-            <button
-              type="submit"
-              disabled={isSubmitting}
-              className="group relative w-full flex justify-center py-2 px-4 border border-transparent text-sm font-medium rounded-md text-white bg-indigo-600 hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              {isSubmitting ? 'Please wait...' : isLogin ? 'Sign in' : 'Sign up'}
-            </button>
-          </div>
-
-          <div className="text-center">
-            <button
-              type="button"
-              onClick={() => {
-                setIsLogin(!isLogin);
-                setError(null);
-                setEmail('');
-                setPassword('');
-                setFirstName('');
-                setLastName('');
-              }}
-              className="text-sm text-indigo-600 hover:text-indigo-500"
-            >
-              {isLogin ? "Don't have an account? Sign up" : 'Already have an account? Sign in'}
-            </button>
-          </div>
-        </form>
-      </div>
+      <p className="form-footer">
+        New to ResearchX?{' '}
+        <Link to="/register" className="form-link">
+          Create an account
+        </Link>
+      </p>
     </div>
   );
 }
-
